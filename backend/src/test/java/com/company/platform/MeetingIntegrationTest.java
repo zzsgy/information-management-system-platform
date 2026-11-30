@@ -907,6 +907,50 @@ class MeetingIntegrationTest {
     }
 
     @Test
+    void personalWorkbookSupplementsOngoingAndPublishedMeetings() throws Exception {
+        var booking = meeting(roomA, Instant.now().plusSeconds(3600), employee);
+        booking.put("materialTypes", List.of());
+        UUID id = bookings.create(organizer, request(), booking);
+        byte[] template = workbooks.download(organizer, id, true);
+        String departmentCode = db.required("SELECT code FROM iam.department WHERE id=?", department).get("code").toString();
+        var cells = new HashMap<>(Map.of("B", "需其他部门配合", "C", "核对交期", "E", "确认交期",
+                "G", employeeLabel(outsider), "H", departmentCode, "I", employeeLabel(employee)));
+        String file = filledWorkbook(template, "已完成核对", "本周交付", cells);
+        var before = workbooks.importMaterials(organizer, id, request(), Map.of("file", file));
+        bookings.start(organizer, id, request());
+        assertEquals(409, assertThrows(ApiFault.class, () -> workbooks.importMaterials(organizer, id, request(),
+                Map.of("file", file, "preview", before.get("preview")))).status);
+        var live = workbooks.importMaterials(organizer, id, request(), Map.of("file", file));
+        assertEquals(List.of(), live.get("errors"));
+        assertEquals(3, workbooks.importMaterials(organizer, id, request(),
+                Map.of("file", file, "preview", live.get("preview"))).get("imported"));
+        assertEquals(3, values(attendee(organizer, id, outsider), "materials").size());
+        assertFalse(hasPending(outsider, id));
+        bookings.end(organizer, id, request());
+        String latePlan = filledWorkbook(workbooks.download(organizer, id, true), "", "会后补交的计划",
+                Map.of("G", employeeLabel(employee)));
+        assertEquals(404, assertThrows(ApiFault.class, () -> workbooks.importMaterials(employee, id, request(),
+                Map.of("file", latePlan))).status);
+        var pendingMinutes = workbooks.importMaterials(organizer, id, request(), Map.of("file", latePlan));
+        assertEquals(1, workbooks.importMaterials(organizer, id, request(),
+                Map.of("file", latePlan, "preview", pendingMinutes.get("preview"))).get("imported"));
+        var after = bookings.detail(organizer, id);
+        followUp.saveMinutes(organizer, id, request(), ((Number) after.get("rowVersion")).intValue(),
+                Map.of("publish", true, "decisions", "按计划执行"));
+        var minutes = bookings.detail(organizer, id).get("minutes");
+        cells.put("C", "补充物流安排");
+        String extra = filledWorkbook(workbooks.download(organizer, id, true), "", "", cells);
+        for (int expected : List.of(1, 0)) {
+            var preview = workbooks.importMaterials(organizer, id, request(), Map.of("file", extra));
+            assertEquals(expected, workbooks.importMaterials(organizer, id, request(), Map.of("file", extra,
+                    "preview", preview.get("preview"), "overwrite", List.of("COORDINATION"))).get("imported"));
+        }
+        String materials = values(attendee(organizer, id, outsider), "materials").toString();
+        assertTrue(materials.indexOf("核对交期") >= 0 && materials.indexOf("补充物流安排") > materials.indexOf("核对交期"));
+        assertEquals(minutes, bookings.detail(organizer, id).get("minutes"));
+    }
+
+    @Test
     void inviteeCanAttendWithoutCoordinationAndClearPreviouslySubmittedItems() throws Exception {
         var booking = meeting(roomA, Instant.now().plusSeconds(3600), employee);
         booking.put("materialTypes", List.of("COORDINATION"));
@@ -919,7 +963,8 @@ class MeetingIntegrationTest {
 
         var item = ownedCoordination(Map.of("subject", "协调会议场地", "expected", "确认地点"));
         bookings.materials(employee, id, request(), Map.of("kind", "COORDINATION", "rows", List.of(item)));
-        String file = filledWorkbook(workbooks.download(organizer, id, true), "", "", Map.of("G", employeeLabel(employee)));
+        String file = filledWorkbook(workbooks.download(organizer, id, true), "", "", Map.of(
+                "C", "/", "D", "／", "E", "/", "F", "会议隔离验收部门", "G", employeeLabel(employee)));
         var preview = workbooks.importMaterials(organizer, id, request(), Map.of("file", file));
         assertEquals(List.of(), preview.get("errors"));
         assertEquals(0, workbooks.importMaterials(organizer, id, request(),

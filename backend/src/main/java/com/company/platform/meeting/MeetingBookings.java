@@ -1,6 +1,7 @@
 package com.company.platform.meeting;
 
 import com.company.platform.*;
+import tools.jackson.databind.JsonNode;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -151,7 +152,7 @@ public class MeetingBookings {
                 attendees.stream().anyMatch(person -> actor.userId().equals(person.get("user_id"))
                         && !Boolean.TRUE.equals(person.get("material_only"))));
         var readingMaterials = sharedReading ? readingMaterials(id) : List.<Map<String, Object>>of();
-        if (full && summaryTypes(row).contains("COORDINATION"))
+        if (full)
             result.put("coordinationResults", coordinationResults(row));
         var minutes = published || full ? minutes(row, attendees, full, actor.userId()) : null;
         boolean reportsShared = legacy && published && Boolean.TRUE.equals(minutes.get("reportsShared"));
@@ -177,7 +178,7 @@ public class MeetingBookings {
                         result.put("readingRevision", revision);
                 }
             }
-            if ((ownOrFull || reportsShared) && row.get("material_types") != null) {
+            if (ownOrFull || reportsShared) {
                 visible.put("materials", db.rows("""
                         SELECT kind,payload::text AS payload,submitted_at FROM portal.meeting_material
                         WHERE attendee_id=? AND (? OR kind='REPORT')
@@ -888,7 +889,8 @@ public class MeetingBookings {
                     "publishedAt", row.get("minutes_published_at"), "reportsShared", reportsShared);
             // 旧纪要没有汇报开关，保留已发布的摘要；新纪要的汇报正文和摘要统一受控。
             if (full || (legacy && (reportsShared || !shared.has("REPORT")))) result.put("materialsText", saved.get("materialsText"));
-            var types = summaryTypes(row);
+            var tables = Crypto.JSON.valueToTree(saved.containsKey("materialTables") ? saved.get("materialTables") : minuteTables(meeting));
+            var types = summaryTypes(row, tables);
             if (!full) {
                 if (!legacy) types = List.of();
                 else if (saved.containsKey("sharedSummaries"))
@@ -896,7 +898,6 @@ public class MeetingBookings {
             }
             var visibleTypes = types;
             result.put("summaryTypes", visibleTypes);
-            var tables = Crypto.JSON.valueToTree(saved.containsKey("materialTables") ? saved.get("materialTables") : minuteTables(meeting));
             var visibleTables = new ArrayList<>();
             tables.forEach(table -> {
                 if (visibleTypes.contains(table.path("kind").asText())) visibleTables.add(table);
@@ -936,8 +937,9 @@ public class MeetingBookings {
                 lines.add(("REPORT".equals(material.get("kind")) ? "工作汇报 " : "本周计划 ") + material.get("text"));
             sections.add(String.join("\n", lines));
         }
+        var tables = minuteTables(meeting);
         return Sql.map("materialsText", String.join("\n\n", sections), "decisions", row.get("live_decisions"), "notes", row.get("live_notes"),
-                "publishedAt", null, "items", List.of(), "summaryTypes", summaryTypes(row), "materialTables", minuteTables(meeting));
+                "publishedAt", null, "items", List.of(), "summaryTypes", summaryTypes(row, Crypto.JSON.valueToTree(tables)), "materialTables", tables);
     }
 
     /** 原有单人草稿读成统一的跟踪人员列表，并兼容原草稿响应字段。 */
@@ -961,9 +963,12 @@ public class MeetingBookings {
         return items;
     }
 
-    private static List<String> summaryTypes(Map<String, Object> row) {
-        return row.get("material_types") instanceof List<?> types
-                ? types.stream().map(Object::toString).filter(kind -> Set.of("TOPICS","COORDINATION").contains(kind)).toList() : List.of();
+    private static List<String> summaryTypes(Map<String, Object> row, JsonNode tables) {
+        var kinds = new LinkedHashSet<String>();
+        if (row.get("material_types") instanceof List<?> types)
+            types.stream().map(Object::toString).filter(Set.of("TOPICS", "COORDINATION")::contains).forEach(kinds::add);
+        tables.forEach(table -> kinds.add(table.path("kind").asText()));
+        return List.copyOf(kinds);
     }
 
     boolean allItemsConfirmed(UUID meeting) {

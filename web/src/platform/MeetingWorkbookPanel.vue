@@ -14,6 +14,7 @@ interface WorkbookPreview {
   preview: string;
   errors: string[];
   newInvitee: boolean;
+  started: boolean;
   employeeNo: string;
   name: string;
   materials: {
@@ -152,7 +153,7 @@ async function importMaterials() {
       </div>
       <div v-if="canImport" class="meeting-actions workbook-upload">
         <input
-          aria-label="选择会议填报 Excel"
+          aria-label="选择员工填报 Excel"
           type="file"
           accept=".xlsx"
           :disabled="busy"
@@ -164,7 +165,7 @@ async function importMaterials() {
           :disabled="!file || busy"
           @click="inspect"
         >
-          预览导入
+          预览个人填报 Excel
         </button>
       </div>
     </header>
@@ -211,7 +212,7 @@ async function importMaterials() {
               type="checkbox"
               :value="material.key"
               :disabled="busy"
-            />覆盖已有填报
+            />{{ preview.started && material.kind === 'COORDINATION' ? '保留原事项，追加新事项' : '覆盖已有填报' }}
           </label>
         </li>
       </ul>

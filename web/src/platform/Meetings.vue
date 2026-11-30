@@ -107,7 +107,7 @@ watch(roomDialog, (dialog) => dialog?.showModal(), { flush: "post" });
 function closeRoom() {
   if (!busy.value) roomEditing.value = false;
 }
-const materialOrder: MaterialKind[] = ["REPORT", "WEEKLY_PLAN", "COORDINATION"];
+const materialOrder: MaterialKind[] = ["REPORT", "COORDINATION", "WEEKLY_PLAN"];
 const formKinds = computed(() =>
   materialOrder.filter((kind) => detail.value?.materialTypes?.includes(kind)),
 );
@@ -121,7 +121,7 @@ const organizer = computed(() => detail.value?.organizerId === profile.value?.us
 const summaryTypes = computed<MaterialKind[]>(() =>
   detail.value?.shareAll === true ||
   detail.value?.organizerId === profile.value?.user.id
-    ? (detail.value?.materialTypes ?? []).filter((kind) => kind === "COORDINATION")
+    ? (detail.value?.materialTypes?.includes("COORDINATION") || submissions.value.some(m => m.kind === "COORDINATION") ? ["COORDINATION"] : [])
     : [],
 );
 const submissions = computed(
@@ -859,7 +859,7 @@ function replyLabel(reply?: string) {
               :key="detail.id"
               class="detail-workbook"
               :meeting-id="detail.id"
-              :can-import="detail.canStart && !!formKinds.length"
+              :can-import="detail.state !== 'CANCELLED'"
               @imported="reloadDetail"
             />
             <MeetingWeeklyImport
@@ -870,6 +870,16 @@ function replyLabel(reply?: string) {
             />
           </section>
 
+          <MeetingMaterialSummary
+            v-if="summaryTypes.length && (!detail.minutes || detail.canWriteMinutes)"
+            :types="summaryTypes"
+            :submissions="submissions"
+            :results="detail.coordinationResults"
+            :editing="(detail.canEnd || detail.canWriteMinutes) && options
+              ? { meetingId: detail.id, departments: options.departments, trackFollowUp: detail.trackFollowUp }
+              : undefined"
+            @saved="reloadDetail"
+          />
           <section class="flow-dialog-section detail-attendees" aria-labelledby="meeting-attendees-title">
             <header class="meeting-actions meeting-spread">
               <h2 id="meeting-attendees-title">
@@ -946,7 +956,7 @@ function replyLabel(reply?: string) {
                   >
                 </template>
                 <div
-                  v-if="detail.materialTypes && person.materials"
+                  v-if="person.materials"
                   class="material-results"
                 >
                   <small v-if="person.materials.some((entry) => entry.data.source === 'EXCEL')">Excel 已提交</small>
@@ -966,10 +976,7 @@ function replyLabel(reply?: string) {
                   <small v-else-if="(organizer || person.userId === own?.userId) && person.materials.length
                     && !person.materials.some((entry) => entry.data.source === 'EXCEL')">会前材料已提交</small>
                   <details
-                    v-for="material in person.materials.filter(
-                      (entry) =>
-                        entry.kind !== 'TOPICS',
-                    )"
+                    v-for="material in [...materialOrder, 'TOPICS'].flatMap(kind => person.materials?.filter(entry => entry.kind === kind) ?? [])"
                     :key="material.kind"
                   >
                     <summary>
@@ -1003,16 +1010,6 @@ function replyLabel(reply?: string) {
               </li>
             </ul>
           </section>
-          <MeetingMaterialSummary
-            v-if="summaryTypes.length && (!detail.minutes || detail.canWriteMinutes)"
-            :types="summaryTypes"
-            :submissions="submissions"
-            :results="detail.coordinationResults"
-            :editing="(detail.canEnd || detail.canWriteMinutes) && options
-              ? { meetingId: detail.id, departments: options.departments, trackFollowUp: detail.trackFollowUp }
-              : undefined"
-            @saved="reloadDetail"
-          />
           <section
             v-if="
               detail.canSubmitMaterials &&

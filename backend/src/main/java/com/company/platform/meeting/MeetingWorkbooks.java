@@ -35,11 +35,8 @@ public class MeetingWorkbooks {
     @Transactional(readOnly = true, isolation = org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
     public byte[] download(Actor actor, UUID id, boolean template) {
         var meeting = db.required("SELECT * FROM portal.meeting_booking WHERE id=? AND organizer_id=?", id, actor.userId());
-        var columns = columns(meeting);
         if (template) {
-            MeetingBookings.requireNotStarted(meeting);
-            if (meeting.get("cancelled_at") != null || meeting.get("material_types") == null || columns.size() == 1)
-                throw ApiFault.invalid("本场会议当前未征集可导入的材料");
+            if (meeting.get("cancelled_at") != null) throw ApiFault.conflict("会议已取消");
             // 部门名称允许重复，重名时列出唯一的部门编码，导入后仍能对应到同一部门。
             var departments = db.rows("""
                     SELECT CASE WHEN count(*) OVER (PARTITION BY name)>1 THEN code ELSE name END AS label
@@ -47,13 +44,17 @@ public class MeetingWorkbooks {
                     """).stream().map(row -> (String) row.get("label")).toList();
             return MeetingReportWorkbook.template(id, departments);
         }
+        var kinds = new HashSet<Object>(types(meeting));
+        var materials = meetingMaterials(id);
+        materials.forEach(material -> kinds.add(material.get("kind")));
+        var columns = columns(kinds);
         columns.addAll(1, List.of("name|填报人", "departmentName|填报部门"));
-        if (types(meeting).contains("COORDINATION")) {
+        if (kinds.contains("COORDINATION")) {
             columns.addAll(List.of("conclusion|会议结论", "assignee|责任人", "dueAt|截止时间"));
         }
         columns.add("meetingDecision|会议决议");
         return ImportWorkbook.meetingWorkbook("会议汇总", Objects.toString(meeting.get("subject")), columns,
-                exportRows(id, meeting));
+                exportRows(id, meeting, materials));
     }
 
     /** 按一位填报人归档。新增邀请与材料写入一起提交，预检只返回待确认变化。 */
@@ -69,22 +70,20 @@ public class MeetingWorkbooks {
         }
         if (body.containsKey("preview")) bookings.lockWorkbookImport(actor);
         var meeting = bookings.owned(actor, id);
-        MeetingBookings.requireNotStarted(meeting);
-        if (meeting.get("material_types") == null || columns(meeting).size() == 1)
-            throw ApiFault.invalid("本场会议未开启可导入的材料征集");
+        boolean started = meeting.get("actual_started_at") != null;
         var report = MeetingReportWorkbook.read(bytes, id);
         var author = resolveEmployee(report.author(), "「协调事宜」第 2 行的填报人");
         var user = (UUID) author.get("user_id");
         if (user.equals(actor.userId())) throw ApiFault.invalid("会议发起人不能作为本场受邀员工导入");
         var invite = db.one("SELECT id,reply,removed_at FROM portal.meeting_attendee WHERE meeting_id=? AND user_id=?", id, user);
         boolean newInvitee = invite == null || invite.get("removed_at") != null;
-        if (!newInvitee && "DECLINED".equals(invite.get("reply")))
+        if (!started && !newInvitee && "DECLINED".equals(invite.get("reply")))
             throw ApiFault.invalid("该员工已拒绝本场会议，请先确认其参会安排");
 
         var errors = new ArrayList<String>();
         var prepared = new ArrayList<Prepared>();
-        prepareText(prepared, errors, meeting, author, "REPORT", report.work());
-        prepareText(prepared, errors, meeting, author, "WEEKLY_PLAN", report.plan());
+        prepareText(prepared, errors, author, "REPORT", report.work());
+        prepareText(prepared, errors, author, "WEEKLY_PLAN", report.plan());
         var lines = new ArrayList<Integer>();
         var entries = new ArrayList<Map<String, Object>>();
         for (var row : report.coordination()) {
@@ -96,8 +95,11 @@ public class MeetingWorkbooks {
                 Object department = values.get("authorDepartment");
                 if (department != null && !department.equals(author.get("department")) && !department.equals(author.get("department_code")))
                     throw ApiFault.invalid("填报部门与员工档案不一致");
-                if (values.keySet().stream().allMatch(Set.of("author", "authorDepartment")::contains)) continue;
-                if (!types(meeting).contains("COORDINATION")) throw ApiFault.invalid("本场会议未征集协调事宜");
+                // 员工常用斜杠表示无事项；只跳过整行占位，实际事项仍走完整校验。
+                if (values.entrySet().stream().allMatch(cell -> switch (cell.getKey()) {
+                    case "author", "authorDepartment" -> true;
+                    default -> "/".equals(cell.getValue()) || "／".equals(cell.getValue());
+                })) continue;
                 entries.add(coordination(values));
                 lines.add(row.number());
             } catch (ApiFault fault) {
@@ -108,7 +110,7 @@ public class MeetingWorkbooks {
         else if (!entries.isEmpty()) prepared.add(new Prepared("COORDINATION", lines,
                 bookings.addMaterialAuthor(Sql.map("rows", entries), author), entries));
         if (prepared.isEmpty() && errors.isEmpty() && !types(meeting).equals(List.of("COORDINATION")))
-            errors.add("请至少填写一项本场会议征集的材料");
+            errors.add("请至少填写一项会议材料");
 
         var current = new HashMap<String, Object>();
         if (invite != null) {
@@ -118,10 +120,11 @@ public class MeetingWorkbooks {
         var snapshot = new LinkedHashMap<String, Object>();
         snapshot.put("user", user);
         snapshot.put("invitation", invite);
+        snapshot.put("started", started);
         for (var group : prepared) snapshot.put(group.kind(), current.get(group.kind()));
         String preview = Crypto.hash(Crypto.hash(file) + Crypto.json(snapshot));
         if (!body.containsKey("preview")) {
-            return Sql.map("preview", preview, "errors", errors, "newInvitee", newInvitee,
+            return Sql.map("preview", preview, "errors", errors, "newInvitee", newInvitee && !started, "started", started,
                     "employeeNo", author.get("employee_no"), "name", author.get("name"),
                     "materials", prepared.stream().map(group -> Sql.map(
                             "key", group.kind(), "rows", group.rows(), "kind", group.kind(),
@@ -133,16 +136,31 @@ public class MeetingWorkbooks {
         var kinds = prepared.stream().map(Prepared::kind).toList();
         if (!(body.getOrDefault("overwrite", List.of()) instanceof List<?> overwrite) || !kinds.containsAll(overwrite))
             throw ApiFault.invalid("覆盖选项须对应预览中的材料");
-        UUID attendeeId = newInvitee ? bookings.inviteWorkbookEmployee(actor, id, meeting, user) : (UUID) invite.get("id");
+        UUID attendeeId = invite == null ? null : (UUID) invite.get("id");
+        if (newInvitee) attendeeId = started ? bookings.registerWeeklyWorkbookAuthor(id, user, attendeeId)
+                : bookings.inviteWorkbookEmployee(actor, id, meeting, user);
         int imported = 0;
         for (var group : prepared) {
             if (current.containsKey(group.kind()) && !overwrite.contains(group.kind())) continue;
+            // 会中结论及待办按原行号关联，补录只在末尾追加新行。
+            if (started && group.kind().equals("COORDINATION") && current.containsKey(group.kind())) {
+                var rows = new ArrayList<JsonNode>();
+                Crypto.JSON.readTree(current.get(group.kind()).toString()).path("rows").forEach(rows::add);
+                var original = new HashSet<>(rows);
+                int previousCount = rows.size();
+                for (var entry : group.entries()) {
+                    JsonNode row = Crypto.JSON.valueToTree(entry);
+                    if (!original.contains(row)) rows.add(row);
+                }
+                if (rows.size() == previousCount) continue;
+                group.payload().put("rows", rows);
+            }
             group.payload().put("source", "EXCEL");
             bookings.storeMaterial(attendeeId, group.kind(), group.payload());
             imported++;
         }
         if (imported > 0 || newInvitee) bookings.event(actor, request, id, "MEETING_MATERIALS_IMPORT");
-        return Sql.map("imported", imported, "skipped", prepared.size() - imported, "inviteeAdded", newInvitee);
+        return Sql.map("imported", imported, "skipped", prepared.size() - imported, "inviteeAdded", newInvitee && !started);
     }
 
     /** 精确匹配工号，姓名复核避免材料归错员工。 */
@@ -156,13 +174,12 @@ public class MeetingWorkbooks {
     }
 
     /** 在预检中保留工作表名称和正文单元格，便于员工退回修正。 */
-    private void prepareText(List<Prepared> prepared, List<String> errors, Map<String, Object> meeting,
+    private void prepareText(List<Prepared> prepared, List<String> errors,
             Map<String, Object> author, String kind, String text) {
         if (text == null) return;
         var value = Sql.map("text", text);
         try {
-            if (!types(meeting).contains(kind)) throw ApiFault.invalid("本场会议未征集此材料");
-            prepared.add(new Prepared(kind, List.of(2), bookings.structuredPayload(value, kind, meeting, author), List.of(value)));
+            prepared.add(new Prepared(kind, List.of(2), bookings.addMaterialAuthor(Sql.map("text", Inputs.text(value, "text", 8000)), author), List.of(value)));
         } catch (ApiFault fault) {
             errors.add("「" + ("REPORT".equals(kind) ? "上周工作内容" : "本周工作计划") + "」A2：" + fault.getMessage());
         }
@@ -209,11 +226,11 @@ public class MeetingWorkbooks {
 
 
     /** 汇总保留填报人信息，配合部门与责任人优先展示发起人改派结果。 */
-    private List<Map<String, Object>> exportRows(UUID id, Map<String, Object> meeting) {
+    private List<Map<String, Object>> exportRows(UUID id, Map<String, Object> meeting, List<Map<String, Object>> materials) {
         var results = new HashMap<Object, Map<String, Object>>();
         for (var result : bookings.coordinationResults(meeting)) results.put(result.get("key"), result);
         var output = new ArrayList<Map<String, Object>>();
-        for (var material : meetingMaterials(id)) {
+        for (var material : materials) {
             var payload = Crypto.JSON.readTree(material.get("payload").toString());
             var author = Sql.map("employeeNo", material.get("employee_no"),
                     "name", value(payload.path("author"), "name"), "departmentName", value(payload.path("author"), "department"));
@@ -286,9 +303,8 @@ public class MeetingWorkbooks {
     }
 
     /** 仅使用发起人开启的材料列，历史自由文本材料仍可汇总导出。 */
-    private static List<String> columns(Map<String, Object> meeting) {
+    private static List<String> columns(Set<?> types) {
         var columns = new ArrayList<>(List.of("employeeNo|工号"));
-        var types = types(meeting);
         if (types.contains("REPORT")) columns.add("report|上周工作内容");
         if (types.contains("WEEKLY_PLAN")) columns.add("plan|本周工作计划");
         if (types.contains("COORDINATION")) columns.addAll(List.of("category|事项类别（需公司协调／需其他部门配合）",
