@@ -98,6 +98,7 @@ export interface MeetingDetail extends MeetingSummary {
   materialAuthor?: { name: string; department: string };
   trackFollowUp: boolean;
   shareAll: boolean | null;
+  decisionSuggestion?: string | null;
   liveDecisions?: string | null;
   /** 员工当前仍待确认的共享资料版本。 */
   readingRevision?: string;

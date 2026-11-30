@@ -1063,6 +1063,7 @@ function replyLabel(reply?: string) {
           <MeetingLiveDecision
             v-if="detail.canEnd"
             ref="liveDecision"
+            :key="detail.id"
             :meeting-id="detail.id"
             :initial="detail.liveDecisions ?? null"
             :disabled="busy"
@@ -1113,7 +1114,7 @@ function replyLabel(reply?: string) {
               <RichTextView class="meeting-text" :value="detail.minutes.summary" />
             </template>
             <MeetingPublishedDecisions v-if="organizer && detail.minutes.publishedAt"
-              :meeting-id="detail.id" :version="detail.rowVersion" :value="detail.minutes.decisions"
+              :meeting-id="detail.id" :version="detail.rowVersion" :value="detail.minutes.decisions" :suggestion="detail.decisionSuggestion"
               @saved="reloadDetail" />
             <template v-else-if="detail.minutes.decisions">
               <h3>会议决议</h3>

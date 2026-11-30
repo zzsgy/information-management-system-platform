@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import RichTextEditor from "./RichTextEditor.vue";
-import { onBeforeUnmount, ref } from "vue";
+import { onBeforeUnmount, ref, watch } from "vue";
 import { api } from "./api";
 
 const props = defineProps<{
@@ -14,6 +14,13 @@ let pending: Promise<void> | undefined;
 let timer: ReturnType<typeof setTimeout> | undefined;
 const status = ref("");
 const error = ref("");
+
+/** 刷新协调结论时带入新底稿，保留正在输入或等待保存的正文。 */
+watch(() => props.initial, (value, previous) => {
+  if (!pending && decisions.value === saved && saved === (previous ?? "")) {
+    decisions.value = saved = value ?? "";
+  }
+});
 
 function scheduleSave() {
   clearTimeout(timer);
@@ -61,7 +68,7 @@ defineExpose({ flush });
 
 <template>
   <section class="flow-dialog-section">
-    <RichTextEditor v-model="decisions" label="会议决议" :rows="7" :limit="12000"
+    <RichTextEditor v-model="decisions" label="会议决议" :rows="7" :limit="4100000"
       :disabled="disabled" @update:model-value="scheduleSave" />
     <p v-if="error" role="alert" class="form-error">
       {{ error }}

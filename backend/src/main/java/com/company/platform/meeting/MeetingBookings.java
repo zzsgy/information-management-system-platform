@@ -200,9 +200,11 @@ public class MeetingBookings {
         }
         result.put("canSubmitMaterials", scheduled && own != null && eligibleForMaterials(row, own));
         if (full && "IN_PROGRESS".equals(row.get("state"))) {
-            result.put("liveDecisions", row.get("live_decisions"));
+            result.put("liveDecisions", draftDecisions(row, row.get("live_decisions")));
             if (row.get("live_notes") != null) result.put("liveNotes", row.get("live_notes"));
         }
+        if (organizer && published && minutes.get("decisions") == null)
+            result.put("decisionSuggestion", draftDecisions(row, null));
         result.put("minutes", minutes);
         result.put("items", published ? followUpItems(id, actor.userId(), full, legacy) : List.of());
         return result;
@@ -391,12 +393,48 @@ public class MeetingBookings {
     public void saveLiveDecisions(Actor actor, UUID id, Map<String, Object> body) {
         Inputs.only(body, "decisions");
         if (!body.containsKey("decisions")) throw ApiFault.invalid("缺少会议决议");
-        String decisions = optional(body, "decisions", 12000);
+        String decisions = optional(body, "decisions", 4_100_000);
         identity.lockActor(actor);
         var row = owned(actor, id);
         if (row.get("actual_started_at") == null || row.get("actual_ended_at") != null)
             throw ApiFault.conflict("只有进行中的会议可以编辑会中决议");
-        db.update("UPDATE portal.meeting_booking SET live_decisions=? WHERE id=?", decisions, id);
+        db.update("UPDATE portal.meeting_booking SET live_decisions=? WHERE id=?", Objects.toString(decisions, ""), id);
+    }
+
+    /** 已编辑正文（含主动清空）优先。自动底稿按页面的类别、材料、行序汇总。 */
+    String draftDecisions(Map<String, Object> meeting, Object existing) {
+        if (existing != null) return existing.toString();
+        var conclusions = new HashMap<Object, Map<String, Object>>();
+        for (var edit : coordinationResults(meeting))
+            if (!Objects.toString(edit.get("conclusion"), "").isBlank()) conclusions.put(edit.get("key"), edit);
+        if (conclusions.isEmpty()) return null;
+
+        var tables = new ArrayList<>(minuteTables((UUID) meeting.get("id")));
+        tables.addAll(addedCoordinationTables(meeting));
+        var company = new ArrayList<String>();
+        var departments = new ArrayList<String>();
+        for (var table : tables) {
+            if (!"COORDINATION".equals(table.get("kind"))) continue;
+            var data = Crypto.JSON.valueToTree(table.get("data"));
+            var author = data.path("author");
+            var rows = data.path("rows");
+            for (int i = 0; i < rows.size(); i++) {
+                var edit = conclusions.get(table.get("attendeeId") + ":" + i);
+                if (edit == null) continue;
+                var row = rows.get(i);
+                String unit = Objects.toString(edit.get("reportingDepartment"), row.path("reportingDepartment").asText(author.path("department").asText("")));
+                String reporter = Objects.toString(edit.get("reporterName"), row.path("reporterName").asText(author.path("name").asText("未指定")));
+                String owners = Objects.toString(edit.get("assigneeName"), row.path("assigneeName").asText("未指定"));
+                String subject = Objects.toString(edit.get("subject"), row.path("subject").asText());
+                var group = "COMPANY".equals(edit.getOrDefault("category", row.path("category").asText())) ? company : departments;
+                group.add(subject + "\n填报人：" + (unit.isBlank() ? "" : unit + " · ") + reporter
+                        + "　｜　责任人：" + owners + "\n会议结论：" + edit.get("conclusion"));
+            }
+        }
+        company.addAll(departments);
+        var numbered = new StringJoiner("\n\n");
+        for (int i = 0; i < company.size(); i++) numbered.add((i + 1) + ". " + company.get(i));
+        return numbered.length() == 0 ? null : numbered.toString();
     }
 
     /** 保存后提供已校验的字段，供已发布纪要同步关联待办。 */
@@ -954,7 +992,8 @@ public class MeetingBookings {
             var shared = Crypto.JSON.valueToTree(saved.get("sharedSummaries"));
             boolean legacy = row.get("share_all") == null;
             boolean reportsShared = legacy && shared.path("REPORT").asBoolean();
-            var result = Sql.map("summary", saved.get("summary"), "decisions", saved.get("decisions"),
+            var result = Sql.map("summary", saved.get("summary"), "decisions", row.get("minutes_published_at") == null
+                    ? draftDecisions(row, saved.get("decisions") == null ? row.get("live_decisions") : saved.get("decisions")) : saved.get("decisions"),
                     "publishedAt", row.get("minutes_published_at"), "reportsShared", reportsShared);
             // 旧纪要没有汇报开关，保留已发布的摘要；新纪要的汇报正文和摘要统一受控。
             if (full || (legacy && (reportsShared || !shared.has("REPORT")))) result.put("materialsText", saved.get("materialsText"));
@@ -1028,7 +1067,7 @@ public class MeetingBookings {
         }
         var tables = new ArrayList<>(minuteTables(meeting));
         tables.addAll(addedCoordinationTables(row));
-        return Sql.map("materialsText", String.join("\n\n", sections), "decisions", row.get("live_decisions"), "notes", row.get("live_notes"),
+        return Sql.map("materialsText", String.join("\n\n", sections), "decisions", draftDecisions(row, row.get("live_decisions")), "notes", row.get("live_notes"),
                 "publishedAt", null, "items", List.of(), "summaryTypes", summaryTypes(row, Crypto.JSON.valueToTree(tables)), "materialTables", tables);
     }
 

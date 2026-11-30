@@ -28,6 +28,9 @@ const minutes = reactive({
 watch(() => props.meeting.minutes?.materialsText, (content, previous) => {
   if (minutes.materialsText === (previous ?? "")) minutes.materialsText = content ?? "";
 });
+watch(() => props.meeting.minutes?.decisions, (value, previous) => {
+  if (minutes.decisions === (previous ?? "")) minutes.decisions = value ?? "";
+});
 const readerSearch = ref("");
 const readerOptions = computed(() => {
   const query = readerSearch.value.trim().toLowerCase();
@@ -110,7 +113,7 @@ async function save(submit: boolean) {
   <form class="meeting-section minutes-panel" @submit.prevent="save(publish)">
     <h2>会议纪要底稿</h2>
     <RichTextEditor v-model="minutes.materialsText" label="会前材料汇总" :rows="7" :limit="4100000" />
-    <RichTextEditor v-model="minutes.decisions" label="会议决议" :rows="3" :limit="12000"
+    <RichTextEditor v-model="minutes.decisions" label="会议决议" :rows="3" :limit="4100000"
       :required="publish && !meeting.coordinationResults?.length" />
     <fieldset v-if="meeting.shareAll == null" class="meeting-fieldset">
       <legend>发布后的共享范围</legend>

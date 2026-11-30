@@ -697,6 +697,46 @@ class MeetingIntegrationTest {
         }
     }
 
+    /** 按表格顺序生成底稿；手工修改、清空和发布后的正文均以保存值为准。 */
+    @Test
+    void decisionDraftFollowsCoordinationUntilEdited() {
+        var booking = meeting(roomA, Instant.now().plusSeconds(3600), employee);
+        booking.put("materialTypes", List.of("COORDINATION"));
+        UUID id = bookings.create(organizer, request(), booking);
+        bookings.materials(employee, id, request(), Map.of("kind", "COORDINATION", "rows",
+                List.of(ownedCoordination(Map.of("subject", "设备调研", "expected", "确认")))));
+        var material = values(attendee(organizer, id, employee), "materials").getFirst();
+        String key = material.get("attendeeId") + ":0";
+        bookings.start(organizer, id, request());
+        followUp.saveCoordination(organizer, id, request(), Map.of("key", key, "category", "DEPARTMENT", "conclusion", "现场调研"));
+        var add = Sql.map("category", "COMPANY", "subject", "费用审核", "expected", "确认", "conclusion", "提交申请",
+                "reportingDepartmentId", department.toString(), "departmentIds", List.of(department.toString()),
+                "assigneeIds", List.of(employee.userId().toString(), organizer.userId().toString()));
+        followUp.saveCoordination(organizer, id, request(), add);
+        add.remove("conclusion");
+        add.put("subject", "空结论");
+        followUp.saveCoordination(organizer, id, request(), add);
+        var live = bookings.detail(organizer, id).get("liveDecisions").toString();
+        assertTrue(live.startsWith("1. 费用审核"));
+        assertTrue(live.contains("会议结论：提交申请\n\n2. 设备调研"));
+        assertFalse(live.contains("空结论"));
+        var source = Crypto.JSON.valueToTree(material.get("data"));
+        assertTrue(live.contains("填报人：" + source.path("author").path("department").asText() + " · " + source.path("author").path("name").asText()));
+        assertTrue(live.contains("责任人：" + employee.user().get("name") + "、" + organizer.user().get("name")));
+        bookings.saveLiveDecisions(organizer, id, Map.of("decisions", "手工修订"));
+        bookings.end(organizer, id, request());
+        var detail = bookings.detail(organizer, id);
+        assertEquals("手工修订", Crypto.JSON.valueToTree(detail.get("minutes")).path("decisions").asText());
+        followUp.saveMinutes(organizer, id, request(), ((Number) detail.get("rowVersion")).intValue(),
+                Map.of("decisions", "", "publish", false));
+        detail = bookings.detail(organizer, id);
+        assertEquals("", Crypto.JSON.valueToTree(detail.get("minutes")).path("decisions").asText());
+        followUp.saveMinutes(organizer, id, request(), ((Number) detail.get("rowVersion")).intValue(),
+                Map.of("decisions", "最终决议", "publish", true));
+        followUp.saveCoordination(organizer, id, request(), Map.of("key", key, "conclusion", "新结论"));
+        assertEquals("最终决议", Crypto.JSON.valueToTree(bookings.detail(organizer, id).get("minutes")).path("decisions").asText());
+    }
+
     @Test
     void coordinationOwnersReceiveAndKeepTheirIndividualDeadlines() {
         var booking = meeting(roomA, Instant.now().plusSeconds(3600), employee);

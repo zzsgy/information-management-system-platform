@@ -8,6 +8,7 @@ const props = defineProps<{
   meetingId: string;
   version: number;
   value: string | null;
+  suggestion?: string | null;
 }>();
 const emit = defineEmits<{ saved: [] }>();
 const editing = ref(false);
@@ -16,7 +17,7 @@ const busy = ref(false);
 const error = ref("");
 
 function edit() {
-  draft.value = props.value ?? "";
+  draft.value = props.value ?? props.suggestion ?? "";
   error.value = "";
   editing.value = true;
 }
@@ -54,7 +55,7 @@ async function save() {
         v-model="draft"
         label="会议决议"
         :rows="4"
-        :limit="12000"
+        :limit="4100000"
         :disabled="busy"
       />
       <p v-if="error" class="form-error" role="alert">{{ error }}</p>

@@ -298,10 +298,11 @@ public class MeetingWorkbooks {
             }
         }
         Object savedMinutes = meeting.get("minutes");
-        String decision = savedMinutes == null
-                ? Objects.toString(meeting.get("live_decisions"), "")
-                : value(Crypto.JSON.readTree(savedMinutes.toString()), "decisions");
-        if (!decision.isBlank()) output.add(Sql.map("meetingDecision", exportText(decision)));
+        var minutes = Crypto.JSON.readTree(Objects.toString(savedMinutes, "{}"));
+        String decision = minutes.path("decisions").asText(null);
+        if (meeting.get("minutes_published_at") == null && decision == null)
+            decision = bookings.draftDecisions(meeting, meeting.get("live_decisions"));
+        if (decision != null && !decision.isBlank()) output.add(Sql.map("meetingDecision", exportText(decision)));
         return output;
     }
 

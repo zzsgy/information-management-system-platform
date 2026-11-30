@@ -40,7 +40,7 @@ public class MeetingFollowUp {
         Inputs.only(body, "materialsText", "decisions", "notes", "noteReaderIds", "shareReports", "shareTopics", "shareCoordination", "items", "coordinationTrackers", "publish");
         String materials = MeetingBookings.optional(body, "materialsText", 4_100_000);
         boolean publish = MeetingBookings.flag(body, "publish", false);
-        String decisions = MeetingBookings.optional(body, "decisions", 12000);
+        String decisions = MeetingBookings.optional(body, "decisions", 4_100_000);
         String notes = MeetingBookings.optional(body, "notes", 12000);
         var items = new ArrayList<>(Inputs.objects(body.getOrDefault("items", List.of()), 200).stream()
                 .map(this::draftItem).toList());
@@ -52,10 +52,18 @@ public class MeetingFollowUp {
         }
         boolean trackFollowUp = Boolean.TRUE.equals(meeting.get("track_follow_up"));
         var coordination = bookings.coordinationResults(meeting);
+        var savedMinutes = Crypto.JSON.readTree(Objects.toString(meeting.get("minutes_json"), "{}"));
+        String current = bookings.draftDecisions(meeting, savedMinutes.path("decisions").asText(
+                Objects.toString(meeting.get("live_decisions"), null)));
+        if (!body.containsKey("decisions")) decisions = current;
+        else if (decisions == null && current != null) decisions = "";
+        // 只保存其他底稿字段时，自动决议继续随协调结论更新，发布时固定最终正文。
+        if (!publish && !savedMinutes.hasNonNull("decisions") && meeting.get("live_decisions") == null
+                && Objects.equals(decisions, current)) decisions = null;
         var tracked = coordination.stream().filter(result -> Boolean.TRUE.equals(result.get("followUp"))).toList();
         var extra = coordinationTrackers(body, tracked);
         if (publish) {
-            if (decisions == null && coordination.isEmpty()) throw ApiFault.invalid("请填写会议决议");
+            if ((decisions == null || decisions.isBlank()) && coordination.isEmpty()) throw ApiFault.invalid("请填写会议决议");
             for (var result : tracked) {
                 String key = (String) result.get("key");
                 var assignees = new LinkedHashSet<>(MeetingBookings.savedCoordinationIds(result, "assignees", "assigneeId"));
@@ -97,7 +105,7 @@ public class MeetingFollowUp {
     public void reviseDecisions(Actor actor, UUID id, UUID request, int version, Map<String, Object> body) {
         Inputs.only(body, "decisions");
         if (!body.containsKey("decisions")) throw ApiFault.invalid("缺少会议决议");
-        String decisions = MeetingBookings.optional(body, "decisions", 12000);
+        String decisions = MeetingBookings.optional(body, "decisions", 4_100_000);
         identity.lockActor(actor);
         var meeting = bookings.owned(actor, id);
         MeetingBookings.checkVersion(meeting, version);
@@ -107,7 +115,7 @@ public class MeetingFollowUp {
         db.update("""
                 UPDATE portal.meeting_booking SET minutes=jsonb_set(minutes,'{decisions}',?::jsonb),
                     row_version=row_version+1 WHERE id=?
-                """, Crypto.json(decisions), id);
+                """, Crypto.json(Objects.toString(decisions, "")), id);
         bookings.event(actor, request, id, "MEETING_DECISIONS_REVISE");
     }
 
