@@ -14,6 +14,7 @@ const props = defineProps<{
   types: MaterialKind[];
   submissions: MeetingMaterial[];
   results?: CoordinationResult[];
+  excludeKeys?: Set<string>;
   editing?: {
     meetingId: string;
     departments: MeetingOption[];
@@ -40,9 +41,13 @@ const tables = computed(() => {
             const time = result.assigneeDeadlines?.[person.id];
             return person.name + " · " + (time ? dateTime(time) : "未设置");
           }) : [];
-          return { ...row, key, author: data.author, result, displayDeadline, personalDeadlines };
+          return { ...row, key, result, displayDeadline, personalDeadlines,
+            category: result?.category ?? row.category, subject: result?.subject ?? row.subject,
+            expected: result?.expected ?? row.expected, support: result?.support ?? row.support,
+            author: { name: result?.reporterName ?? row.reporterName ?? data.author.name,
+              department: result?.reportingDepartment ?? row.reportingDepartment ?? data.author.department } };
         }),
-      );
+      ).filter(row => !props.excludeKeys?.has(row.key));
   return [
       {
         heading: coordinationLabels.COMPANY,
@@ -58,7 +63,7 @@ const tables = computed(() => {
 
 <template>
   <section
-    v-for="{ heading, rows } in tables"
+    v-for="{ heading, rows } in tables.filter(table => !excludeKeys || table.rows.length)"
     :key="heading"
     class="flow-dialog-section"
   >
@@ -113,6 +118,11 @@ const tables = computed(() => {
                 <MeetingCoordinationResult
                   :row-key="row.key"
                   :subject="row.subject"
+                  :category="row.category"
+                  :support="row.support"
+                  :expected="row.expected"
+                  :reporter-name="row.author.name"
+                  :reporting-department="row.author.department"
                   :initial="row.result"
                   :department-id="row.departmentId"
                   :department-name="row.department"

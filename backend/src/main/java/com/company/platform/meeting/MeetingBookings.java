@@ -398,11 +398,11 @@ public class MeetingBookings {
     }
 
     /** 保存后提供已校验的字段，供已发布纪要同步关联待办。 */
-    record CoordinationUpdate(String key, String subject, String conclusion, Set<UUID> assignees, Instant due, Map<UUID, Instant> deadlines, boolean followUp) {}
+    record CoordinationUpdate(UUID reporter, UUID previousReporter, String key, String subject, String conclusion, Set<UUID> assignees, Instant due, Map<UUID, Instant> deadlines, boolean followUp) {}
 
-    /** 在发起人的保存事务中更新协调结果，发布后仍使用原材料行和原跟踪设置。 */
+    /** 在发起人的保存事务中更新协调结果，更正填报归属后仍保留原材料行键。 */
     CoordinationUpdate saveCoordination(Map<String, Object> meeting, UUID id, Map<String, Object> body) {
-        Inputs.only(body, "key", "conclusion", "departmentId", "departmentIds", "assigneeId", "assigneeIds", "deadlineText", "dueAt", "assigneeDeadlines", "followUp");
+        Inputs.only(body, "key", "subject", "category", "expected", "support", "reporterId", "reportingDepartmentId", "conclusion", "departmentId", "departmentIds", "assigneeId", "assigneeIds", "deadlineText", "dueAt", "assigneeDeadlines", "followUp");
         String key = Inputs.text(body, "key", 48);
         String conclusion = optional(body, "conclusion", 3000);
         Instant due = body.get("dueAt") == null ? null : inputTime(body.get("dueAt"));
@@ -426,7 +426,6 @@ public class MeetingBookings {
                 : savedCoordinationIds(previous.isEmpty() ? original : previous, "assignees", "assigneeId");
         boolean wasTracked = Boolean.TRUE.equals(previous.get("followUp"));
         boolean followUp = flag(body, "followUp", published && wasTracked);
-        if (published && followUp != wasTracked) throw ApiFault.invalid("纪要发布后不支持变更该事项的反馈跟踪设置");
         var deadlines = personalDeadlines(body.containsKey("assigneeDeadlines") ? body : previous);
         if (!body.containsKey("assigneeDeadlines")) deadlines.keySet().retainAll(assignees);
         if (!assignees.containsAll(deadlines.keySet())) throw ApiFault.invalid("个人截止时间须对应已选责任人");
@@ -450,16 +449,43 @@ public class MeetingBookings {
         if (assignees.isEmpty() && (source.hasNonNull("assigneeId") || changedDepartment))
             throw ApiFault.invalid("请选择一名责任人");
         results.removeIf(result -> key.equals(result.get("key")));
-        String subject = source.path("subject").asText();
+        String subject = body.containsKey("subject") ? Inputs.text(body, "subject", 500)
+                : Objects.toString(previous.getOrDefault("subject", source.path("subject").asText()));
         var result = Sql.map("key", key, "subject", subject, "conclusion", conclusion, "deadlineText", deadlineText,
                 "departmentId", null, "department", null, "assigneeId", null, "assigneeName", null,
                 "dueAt", due == null ? null : due.toString(), "followUp", followUp);
         setCoordinationParties(result, departments, assignees, changedDepartment);
         if (!deadlines.isEmpty()) result.put("assigneeDeadlines", deadlines.entrySet().stream().collect(
                 java.util.stream.Collectors.toMap(e -> e.getKey().toString(), e -> e.getValue().toString())));
+        for (String field : List.of("category", "expected", "support", "reporterId", "reporterName", "reporterNo", "reportingDepartmentId", "reportingDepartment"))
+            if (previous.containsKey(field)) result.put(field, previous.get(field));
+        if (body.containsKey("category")) result.put("category", Inputs.choice(body.get("category"), "COMPANY", "DEPARTMENT"));
+        if (body.containsKey("expected")) result.put("expected", Inputs.text(body, "expected", 1000));
+        if (body.containsKey("support")) result.put("support", Objects.toString(optional(body, "support", 1000), ""));
+        UUID previousReporter = coordinationReporter(id, key, previous);
+        UUID reporter = previousReporter;
+        if (body.containsKey("reporterId")) {
+            reporter = Inputs.uuid(body.get("reporterId"));
+            var person = db.required("SELECT id,name,employee_no FROM iam.user_account WHERE id=? AND " + ACTIVE_EMPLOYEE, reporter);
+            result.put("reporterId", reporter);
+            result.put("reporterName", person.get("name"));
+            result.put("reporterNo", person.get("employee_no"));
+        }
+        if (body.containsKey("reportingDepartmentId")) {
+            UUID unit = Inputs.uuid(body.get("reportingDepartmentId"));
+            result.put("reportingDepartment", db.required("SELECT name FROM iam.department WHERE id=? AND status='ACTIVE'", unit).get("name"));
+            result.put("reportingDepartmentId", unit);
+        }
         results.add(result);
         db.update("UPDATE portal.meeting_booking SET coordination_results=?::jsonb WHERE id=?", Crypto.json(results), id);
-        return new CoordinationUpdate(key, subject, conclusion, assignees, due, deadlines, followUp);
+        return new CoordinationUpdate(reporter, previousReporter, key, subject, conclusion, assignees, due, deadlines, followUp);
+    }
+
+    /** 行键始终指向原填报记录，更正填报人后用新员工生成跟踪待办。 */
+    UUID coordinationReporter(UUID meeting, String key, Map<String, Object> result) {
+        if (result.get("reporterId") != null) return Inputs.uuid(result.get("reporterId"));
+        return (UUID) db.required("SELECT user_id FROM portal.meeting_attendee WHERE id=? AND meeting_id=?",
+                Inputs.uuid(key.split(":")[0]), meeting).get("user_id");
     }
 
     /** 旧结果没有个人期限，发布时仍可使用原待办截止时间。 */
@@ -923,6 +949,24 @@ public class MeetingBookings {
                 if (visibleTypes.contains(table.path("kind").asText())) visibleTables.add(table);
             });
             result.put("materialTables", visibleTables);
+            // 旧会议可仅共享协调汇总；只投影已对该员工开放的行及原表格中的字段。
+            if (!full && visibleTypes.contains("COORDINATION")) {
+                var byKey = new HashMap<Object, Map<String, Object>>();
+                for (var edit : coordinationResults(row)) byKey.put(edit.get("key"), edit);
+                for (var table : tables) {
+                    if (!"COORDINATION".equals(table.path("kind").asText())) continue;
+                    var rows = table.path("data").path("rows");
+                    for (int i = 0; i < rows.size(); i++) {
+                        var edit = byKey.get(table.path("attendeeId").asText() + ":" + i);
+                        if (edit == null) continue;
+                        var entry = (tools.jackson.databind.node.ObjectNode) rows.get(i);
+                        for (String field : List.of("subject", "category", "support", "expected", "reporterName",
+                                "reportingDepartment", "department", "assigneeName", "deadlineText")) {
+                            if (edit.get(field) != null) entry.put(field, edit.get(field).toString());
+                        }
+                    }
+                }
+            }
             var noteReaders = Crypto.JSON.valueToTree(saved.get("noteReaderIds"));
             boolean mayReadNotes = full;
             for (var reader : noteReaders) {

@@ -5,6 +5,8 @@ import { api } from "./api";
 import MeetingPeoplePicker from "./MeetingPeoplePicker.vue";
 import MeetingDepartmentAssignee from "./MeetingDepartmentAssignee.vue";
 import {
+  coordinationLabels,
+  type CoordinationCategory,
   meetingDateInput,
   meetingInstant,
   type CoordinationResult,
@@ -15,6 +17,11 @@ const props = defineProps<{
   meetingId: string;
   rowKey: string;
   subject: string;
+  category?: CoordinationCategory;
+  support?: string;
+  expected: string;
+  reporterName: string;
+  reportingDepartment: string;
   initial?: CoordinationResult;
   departmentId?: string | null;
   departmentName?: string | null;
@@ -37,6 +44,8 @@ const error = ref("");
 const assigneeSearch = ref("");
 /** 协调截止时间保留文本，待办时间使用北京时间。 */
 const draft = reactive({
+  category: "DEPARTMENT" as CoordinationCategory, subject: "", expected: "", support: "",
+  reporter: null as MeetingOption | null, reportingDepartmentId: "",
   conclusion: "",
   departmentIds: [] as string[],
   assignees: [] as MeetingOption[],
@@ -65,6 +74,12 @@ watch(dialog, (value) => value?.showModal(), { flush: "post" });
 
 function edit() {
   const current = props.initial;
+  draft.category = props.category ?? "DEPARTMENT";
+  draft.subject = props.subject;
+  draft.expected = props.expected;
+  draft.support = props.support ?? "";
+  draft.reporter = null;
+  draft.reportingDepartmentId = current?.reportingDepartmentId ?? "";
   draft.conclusion = current?.conclusion ?? "";
   draft.departmentIds = savedDepartments.value.map(({ id }) => id);
   const id = current ? current.assigneeId : props.assigneeId;
@@ -98,6 +113,10 @@ async function save() {
       method: "PUT",
       body: JSON.stringify({
         key: props.rowKey,
+        category: draft.category, subject: draft.subject, support: draft.support, expected: draft.expected,
+        ...(draft.reporter ? { reporterId: draft.reporter.id } : {}),
+        ...(draft.reportingDepartmentId && draft.reportingDepartmentId !== props.initial?.reportingDepartmentId
+          ? { reportingDepartmentId: draft.reportingDepartmentId } : {}),
         conclusion: draft.conclusion,
         ...(departmentChanged.value
           ? { departmentIds: draft.departmentIds }
@@ -107,7 +126,7 @@ async function save() {
           .map(({ id }) => [id, meetingInstant(draft.deadlines[id])])),
         deadlineText: draft.deadlineText,
         dueAt: draft.followUp && draft.dueAt ? meetingInstant(draft.dueAt) : null,
-        ...(props.published ? {} : { followUp: draft.followUp }),
+        followUp: draft.followUp,
       }),
     });
     open.value = false;
@@ -132,7 +151,23 @@ async function save() {
     <form class="flow-dialog-shell" @submit.prevent="save">
       <header class="flow-dialog-header"><h2>编辑协调结果</h2></header>
       <div class="flow-dialog-body">
-        <p>{{ subject }}</p>
+        <label>事项类别
+          <select v-model="draft.category"><option v-for="(name, value) in coordinationLabels" :key="value" :value="value">{{ name }}</option></select>
+        </label>
+        <label>具体事宜<textarea v-model="draft.subject" required maxlength="500" rows="2" /></label>
+        <label>需协调或配合内容<textarea v-model="draft.support" maxlength="1000" rows="2" /></label>
+        <label>期望结果 / 验收标准<textarea v-model="draft.expected" required maxlength="1000" rows="2" /></label>
+        <div class="flow-dialog-fields">
+          <label>填报部门
+            <select v-model="draft.reportingDepartmentId">
+              <option value="" disabled>{{ reportingDepartment }}</option>
+              <option v-for="unit in departments" :key="unit.id" :value="unit.id">{{ unit.name }}</option>
+            </select>
+          </label>
+          <div><span>填报人 · {{ draft.reporter?.name ?? reporterName }}</span>
+            <MeetingPeoplePicker :departments="departments" label="更换填报人" @select="person => draft.reporter = person" />
+          </div>
+        </div>
         <label
           >会议结论
           <textarea
@@ -197,12 +232,13 @@ async function save() {
           协调期限说明（选填）
           <input v-model="draft.deadlineText" type="text" maxlength="3000" placeholder="例如 两周或 12 月底" />
         </label>
-        <label v-if="trackFollowUp && !published">
+        <label v-if="trackFollowUp">
           <input
             v-model="draft.followUp"
             type="checkbox"
-          />发布纪要时生成会后待办
+          />{{ published ? "跟踪会后待办" : "发布纪要时生成会后待办" }}
         </label>
+        <small v-if="published && initial?.followUp && !draft.followUp">保存后将结束此事项当前的跟踪待办，已有反馈记录会保留。</small>
         <label v-if="draft.followUp">
           其他跟踪人截止时间（北京时间，留空取责任人最晚期限）
           <input v-model="draft.dueAt" type="datetime-local" step="1" />

@@ -124,6 +124,10 @@ const summaryTypes = computed<MaterialKind[]>(() =>
     ? (detail.value?.materialTypes?.includes("COORDINATION") || submissions.value.some(m => m.kind === "COORDINATION") ? ["COORDINATION"] : [])
     : [],
 );
+// 已发布纪要保留原位置的编辑入口，后来补录的行单独显示。
+const publishedCoordinationKeys = computed(() => new Set((detail.value?.minutes?.materialTables ?? [])
+  .filter(table => table.kind === "COORDINATION")
+  .flatMap(table => (table.data.rows ?? []).map((_, index) => table.attendeeId + ":" + index))));
 const submissions = computed(
   () =>
     detail.value?.attendees.flatMap((person) => person.materials ?? []) ?? [],
@@ -871,12 +875,13 @@ function replyLabel(reply?: string) {
           </section>
 
           <MeetingMaterialSummary
-            v-if="summaryTypes.length && (!detail.minutes || detail.canWriteMinutes)"
+            v-if="summaryTypes.length && (!detail.minutes || detail.canWriteMinutes || (organizer && detail.minutes.publishedAt))"
             :types="summaryTypes"
             :submissions="submissions"
+            :exclude-keys="detail.minutes?.publishedAt ? publishedCoordinationKeys : undefined"
             :results="detail.coordinationResults"
-            :editing="(detail.canEnd || detail.canWriteMinutes) && options
-              ? { meetingId: detail.id, departments: options.departments, trackFollowUp: detail.trackFollowUp }
+            :editing="(detail.canEnd || detail.canWriteMinutes || (organizer && detail.minutes?.publishedAt)) && options
+              ? { meetingId: detail.id, departments: options.departments, trackFollowUp: detail.trackFollowUp, published: !!detail.minutes?.publishedAt }
               : undefined"
             @saved="reloadDetail"
           />

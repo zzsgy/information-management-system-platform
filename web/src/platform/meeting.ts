@@ -169,6 +169,8 @@ export const coordinationLabels = {
 export type MaterialKind = keyof typeof materialLabels;
 export type CoordinationCategory = keyof typeof coordinationLabels;
 export interface MaterialRow {
+  reporterName?: string;
+  reportingDepartment?: string;
   subject: string;
   expected: string;
   category?: CoordinationCategory;
@@ -186,6 +188,13 @@ export interface MaterialRow {
 }
 /** 调用本场事项结论接口和展示纪要所需的字段。 */
 export interface CoordinationResult {
+  category?: CoordinationCategory;
+  support?: string;
+  expected?: string;
+  reporterId?: string;
+  reporterName?: string;
+  reportingDepartmentId?: string;
+  reportingDepartment?: string;
   key: string;
   subject: string;
   conclusion: string | null;

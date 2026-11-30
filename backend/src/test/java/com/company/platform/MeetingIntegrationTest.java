@@ -609,6 +609,58 @@ class MeetingIntegrationTest {
     }
 
     @Test
+    void organizerCanAmendCoordinationFieldsAndTrackingThroughoutMeeting() throws IOException {
+        var booking = meeting(roomA, Instant.now().plusSeconds(3600), employee);
+        booking.put("materialTypes", List.of("COORDINATION"));
+        booking.put("trackFollowUp", true);
+        UUID id = bookings.create(organizer, request(), booking);
+        bookings.materials(employee, id, request(), Map.of("kind", "COORDINATION", "rows",
+                List.of(ownedCoordination(Map.of("subject", "初稿", "expected", "原标准")))));
+        String key = values(attendee(organizer, id, employee), "materials").getFirst().get("attendeeId") + ":0";
+        var edit = Sql.map("key", key, "category", "COMPANY", "subject", "核对样品", "support", "提供清单",
+                "expected", "完成签收", "reporterId", outsider.userId().toString(), "reportingDepartmentId", department.toString(),
+                "assigneeId", employee.userId().toString(), "conclusion", "执行");
+        assertEquals(409, assertThrows(ApiFault.class, () -> followUp.saveCoordination(organizer, id, request(), edit)).status);
+        bookings.start(organizer, id, request());
+        assertEquals(404, assertThrows(ApiFault.class, () -> followUp.saveCoordination(employee, id, request(), edit)).status);
+        followUp.saveCoordination(organizer, id, request(), edit);
+        var result = values(bookings.detail(organizer, id), "coordinationResults").getFirst();
+        for (String field : List.of("category", "subject", "support", "expected", "reporterId", "reportingDepartmentId"))
+            assertEquals(edit.get(field), result.get(field));
+        bookings.end(organizer, id, request());
+        edit.put("support", "");
+        followUp.saveCoordination(organizer, id, request(), edit);
+        int version = ((Number) bookings.detail(organizer, id).get("rowVersion")).intValue();
+        followUp.saveMinutes(organizer, id, request(), version, Map.of("publish", true));
+        edit.put("followUp", true);
+        edit.put("dueAt", "2026-12-02T09:00:00Z");
+        followUp.saveCoordination(organizer, id, request(), edit);
+        var group = values(bookings.detail(organizer, id), "items").getFirst();
+        assertEquals(2, values(group, "trackers").size());
+        Actor replacement = person();
+        edit.put("reporterId", replacement.userId().toString());
+        edit.put("subject", "最终核对");
+        followUp.saveCoordination(organizer, id, request(), edit);
+        group = values(bookings.detail(organizer, id), "items").getFirst();
+        assertEquals("最终核对\n执行", group.get("content"));
+        assertEquals(Set.of(employee.userId(), replacement.userId()), new HashSet<>(
+                values(group, "trackers").stream().map(row -> row.get("assigneeId")).toList()));
+        try (var zip = new ZipInputStream(new ByteArrayInputStream(workbooks.download(organizer, id, false)))) {
+            boolean exported = false;
+            for (ZipEntry entry; (entry = zip.getNextEntry()) != null;) {
+                if (!entry.getName().equals("xl/worksheets/sheet1.xml")) continue;
+                String sheet = new String(zip.readAllBytes(), StandardCharsets.UTF_8);
+                exported = sheet.contains("最终核对") && sheet.contains("完成签收") && sheet.contains("需公司协调")
+                        && sheet.contains(replacement.user().get("employeeNo").toString());
+            }
+            assertTrue(exported);
+        }
+        edit.put("followUp", false);
+        followUp.saveCoordination(organizer, id, request(), edit);
+        assertTrue(values(bookings.detail(organizer, id), "items").isEmpty());
+    }
+
+    @Test
     void coordinationOwnersReceiveAndKeepTheirIndividualDeadlines() {
         var booking = meeting(roomA, Instant.now().plusSeconds(3600), employee);
         booking.put("materialTypes", List.of("COORDINATION"));

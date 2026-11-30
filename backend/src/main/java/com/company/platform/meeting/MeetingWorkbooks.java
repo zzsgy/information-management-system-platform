@@ -254,6 +254,14 @@ public class MeetingWorkbooks {
                                 ? result.get("assigneeName") : value(row, "assigneeName"));
                         if (result != null) {
                             line.put("conclusion", result.get("conclusion"));
+                            line.put("coord", result.get("subject"));
+                            for (String field : List.of("expected", "support")) if (result.containsKey(field)) line.put(field, result.get(field));
+                            if (result.containsKey("category")) line.put("category", "COMPANY".equals(result.get("category")) ? "需公司协调" : "需其他部门配合");
+                            if (result.containsKey("reporterId")) {
+                                line.put("name", result.get("reporterName"));
+                                line.put("employeeNo", result.get("reporterNo"));
+                            }
+                            if (result.containsKey("reportingDepartment")) line.put("departmentName", result.get("reportingDepartment"));
                         }
                         String dueAt = result == null ? row.path("dueAt").asText(null) : (String) result.get("dueAt");
                         if (result != null && result.get("deadlineText") instanceof String deadline) line.put("dueAt", deadline);
