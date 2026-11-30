@@ -62,7 +62,7 @@ export interface Page<T> {
   /** 是否还能读取下一页。 */
   hasNext: boolean;
 }
-/** 标准接口包装；requestId 用于用户反馈定位。 */
+/** 标准接口包装；requestId 用于关联后台诊断记录。 */
 interface Envelope<T> {
   /** 稳定业务结果码。 */
   code: string;
@@ -81,7 +81,7 @@ let csrf = "";
 const operations = new Map<string, string>();
 /** 稳定集合标识，与服务端创建操作再验证范围一致。 */
 export const COLLECTION = "00000000-0000-0000-0000-000000000001";
-/** 用户可理解的接口失败，保留机器码以区别错密码和会话失效。 */
+/** message 直接展示给员工；错误码与请求编号单独保留供业务判断和排查。 */
 export class ApiError extends Error {
   constructor(
     public code: string,
@@ -89,7 +89,7 @@ export class ApiError extends Error {
     public requestId = "",
     public status = 0,
   ) {
-    super(`${message}${code ? `（错误码：${code}）` : ""}${requestId ? `\n请求编号：${requestId}` : ""}`);
+    super(message);
   }
 }
 /** 只关联本次响应与已发送编号；弱引用不保留文件正文，也不改变浏览器Response属性。 */
@@ -113,7 +113,7 @@ export async function responseError(response: Response, fallback = "操作未完
   const message = (typeof result.message === "string" && result.message) || (response.status === 502 || response.status === 503
     ? "服务暂不可用，请联系 IT 管理员检查应用及代理服务"
     : response.status === 504 ? "服务响应超时，请先查询操作结果，避免重复提交"
-    : `${fallback}：服务器未返回有效的错误说明（HTTP ${response.status}）`);
+    : `${fallback}，请稍后重试或联系 IT 管理员`);
   return new ApiError(typeof result.code === "string" ? result.code : `HTTP_${response.status}`, message,
     typeof result.requestId === "string" && result.requestId.trim() ? result.requestId : responseRequestId(response), response.status);
 }

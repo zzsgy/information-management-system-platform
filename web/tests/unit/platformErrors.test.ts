@@ -6,23 +6,27 @@ import { api, ApiError, requestFetch, responseError, responseRequestId, pageImag
 afterEach(() => vi.unstubAllGlobals());
 
 describe("平台错误与追踪编号", () => {
-  it("保留服务端具体错误码、原因和请求编号", async () => {
+  it("预约过期时只展示修改安排的提示，追踪信息保留在独立字段", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({
-      code: "STORAGE_INSTANCE_MISMATCH", message: "存储目录与数据库实例不匹配", requestId: "trace-storage",
-    }), { status: 503 })));
-    await expect(api("/test")).rejects.toMatchObject({
-      code: "STORAGE_INSTANCE_MISMATCH", requestId: "trace-storage", status: 503,
+      code: "VERSION_OR_STATE_CONFLICT", message: "预约时段已过，请先修改安排", requestId: "trace-meeting",
+    }), { status: 409 })));
+    await expect(api("/meetings/example/start", { method: "POST" })).rejects.toMatchObject({
+      message: "预约时段已过，请先修改安排",
+      code: "VERSION_OR_STATE_CONFLICT", requestId: "trace-meeting", status: 409,
     });
-    await expect(api("/test")).rejects.toThrow("请求编号：trace-storage");
   });
 
-  it("代理返回 HTML 时显示 HTTP 故障及响应头编号", async () => {
+  it("代理返回 HTML 时展示中文提示并保留响应头编号", async () => {
     const failure = await responseError(new Response("<html>private upstream host</html>", {
       status: 502, headers: { "X-Request-Id": "trace-proxy" },
     }));
-    expect(failure.message).toContain("服务暂不可用");
-    expect(failure.message).toContain("trace-proxy");
-    expect(failure.message).not.toContain("private upstream");
+    expect(failure).toMatchObject({ code: "HTTP_502", status: 502, requestId: "trace-proxy",
+      message: "服务暂不可用，请联系 IT 管理员检查应用及代理服务" });
+  });
+
+  it("缺少错误说明时展示操作提示", async () => {
+    const failure = await responseError(new Response(null, { status: 500 }), "页面读取失败");
+    expect(failure.message).toBe("页面读取失败，请稍后重试或联系 IT 管理员");
   });
 
   it("断网保留客户端编号，取消请求保持取消语义", async () => {
@@ -61,7 +65,7 @@ describe("统一响应合约", () => {
   });
   it("HTTP成功但业务失败仍保留原始代码和请求编号", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({code:"CONCURRENT_UPDATE",message:"记录已修改",data:null}), {headers:{"X-Request-Id":"trace-conflict"}})));
-    await expect(api("/test")).rejects.toMatchObject({code:"CONCURRENT_UPDATE",requestId:"trace-conflict"});
+    await expect(api("/test")).rejects.toMatchObject({message:"记录已修改",code:"CONCURRENT_UPDATE",requestId:"trace-conflict"});
   });
   it("网关省略响应编号时保留实际发送的客户端编号", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response("upstream unavailable", {status:502})));

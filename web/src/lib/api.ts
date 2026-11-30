@@ -87,7 +87,7 @@ async function response(
       throw new ApiError("登录身份已变化，请重新加载。", 409);
     if (result.status === 401) clearSession();
     throw new ApiError(
-      error.message || `请求失败（${result.status}）`,
+      error.message || "请求失败，请稍后重试或联系管理员",
       result.status,
     );
   }

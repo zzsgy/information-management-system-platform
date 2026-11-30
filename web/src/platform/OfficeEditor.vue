@@ -206,8 +206,8 @@ onMounted(async () => {
             void refresh(true);
           }
         },
-        onError: (event: { data: { errorCode: number } }) => {
-          error.value = `编辑器报告错误（${event.data.errorCode}），请保留页面并检查保存记录。`;
+        onError: () => {
+          error.value = "编辑器出现错误，请保留页面并检查保存记录。";
         },
         onRequestClose: () => void close(),
       },

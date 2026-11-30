@@ -2,10 +2,10 @@ package com.company.platform;
 
 /** 技术故障的稳定错误码与可公开处理建议；详细异常仅保留在后台。 */
 public enum SystemFailure {
-    INTERNAL_ERROR(500, "服务处理出现内部异常，请将请求编号提供给 IT 管理员排查"),
+    INTERNAL_ERROR(500, "服务处理出现内部异常，请联系 IT 管理员排查"),
     DATABASE_UNAVAILABLE("数据库连接不可用，请联系 IT 管理员检查数据库服务"),
     DATABASE_ACCESS_DENIED("服务账号未获数据库操作权限，请联系 IT 管理员核查数据库授权"),
-    DATABASE_QUERY_FAILED(500, "数据库处理出现异常，请将请求编号提供给 IT 管理员核查应用与数据库版本"),
+    DATABASE_QUERY_FAILED(500, "数据库处理出现异常，请联系 IT 管理员核查应用与数据库版本"),
     DATABASE_TIMEOUT("数据库处理超时，请稍后查询本次操作结果再重试"),
     AUDIT_WRITE_FAILED("操作审计记录写入失败，本次操作未能正常确认，请联系 IT 管理员"),
     SECURITY_LEDGER_UNAVAILABLE("账号安全账本不可用，请联系 IT 管理员检查账本目录和权限"),
@@ -33,7 +33,7 @@ public enum SystemFailure {
     READING_RUNTIME_UNAVAILABLE("文档预览运行环境不可用，请联系 IT 管理员检查程序和临时目录权限"),
     READING_BUSY(503, "文档预览或导出任务较多，请稍后重试"),
     RENDER_TIMEOUT(504, "文档解析超时，请稍后重试；持续失败时请联系 IT 管理员"),
-    RENDER_FAILED("文档解析程序执行失败，请将请求编号提供给 IT 管理员排查"),
+    RENDER_FAILED("文档解析程序执行失败，请联系 IT 管理员排查"),
     RENDER_OUTPUT_INVALID("文档解析返回的页数、图像或输出大小异常，请联系 IT 管理员核查解析程序"),
     PREVIEW_NOT_READY(409, "文档预览尚未准备完成，请稍后重新打开"),
     RECEIPT_STORAGE_UNAVAILABLE("文件交付回执目录不可用，请联系 IT 管理员检查目录配置和权限"),
@@ -65,7 +65,7 @@ public enum SystemFailure {
     EXPORT_TOO_LARGE(413, "导出结果超过大小上限，请减少文件或页数后重新导出"),
     EXPORT_FAILED("档案副本导出失败，请联系 IT 管理员核查导出任务"),
     EXPORT_RESULT_INVALID("导出任务与实际文件不一致，已停止交付，请联系 IT 管理员"),
-    WORKBOOK_GENERATION_FAILED("Excel 模板或汇总生成失败，请将请求编号提供给 IT 管理员"),
+    WORKBOOK_GENERATION_FAILED("Excel 模板或汇总生成失败，请联系 IT 管理员"),
     WORKBOOK_STORAGE_FAILED("Excel 临时文件读取或写入失败，请联系 IT 管理员检查临时目录"),
     WORKFLOW_CONFIGURATION_INVALID("审批流程或办理职责配置不完整，请联系 IT 管理员检查流程配置"),
     WORKFLOW_EVIDENCE_INVALID("审批凭据文件核验失败，请联系 IT 管理员核查凭据记录"),
@@ -110,7 +110,7 @@ public enum SystemFailure {
             case "OFFICE_UNAVAILABLE", "OFFICE_CONVERSION_UNAVAILABLE" -> "Office 服务暂不可用，请联系 IT 管理员检查服务连接";
             case "OFFICE_CONVERSION_FAILED" -> "Office 无法转换该文件，请检查文件格式、密码或原件内容";
             case "OFFICE_CONVERSION_PENDING" -> "Office 转换结果尚未确认，请稍后重新查询任务状态";
-            default -> "任务未能完成，请将错误码、任务编号和请求编号提供给 IT 管理员排查";
+            default -> "任务未能完成，请联系 IT 管理员排查";
         };
     }
 }
