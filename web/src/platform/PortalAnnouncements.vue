@@ -8,7 +8,7 @@ import AnnouncementReadership from "./AnnouncementReadership.vue";
 import ListFilters from "./ListFilters.vue";
 import { recentWeekFilters } from "./listDates";
 import EmptyState from "./EmptyState.vue";
-import { computed, inject, onMounted, reactive, ref } from "vue";
+import { computed, inject, onMounted, onUnmounted, reactive, ref } from "vue";
 import { api, query, COLLECTION, mutate, type Page } from "./api";
 import { hasReadership, type Announcement, portalParams, portalTime } from "./portal";
 /** 管理与员工详情复用同一信纸呈现，读取接口仍按权限分开。 */
@@ -88,6 +88,11 @@ function markRead(id: string) {
   const row = rows.value.find((item) => item.id === id);
   if (row) row.viewed = true;
 }
+function confirmed(event: Event) {
+  markRead((event as CustomEvent<string>).detail);
+}
+onMounted(() => window.addEventListener("announcement-confirmed", confirmed));
+onUnmounted(() => window.removeEventListener("announcement-confirmed", confirmed));
 /** 只有当前公告默认查最近一周，便于从其他页签找回较早公告与草稿。 */
 function switchView(next: typeof view.value) {
   if (view.value === next) return;

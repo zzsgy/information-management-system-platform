@@ -30,6 +30,14 @@ public class PortalContent {
             actor.userId(),actor.userId()).stream().map(row->announcementView(actor,row,SUMMARY+",viewed")).toList();
     }
 
+    /** 每次提醒只取本人范围内最早一条有效且尚未确认的公告。 */
+    public Map<String,Object> pendingAnnouncement(Actor actor){
+        var next=db.one("SELECT a.id FROM portal.announcement a WHERE "+PUBLISHED_IN_SCOPE+" AND "+CURRENT
+            +" AND NOT EXISTS(SELECT 1 FROM portal.announcement_read r WHERE r.announcement_id=a.id AND r.user_id=?)"
+            +" ORDER BY a.published_at,a.created_at,a.id LIMIT 1",actor.userId(),actor.userId());
+        return Sql.map("id",next==null ? null : next.get("id"));
+    }
+
     /** 员工列表先筛选可见范围再分页计数；管理列表需要独立公告维护权。 */
     public Map<String,Object> announcements(Actor actor,Map<String,String> query,boolean manage){
         Inputs.only(query,"page","pageSize","keyword","category","publisher","publishedFrom","publishedTo","state","view");

@@ -199,6 +199,25 @@ class PortalIntegrationTest {
 
     @Test void editorHasOnlyAnnouncementCapability(){assertEquals(Set.of("PLATFORM.ANNOUNCEMENTS_MANAGE"),editor.actions());status(403,()->content.sites(editor,true));status(403,()->work.feedbackList(editor,Map.of(),true));status(403,()->content.announcements(employee,Map.of(),true));}
     @Test void visibleScopeFiltersBeforeCountingAndDoesNotExposeBody(){var saved=create(announcementBody());UUID id=(UUID)saved.get("id");assertEquals(1,items(content.announcements(employee,Map.of(),false)).stream().filter(x->x.get("id").equals(id)).count());assertFalse(items(content.announcements(employee,Map.of(),false)).getFirst().containsKey("body"));status(404,()->content.announcement(other,id,false));assertEquals(0,items(content.announcements(other,Map.of(),false)).stream().filter(x->x.get("id").equals(id)).count());assertEquals("首页验收员工",saved.get("publisherName"));assertEquals("隔离验收部门",saved.get("publisherDepartment"));}
+    @Test void pendingAnnouncementsRespectAudienceVisibilityAndExplicitConfirmation(){
+        for (String state : List.of("DRAFT","WITHDRAWN","EXPIRED","FUTURE")) {
+            var body=announcementBody();
+            UUID id=(UUID)create(body).get("id");
+            if(state.equals("EXPIRED")) db.update("UPDATE portal.announcement SET valid_until=CURRENT_TIMESTAMP-interval '1 second' WHERE id=?",id);
+            else if(state.equals("FUTURE")) db.update("UPDATE portal.announcement SET valid_from=CURRENT_TIMESTAMP+interval '1 minute' WHERE id=?",id);
+            else db.update("UPDATE portal.announcement SET state=? WHERE id=?",state,id);
+        }
+        var first=(UUID)create(announcementBody()).get("id");
+        var second=(UUID)create(announcementBody()).get("id");
+        assertNull(content.pendingAnnouncement(other).get("id"));
+        content.announcement(employee,first,false);
+        assertEquals(first,content.pendingAnnouncement(employee).get("id"));
+        content.confirmAnnouncementRead(employee,first);
+        assertEquals(second,content.pendingAnnouncement(employee).get("id"));
+        content.confirmAnnouncementRead(employee,second);
+        assertNull(content.pendingAnnouncement(employee).get("id"));
+    }
+
     /** 工作台先按发布范围过滤，再按发布时间取五条，旧置顶不能挤掉近期公告。 */
     @Test void workspaceShowsLatestFiveIncludingExpiredNotOutsideAudience(){
         var expected=new ArrayList<UUID>();

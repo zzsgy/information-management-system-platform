@@ -43,6 +43,7 @@ const PortalAdmin = defineAsyncComponent(() => import("./PortalAdmin.vue"));
 import PortalTasks from "./PortalTasks.vue";
 /** 会议业务按需加载，统一待办保留会议与事项深链接。 */
 const Meetings = defineAsyncComponent(() => import("./Meetings.vue"));
+import AnnouncementPrompt from "./AnnouncementPrompt.vue";
 import TodoReminderPopup from "./TodoReminderPopup.vue";
 /** 搜索直接进入原业务授权列表，不在首页另存文件索引。 */
 const searchText = ref("");
@@ -633,6 +634,7 @@ onUnmounted(() => {
     class="platform-shell"
     :class="{ 'with-workspace-sidebar': workspaceSidebar, 'workspace-home': allowedRoute === 'home' }"
   >
+    <AnnouncementPrompt :key="profile.user.id" />
     <TodoReminderPopup :key="profile.user.id" />
     <header class="topbar">
       <a class="brand" href="#/home"

@@ -22,6 +22,9 @@ public class PortalController {
     public PortalController(PortalContent content,PortalWork work,Commands commands,EmployeeTodos todos,TodoReminders reminders,FeedbackImages feedbackImages){this.content=content;this.work=work;this.commands=commands;this.todos=todos;this.reminders=reminders;this.feedbackImages=feedbackImages;}
     /** 可见公告分页，范围、状态及有效期由当前数据库事实决定。 */
     @GetMapping("/portal/announcements") public Map<String,Object> announcements(@RequestParam Map<String,String> query,HttpServletRequest r){return ok(content.announcements(actor(r),query,false),r);}
+    /** 登录员工查询本人待确认公告，无待阅读公告时 id 为空。 */
+    @GetMapping("/portal/announcements/pending")
+    public Map<String,Object> pendingAnnouncement(HttpServletRequest r){return ok(content.pendingAnnouncement(actor(r)),r);}
     /** 查询正文并重验当前可见范围，越权返回404。 */
     @GetMapping("/portal/announcements/{id}") public Map<String,Object> announcement(@PathVariable String id,HttpServletRequest r){return ok(content.announcement(actor(r),Inputs.uuid(id),false),r);}
     /** 兼容旧页面打开正文时的请求；打开和关闭弹窗都不产生确认记录。 */

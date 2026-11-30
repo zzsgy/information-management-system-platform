@@ -5,7 +5,7 @@ import { hasReadership, type Announcement } from "./portal";
 import AnnouncementLetter from "./AnnouncementLetter.vue";
 import AnnouncementReadership from "./AnnouncementReadership.vue";
 
-const props = defineProps<{ id: string }>();
+const props = defineProps<{ id: string; mandatory?: boolean }>();
 const emit = defineEmits<{ close: []; read: [id: string] }>();
 const dialog = ref<HTMLDialogElement | null>(null);
 const item = ref<Announcement | null>(null);
@@ -34,6 +34,7 @@ async function confirmRead() {
   error.value = "";
   try {
     await api(`/portal/announcements/${props.id}/confirm-read`, { method: "POST" });
+    window.dispatchEvent(new CustomEvent("announcement-confirmed", { detail: props.id }));
     emit("read", props.id);
     dialog.value?.close();
   } catch (failure) {
@@ -44,7 +45,7 @@ async function confirmRead() {
 }
 onMounted(() => {
   dialog.value?.showModal();
-  void load(true);
+  void load(!props.mandatory);
   refreshTimer = setInterval(refresh, 30000);
   window.addEventListener("focus", refresh);
 });
@@ -56,11 +57,11 @@ onUnmounted(() => {
 
 <template>
   <dialog ref="dialog" class="form-dialog flow-dialog announcement-reader" aria-labelledby="announcement-reader-title"
-    @close="emit('close')" @cancel="confirming && $event.preventDefault()">
+    @close="emit('close')" @cancel="(mandatory || confirming) && $event.preventDefault()">
     <div class="flow-dialog-shell">
       <header class="flow-dialog-header">
         <h2 id="announcement-reader-title">公告详情</h2>
-        <button class="icon-button" type="button" aria-label="关闭公告详情" :disabled="confirming" autofocus @click="dialog?.close()">×</button>
+        <button v-if="!mandatory" class="icon-button" type="button" aria-label="关闭公告详情" :disabled="confirming" autofocus @click="dialog?.close()">×</button>
       </header>
       <div class="flow-dialog-body">
         <AnnouncementLetter v-if="item" :item="item" />
@@ -69,7 +70,8 @@ onUnmounted(() => {
       <p v-if="error" role="alert" class="form-error">{{ error }}</p>
       <footer class="flow-dialog-footer">
         <button v-if="item?.isCreator && hasReadership(item)" type="button" class="secondary" @click="readership = true">阅读统计</button>
-        <button v-if="item?.canConfirmRead" type="button" class="primary" :disabled="confirming" @click="confirmRead">我已阅读</button>
+        <button v-if="item?.canConfirmRead" type="button" class="primary" :disabled="confirming" @click="confirmRead">{{ mandatory ? "我已阅读并关闭" : "我已阅读" }}</button>
+        <button v-else-if="mandatory && !item" type="button" class="secondary" @click="refresh">重新加载</button>
         <button v-else type="button" class="secondary" @click="dialog?.close()">关闭</button>
       </footer>
     </div>

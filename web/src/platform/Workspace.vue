@@ -88,7 +88,7 @@ const descriptions: Record<string, string> = {
   management: "组织、权限与运行维护。",
 };
 /** 返回时直接显示本会话已加载的内容，并在后台获取最新数据。 */
-onActivated(async () => {
+async function loadHome(activity = true) {
   today.value = new Date();
   if (refreshing) return;
   refreshing = true;
@@ -97,7 +97,7 @@ onActivated(async () => {
     const data = await api<{
       announcements: Announcement[];
       sites: Site[];
-    }>("/portal/home");
+    }>("/portal/home", {}, activity);
     announcements.value = data.announcements;
     sites.value = data.sites;
     loaded.value = true;
@@ -106,7 +106,13 @@ onActivated(async () => {
   } finally {
     refreshing = false;
   }
+}
+function confirmed() { void loadHome(false); }
+onActivated(() => {
+  void loadHome();
+  window.addEventListener("announcement-confirmed", confirmed);
 });
+onDeactivated(() => window.removeEventListener("announcement-confirmed", confirmed));
 </script>
 <template>
   <div
