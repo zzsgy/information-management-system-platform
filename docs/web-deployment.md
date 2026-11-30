@@ -40,3 +40,20 @@ npm run dev
 如Windows旧构建文件被占用，可使用Maven参数`-Dims.build.directory=新构建目录绝对路径`输出隔离产物，并在启动脚本传`-JarPath`（Linux为`--jar`）；不要强行覆盖正在运行的程序。备份恢复流程继续使用原Java运维说明，网页“恢复前校验”只检查备份包，实际恢复仍到新库和新附件目录离线完成。
 
 前端采用Vue 3组合式API、TypeScript、Vite和Element Plus；参考[Vue官方快速开始](https://vuejs.org/guide/quick-start.html)、[Vite官方说明](https://vite.dev/guide/)和[Element Plus组件文档](https://element-plus.org/en-US/component/overview.html)。本轮未扩展公司门户、公盘和新的档案业务流程，也未开展100人并发压测。
+
+
+## 192.168.20.222 单机蓝绿发布
+
+员工入口为 `https://192.168.20.222:5200`。宿主机管理员沿用同一条命令。
+
+```powershell
+& 'E:\XinxiGuanliXitong\updates\Update-IMSPlatform.ps1'
+```
+
+首次上线在维护窗口进行。先将已发布版本的同名部署脚本更新到上述路径，并确认主机有同时运行两套 Java 应用及数据库连接池的余量。脚本先完成构建、核对数据库迁移、检查本机 15201 和 15202 端口并试读原 HTTPS 证书，再短暂停止服务，让同一 NSSM 服务托管固定 HTTPS 入口。接管失败会恢复原 Java 启动参数并复查服务。`-BuildOnly` 可单独构建，`-CheckOnly` 可核对当前服务和 Git 访问。
+
+以后发布时，入口继续服务。候选 JVM 仅绑定回环地址，复用原数据库、证书配置和会话。候选应用的数据库、首页和会话接口通过检查后，入口将新请求转给它，原实例等正在处理的请求结束再退出。后台定时任务使用进程间文件锁交接。旧页面仍能加载原先的带哈希静态资源。入口程序本身如有升级，在下一次维护重启时生效。
+
+新数据库迁移必须能与旧版同时读写，才可在 SQL 第一行标注 `-- ims:rolling-compatible`。脚本会拒绝已发布迁移的修改、删除，以及未经标注的新迁移。删列、改字段含义等不兼容改动需单独安排维护窗口。
+
+发布状态、版本 JAR、旧网页资源及两个槽的日志位于 `updates\blue-green`。其中 `active` 是生效版本，`result.json` 保存最近的切换结果。首次接管保留原应用，后续发布回执记录上一版路径。

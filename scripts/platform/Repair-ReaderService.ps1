@@ -22,14 +22,19 @@ function Resolve-DeploymentPath([string]$Value) {
     return [IO.Path]::GetFullPath($Value)
 }
 
-# 确认监听端口由指定服务直接启动的 JVM 持有。
+# 原部署由 Java 监听；蓝绿入口根据 active 版本核对该服务的子 JVM。
 function Get-ReaderServiceProcess {
     $service = Get-CimInstance Win32_Service -Filter "Name='$ServiceName'"
     if (-not $service -or $service.State -ne 'Running') { return }
     foreach ($listener in (Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue)) {
         $process = Get-CimInstance Win32_Process -Filter "ProcessId=$($listener.OwningProcess)"
-        if ($process -and $process.ParentProcessId -eq $service.ProcessId -and $process.Name -eq 'java.exe') {
-            return $process
+        if (!$process -or $process.ParentProcessId -ne $service.ProcessId) { continue }
+        if ($process.Name -eq 'java.exe') { return $process }
+        if ($process.Name -eq 'node.exe' -and $process.CommandLine -match '"[^"]*blue-green\.cjs"\s+"([^"]+)"') {
+            $root = $Matches[1]
+            $jar = Join-Path $root (([IO.File]::ReadAllText((Join-Path $root 'active')).Trim()) + '.jar')
+            return Get-CimInstance Win32_Process -Filter "ParentProcessId=$($process.ProcessId) AND Name='java.exe'" |
+                Where-Object { $_.CommandLine.Contains($jar) } | Select-Object -First 1
         }
     }
 }
@@ -47,7 +52,7 @@ function Wait-ReaderService {
 $service = Get-CimInstance Win32_Service -Filter "Name='$ServiceName'"
 if (-not $service -or $service.StartName -ne 'LocalSystem' -or
     [IO.Path]::GetFileName($service.PathName.Trim('"')) -ne 'nssm.exe' -or -not (Get-ReaderServiceProcess)) {
-    throw 'Expected a running LocalSystem NSSM service that directly launches Java on the specified port.'
+    throw 'Expected a running LocalSystem NSSM service with a verified application JVM on the specified port.'
 }
 $settings = [ordered]@{
     'platform.reading.java'              = Resolve-DeploymentPath $JavaPath
@@ -81,12 +86,15 @@ try {
     if ($original -notmatch '(?:^|\s)-jar\s') { throw 'The service does not launch a JAR with the expected command line.' }
     $arguments = foreach ($key in $settings.Keys) { '"-D{0}={1}"' -f $key, $settings[$key] }
     $prefix = ($arguments -join ' ') + ' '
-    if (-not $original.StartsWith($prefix, [StringComparison]::Ordinal)) {
+    $edge = ''
+    if ($original -match '^("[^"]+blue-green\.cjs"\s+"[^"]+"\s+"[^"]+"\s+)(.*)$') { $edge = $Matches[1] }
+    $javaArgs = $original.Substring($edge.Length)
+    if (-not $javaArgs.StartsWith($prefix, [StringComparison]::Ordinal)) {
         if ($original -match '(?i)-Dplatform\.reading\.(java|worker-jar|office-executable|temporary|audit-root)=') {
             throw 'Existing reader JVM properties differ. Review them before applying new values.'
         }
         # 保留原有启动参数和引号，将阅读属性放在 -jar 之前。
-        $registry.SetValue('AppParameters', ($prefix + $original), $valueKind)
+        $registry.SetValue('AppParameters', ($edge + $prefix + $javaArgs), $valueKind)
         try {
             Restart-Service -Name $ServiceName
             $process = Wait-ReaderService
