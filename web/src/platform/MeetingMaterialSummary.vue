@@ -35,7 +35,12 @@ const tables = computed(() => {
           const due = result ? result.dueAt : row.dueAt;
           const displayDeadline = result?.deadlineText
             ?? (result?.dueAt ? dateTime(result.dueAt) : row.deadlineText ?? (due ? dateTime(due) : ""));
-          return { ...row, key, author: data.author, result, displayDeadline };
+          const people = result?.assignees ?? (result?.assigneeId ? [{ id: result.assigneeId, name: result.assigneeName }] : []);
+          const personalDeadlines = result?.assigneeDeadlines ? people.map(person => {
+            const time = result.assigneeDeadlines?.[person.id];
+            return person.name + " · " + (time ? dateTime(time) : "未设置");
+          }) : [];
+          return { ...row, key, author: data.author, result, displayDeadline, personalDeadlines };
         }),
       );
   return [
@@ -100,7 +105,10 @@ const tables = computed(() => {
             <td>{{ row.result?.assigneeName ?? row.assigneeName }}</td>
             <template v-if="editing || results?.length || rows.some((item) => item.displayDeadline)">
               <td v-if="editing || results?.length">{{ row.result?.conclusion }}</td>
-              <td>{{ row.displayDeadline }}</td>
+              <td>
+                <div v-for="(deadline, index) in row.personalDeadlines" :key="index">{{ deadline }}</div>
+                {{ row.displayDeadline }}
+              </td>
               <td v-if="editing">
                 <MeetingCoordinationResult
                   :row-key="row.key"

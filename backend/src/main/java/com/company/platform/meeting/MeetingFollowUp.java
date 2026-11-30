@@ -61,7 +61,7 @@ public class MeetingFollowUp {
                 var assignees = coordinationAssignees(id, key, MeetingBookings.savedCoordinationIds(result, "assignees", "assigneeId"));
                 assignees.addAll(extra.getOrDefault(key, Set.of()));
                 items.add(new DraftItem(result.get("subject") + "\n" + result.get("conclusion"),
-                        assignees, MeetingBookings.inputTime(result.get("dueAt")), key));
+                        assignees, MeetingBookings.inputTime(result.get("dueAt")), MeetingBookings.personalDeadlines(result), key));
             }
         }
         if (!trackFollowUp && !items.isEmpty()) throw ApiFault.invalid("未开启会后反馈跟踪，不能分派会后待办");
@@ -131,7 +131,7 @@ public class MeetingFollowUp {
                     if (!previous.contains(employee)) assignees.add(employee);
                 }
                 reviseGroup(actor, id, assignments, new DraftItem(result.subject() + "\n" + result.conclusion(),
-                        assignees, result.due(), result.key()));
+                        assignees, result.due(), result.deadlines(), result.key()));
             }
         }
         bookings.event(actor, request, id, "MEETING_COORDINATION_SAVE");
@@ -155,7 +155,7 @@ public class MeetingFollowUp {
         bookings.event(actor, request, meetingId, "MEETING_ITEM_REVISE");
     }
 
-    /** 共用内容和期限，保留退出人员的反馈历史；原先的单人改派继续使用原链接。 */
+    /** 共用事项内容，按人更新期限，保留退出人员的反馈历史；原先的单人改派继续使用原链接。 */
     private void reviseGroup(Actor actor, UUID meeting, List<Map<String, Object>> assignments, DraftItem draft) {
         for (UUID employee : draft.assignees()) bookings.employee(employee);
         UUID group = (UUID) assignments.getFirst().get("group_id");
@@ -182,14 +182,14 @@ public class MeetingFollowUp {
         db.update("""
                 INSERT INTO portal.meeting_item(id,meeting_id,group_id,assignee_id,content,due_at,coordination_key)
                 VALUES (?,?,?,?,?,?,?)
-                """, id, meeting, group, employee, draft.content(), Timestamp.from(draft.due()), draft.coordinationKey());
+                """, id, meeting, group, employee, draft.content(), Timestamp.from(draft.dueFor(employee)), draft.coordinationKey());
         bookings.notify(meeting, id, employee, "MEETING_ITEM_ASSIGNED", "你有一项会后待办");
     }
 
     /** 变更责任人或任务内容需按新要求重新反馈，单独调整截止时间保留已有办理状态。 */
     private void reviseAssignment(Actor actor, UUID meeting, Map<String, Object> item, UUID employee, DraftItem draft) {
         boolean newFeedback = !employee.equals(item.get("assignee_id")) || !draft.content().equals(item.get("content"));
-        if (!newFeedback && draft.due().equals(MeetingBookings.time(item, "due_at"))) return;
+        if (!newFeedback && draft.dueFor(employee).equals(MeetingBookings.time(item, "due_at"))) return;
         UUID id = (UUID) item.get("id");
         var entry = Sql.map("state", "CORRECTED", "actorName", actor.user().get("name"), "at", bookings.now().toString(),
                 "text", newFeedback ? "任务内容或责任人已更正，需重新反馈。" : "截止时间已更正。",
@@ -200,7 +200,7 @@ public class MeetingFollowUp {
                     state=CASE WHEN ? THEN 'PENDING' ELSE state END,
                     confirmed_at=CASE WHEN ? THEN NULL ELSE confirmed_at END,
                     history=history||jsonb_build_array(?::jsonb) WHERE id=?
-                """, draft.content(), employee, Timestamp.from(draft.due()), newFeedback, newFeedback, Crypto.json(entry), id);
+                """, draft.content(), employee, Timestamp.from(draft.dueFor(employee)), newFeedback, newFeedback, Crypto.json(entry), id);
         if (newFeedback) reopen(meeting);
         bookings.notify(meeting, id, employee, "MEETING_ITEM_ASSIGNED",
                 newFeedback ? "会后待办已更正，请按最新要求反馈" : "会后待办的截止时间已调整");
@@ -297,7 +297,9 @@ public class MeetingFollowUp {
     }
 
     /** 同一事项对应一组员工，每名员工之后独立反馈。 */
-    private record DraftItem(String content, Set<UUID> assignees, Instant due, String coordinationKey) {}
+    private record DraftItem(String content, Set<UUID> assignees, Instant due, Map<UUID, Instant> deadlines, String coordinationKey) {
+        Instant dueFor(UUID employee) { return deadlines.getOrDefault(employee, due); }
+    }
 
     private DraftItem draftItem(Map<String, Object> body) {
         Inputs.only(body, "content", "assigneeId", "assigneeIds", "dueAt");
@@ -305,7 +307,7 @@ public class MeetingFollowUp {
                 : Set.of(Inputs.uuid(body.get("assigneeId")));
         if (assignees.isEmpty()) throw ApiFault.invalid("每项会后待办至少选择一位跟踪人员");
         return new DraftItem(Inputs.text(body, "content", 4000), assignees,
-                MeetingBookings.inputTime(body.get("dueAt")), null);
+                MeetingBookings.inputTime(body.get("dueAt")), Map.of(), null);
     }
 
     /** 仅允许为本场勾选了会后跟踪的协调事项增加人员。 */

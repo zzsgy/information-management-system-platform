@@ -609,6 +609,41 @@ class MeetingIntegrationTest {
     }
 
     @Test
+    void coordinationOwnersReceiveAndKeepTheirIndividualDeadlines() {
+        var booking = meeting(roomA, Instant.now().plusSeconds(3600), employee);
+        booking.put("materialTypes", List.of("COORDINATION"));
+        booking.put("trackFollowUp", true);
+        UUID id = bookings.create(organizer, request(), booking);
+        bookings.materials(employee, id, request(), Map.of("kind", "COORDINATION", "rows",
+                List.of(ownedCoordination(Map.of("subject", "检测及分装", "expected", "完成")))));
+        String key = values(attendee(organizer, id, employee), "materials").getFirst().get("attendeeId") + ":0";
+        bookings.start(organizer, id, request());
+        var first = employee.userId().toString();
+        var second = outsider.userId().toString();
+        String early = "2026-11-30T09:00:00Z", late = "2026-12-02T09:00:00Z";
+        var result = Sql.map("key", key, "conclusion", "分别完成", "assigneeIds", List.of(first, second),
+                "followUp", true, "assigneeDeadlines", Map.of(first, early));
+        assertEquals(400, assertThrows(ApiFault.class, () -> followUp.saveCoordination(organizer, id, request(), result)).status);
+        result.put("assigneeDeadlines", Map.of(first, early, second, late));
+        followUp.saveCoordination(organizer, id, request(), result);
+        assertEquals(result.get("assigneeDeadlines"), values(bookings.detail(organizer, id), "coordinationResults").getFirst().get("assigneeDeadlines"));
+        bookings.end(organizer, id, request());
+        int version = ((Number) bookings.detail(organizer, id).get("rowVersion")).intValue();
+        followUp.saveMinutes(organizer, id, request(), version, Map.of("publish", true));
+        var trackers = values(values(bookings.detail(organizer, id), "items").getFirst(), "trackers");
+        var a = trackers.stream().filter(t -> employee.userId().equals(t.get("assigneeId"))).findFirst().orElseThrow();
+        var b = trackers.stream().filter(t -> outsider.userId().equals(t.get("assigneeId"))).findFirst().orElseThrow();
+        assertEquals(early, a.get("dueAt"));
+        assertEquals(late, b.get("dueAt"));
+        var untouched = followUp.item(outsider, (UUID) b.get("id"));
+        String revised = "2026-12-01T09:00:00Z";
+        result.put("assigneeDeadlines", Map.of(first, revised, second, late));
+        followUp.saveCoordination(organizer, id, request(), result);
+        assertEquals(revised, followUp.item(employee, (UUID) a.get("id")).get("dueAt"));
+        assertEquals(untouched, followUp.item(outsider, (UUID) b.get("id")));
+    }
+
+    @Test
     void importedMaterialsReadingAndCoordinationWorkThroughPublishing() throws IOException {
         var booking = meeting(roomA, Instant.now().plusSeconds(3600), employee);
         booking.put("subject", "周报");

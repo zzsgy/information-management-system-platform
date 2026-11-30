@@ -40,6 +40,7 @@ const draft = reactive({
   conclusion: "",
   departmentIds: [] as string[],
   assignees: [] as MeetingOption[],
+  deadlines: {} as Record<string, string>,
   deadlineText: "",
   dueAt: "",
   followUp: false,
@@ -74,6 +75,10 @@ function edit() {
   draft.deadlineText = props.deadlineText ?? "";
   const due = current ? current.dueAt : props.sourceDueAt;
   draft.dueAt = due ? meetingDateInput(due) : "";
+  draft.deadlines = Object.fromEntries(draft.assignees.map(({ id }) => {
+    const personal = current?.assigneeDeadlines?.[id];
+    return [id, personal ? meetingDateInput(personal) : current?.assigneeDeadlines ? "" : draft.dueAt];
+  }));
   draft.followUp = current?.followUp ?? false;
   error.value = "";
   open.value = true;
@@ -98,6 +103,8 @@ async function save() {
           ? { departmentIds: draft.departmentIds }
           : {}),
         assigneeIds: draft.assignees.map(({ id }) => id),
+        assigneeDeadlines: Object.fromEntries(draft.assignees.filter(({ id }) => draft.deadlines[id])
+          .map(({ id }) => [id, meetingInstant(draft.deadlines[id])])),
         deadlineText: draft.deadlineText,
         dueAt: draft.followUp && draft.dueAt ? meetingInstant(draft.dueAt) : null,
         ...(props.published ? {} : { followUp: draft.followUp }),
@@ -160,7 +167,9 @@ async function save() {
             <span>责任人</span>
             <ul v-if="draft.assignees.length" aria-label="已选责任人">
               <li v-for="person in draft.assignees" :key="person.id">
-                {{ person.name }}
+                <label>{{ person.name }} · 完成截止时间（北京时间）
+                  <input v-model="draft.deadlines[person.id]" type="datetime-local" step="1" :required="draft.followUp" />
+                </label>
                 <button type="button" class="icon-button" :aria-label="'移除' + person.name"
                   @click="draft.assignees = draft.assignees.filter(({ id }) => id !== person.id)">×</button>
               </li>
@@ -185,7 +194,7 @@ async function save() {
           </div>
         </div>
         <label>
-          截止时间
+          协调期限说明（选填）
           <input v-model="draft.deadlineText" type="text" maxlength="3000" placeholder="例如 两周或 12 月底" />
         </label>
         <label v-if="trackFollowUp && !published">
@@ -195,8 +204,8 @@ async function save() {
           />发布纪要时生成会后待办
         </label>
         <label v-if="draft.followUp">
-          待办截止时间（北京时间）
-          <input v-model="draft.dueAt" type="datetime-local" step="1" required />
+          其他跟踪人截止时间（北京时间，留空取责任人最晚期限）
+          <input v-model="draft.dueAt" type="datetime-local" step="1" />
         </label>
         <p v-if="error" role="alert" class="form-error">{{ error }}</p>
       </div>

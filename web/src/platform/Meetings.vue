@@ -1140,9 +1140,9 @@ function replyLabel(reply?: string) {
                       <div class="meeting-follow-up-copy">
                         <a v-if="task.trackers.some((tracker) => tracker.canOpen)" :href="'#/meetings?item=' + task.id">{{ plainPreview(task.content) }}</a>
                         <RichTextView v-else class="meeting-text" :value="task.content" />
-                        <small>截止 {{ portalTime(task.dueAt) }}</small>
+
                         <div v-for="tracker in task.trackers" :key="tracker.id" class="meeting-tracker-line">
-                          <small>{{ tracker.assigneeName }}<template v-if="tracker.state"> · {{ meetingStates[tracker.state] }}</template></small>
+                          <small>{{ tracker.assigneeName }} · 截止 {{ portalTime(tracker.dueAt) }}<template v-if="tracker.state"> · {{ meetingStates[tracker.state] }}</template></small>
                           <a v-if="tracker.canOpen" :href="'#/meetings?item=' + tracker.id">
                             {{ tracker.assigneeId === profile?.user.id && needsFeedback(tracker.state) ? '填写反馈' : '查看待办' }}
                           </a>

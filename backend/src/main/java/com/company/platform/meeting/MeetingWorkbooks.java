@@ -260,6 +260,18 @@ public class MeetingWorkbooks {
                         else if (result != null && dueAt != null) line.put("dueAt", EXPORT_TIME.format(Instant.parse(dueAt)));
                         else if (row.hasNonNull("deadlineText")) line.put("dueAt", value(row, "deadlineText"));
                         else if (dueAt != null) line.put("dueAt", EXPORT_TIME.format(Instant.parse(dueAt)));
+                        if (result != null && result.get("assigneeDeadlines") instanceof Map<?, ?> deadlines) {
+                            var labels = new ArrayList<String>();
+                            var people = result.get("assignees") instanceof List<?> options ? options
+                                    : List.of(Sql.map("id", result.get("assigneeId"), "name", result.get("assigneeName")));
+                            for (var person : people) {
+                                var option = (Map<?, ?>) person;
+                                Object time = deadlines.get(option.get("id").toString());
+                                labels.add(option.get("name") + "：" + (time == null ? "未设置" : EXPORT_TIME.format(Instant.parse(time.toString()))));
+                            }
+                            if (result.get("deadlineText") instanceof String note && !note.isBlank()) labels.add(note);
+                            line.put("dueAt", String.join("\n", labels));
+                        }
                         output.add(line);
                         index++;
                     }

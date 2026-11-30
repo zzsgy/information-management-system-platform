@@ -58,6 +58,7 @@ export interface MeetingTracker {
   assigneeId: string;
   assigneeName: string;
   state: string | null;
+  dueAt: string;
   canOpen: boolean;
 }
 export interface MeetingItemGroup {
@@ -196,6 +197,7 @@ export interface CoordinationResult {
   assigneeName: string | null;
   assignees?: MeetingOption[];
   /** 协调文本与逾期计算所用的待办时间分别保存。 */
+  assigneeDeadlines?: Record<string, string>;
   deadlineText?: string | null;
   dueAt: string | null;
   followUp: boolean;

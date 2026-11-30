@@ -225,7 +225,7 @@ public class MeetingBookings {
             // 保留原 API 的单条待办字段，受邀人点开时仍优先得到自己的个人链接。
             var own = group.stream().filter(item -> viewer.equals(item.get("assignee_id"))).findFirst().orElse(group.getFirst());
             var result = Sql.view(own, "id,group_id,content,assignee_id,assignee_name,due_at,coordination_key,state,can_open");
-            result.put("trackers", group.stream().map(item -> Sql.view(item, "id,assignee_id,assignee_name,state,can_open")).toList());
+            result.put("trackers", group.stream().map(item -> Sql.view(item, "id,assignee_id,assignee_name,due_at,state,can_open")).toList());
             return result;
         }).toList();
     }
@@ -398,11 +398,11 @@ public class MeetingBookings {
     }
 
     /** 保存后提供已校验的字段，供已发布纪要同步关联待办。 */
-    record CoordinationUpdate(String key, String subject, String conclusion, Set<UUID> assignees, Instant due, boolean followUp) {}
+    record CoordinationUpdate(String key, String subject, String conclusion, Set<UUID> assignees, Instant due, Map<UUID, Instant> deadlines, boolean followUp) {}
 
     /** 在发起人的保存事务中更新协调结果，发布后仍使用原材料行和原跟踪设置。 */
     CoordinationUpdate saveCoordination(Map<String, Object> meeting, UUID id, Map<String, Object> body) {
-        Inputs.only(body, "key", "conclusion", "departmentId", "departmentIds", "assigneeId", "assigneeIds", "deadlineText", "dueAt", "followUp");
+        Inputs.only(body, "key", "conclusion", "departmentId", "departmentIds", "assigneeId", "assigneeIds", "deadlineText", "dueAt", "assigneeDeadlines", "followUp");
         String key = Inputs.text(body, "key", 48);
         String conclusion = optional(body, "conclusion", 3000);
         Instant due = body.get("dueAt") == null ? null : inputTime(body.get("dueAt"));
@@ -427,6 +427,15 @@ public class MeetingBookings {
         boolean wasTracked = Boolean.TRUE.equals(previous.get("followUp"));
         boolean followUp = flag(body, "followUp", published && wasTracked);
         if (published && followUp != wasTracked) throw ApiFault.invalid("纪要发布后不支持变更该事项的反馈跟踪设置");
+        var deadlines = personalDeadlines(body.containsKey("assigneeDeadlines") ? body : previous);
+        if (!body.containsKey("assigneeDeadlines")) deadlines.keySet().retainAll(assignees);
+        if (!assignees.containsAll(deadlines.keySet())) throw ApiFault.invalid("个人截止时间须对应已选责任人");
+        if (followUp && body.containsKey("assigneeDeadlines") && !deadlines.keySet().containsAll(assignees))
+            throw ApiFault.invalid("请为每位责任人填写待办截止时间");
+        // 未单独指定其他跟踪人的期限时，采用本事项最晚的责任人期限。
+        if (due == null && published && followUp && previous.get("dueAt") != null)
+            due = inputTime(previous.get("dueAt"));
+        if (due == null && followUp) due = deadlines.values().stream().max(Instant::compareTo).orElse(null);
         if (followUp && (!Boolean.TRUE.equals(meeting.get("track_follow_up")) || assignees.isEmpty() || due == null || conclusion == null))
             throw ApiFault.invalid("跟踪事项须填写结论、责任人和待办截止时间");
         // 空字符串表示发起人主动清空文字，旧客户端未传字段时沿用此前记录。
@@ -446,9 +455,20 @@ public class MeetingBookings {
                 "departmentId", null, "department", null, "assigneeId", null, "assigneeName", null,
                 "dueAt", due == null ? null : due.toString(), "followUp", followUp);
         setCoordinationParties(result, departments, assignees, changedDepartment);
+        if (!deadlines.isEmpty()) result.put("assigneeDeadlines", deadlines.entrySet().stream().collect(
+                java.util.stream.Collectors.toMap(e -> e.getKey().toString(), e -> e.getValue().toString())));
         results.add(result);
         db.update("UPDATE portal.meeting_booking SET coordination_results=?::jsonb WHERE id=?", Crypto.json(results), id);
-        return new CoordinationUpdate(key, subject, conclusion, assignees, due, followUp);
+        return new CoordinationUpdate(key, subject, conclusion, assignees, due, deadlines, followUp);
+    }
+
+    /** 旧结果没有个人期限，发布时仍可使用原待办截止时间。 */
+    static Map<UUID, Instant> personalDeadlines(Map<String, Object> result) {
+        var deadlines = new LinkedHashMap<UUID, Instant>();
+        if (!result.containsKey("assigneeDeadlines")) return deadlines;
+        if (!(result.get("assigneeDeadlines") instanceof Map<?, ?> fields)) throw ApiFault.invalid("个人截止时间格式无效");
+        fields.forEach((id, value) -> deadlines.put(Inputs.uuid(id.toString()), inputTime(value)));
+        return deadlines;
     }
 
     private static Set<UUID> selectedCoordinationIds(Map<String, Object> body, String plural, String singular) {
