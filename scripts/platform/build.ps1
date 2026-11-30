@@ -1,4 +1,4 @@
-#Requires -Version 7.0
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
 构建独立平台及 PDF 处理工作器，不覆盖旧档案系统产物。
@@ -26,6 +26,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw '后端测试或打包失败。' }
     # 下载入口读取 JAR 内的助手和版本清单，校验最终发布物而非仅检查构建目录。
     $platformJar = Join-Path $repositoryRoot 'backend/target-platform/archive-service-0.1.0.jar'
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
     $archive = [IO.Compression.ZipFile]::OpenRead($platformJar)
     try {
         foreach ($file in 'ims-todo-helper.exe', 'ims-todo-helper-version.json') {

@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
 构建 Windows 待办托盘助手，输出到平台网页构建的下载目录。
 .PARAMETER OutputDirectory
@@ -28,5 +28,5 @@ $manifest = [ordered]@{
     sha256 = (Get-FileHash -LiteralPath $output -Algorithm SHA256).Hash.ToLowerInvariant()
     bytes = (Get-Item -LiteralPath $output).Length
 }
-$manifest | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $directory 'ims-todo-helper-version.json') -Encoding utf8NoBOM
+[IO.File]::WriteAllText((Join-Path $directory 'ims-todo-helper-version.json'), ($manifest | ConvertTo-Json), [Text.UTF8Encoding]::new($false))
 Write-Output $output
