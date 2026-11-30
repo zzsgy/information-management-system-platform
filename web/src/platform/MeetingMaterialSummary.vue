@@ -14,6 +14,7 @@ const props = defineProps<{
   types: MaterialKind[];
   submissions: MeetingMaterial[];
   results?: CoordinationResult[];
+  allowAdd?: boolean;
   excludeKeys?: Set<string>;
   editing?: {
     meetingId: string;
@@ -50,11 +51,11 @@ const tables = computed(() => {
       ).filter(row => !props.excludeKeys?.has(row.key));
   return [
       {
-        heading: coordinationLabels.COMPANY,
+        category: "COMPANY" as const, heading: coordinationLabels.COMPANY,
         rows: items.filter((row) => row.category === "COMPANY"),
       },
       {
-        heading: coordinationLabels.DEPARTMENT,
+        category: "DEPARTMENT" as const, heading: coordinationLabels.DEPARTMENT,
         rows: items.filter((row) => row.category !== "COMPANY"),
       },
   ];
@@ -63,7 +64,7 @@ const tables = computed(() => {
 
 <template>
   <section
-    v-for="{ heading, rows } in tables.filter(table => !excludeKeys || table.rows.length)"
+    v-for="{ category, heading, rows } in tables.filter(table => !excludeKeys || table.rows.length)"
     :key="heading"
     class="flow-dialog-section"
   >
@@ -145,6 +146,11 @@ const tables = computed(() => {
         </tbody>
       </table>
     </div>
+    <MeetingCoordinationResult v-if="allowAdd && editing"
+      :meeting-id="editing.meetingId" :category="category" subject="" expected=""
+      reporter-name="会议发起人" reporting-department="请选择填报部门"
+      :departments="editing.departments" :track-follow-up="editing.trackFollowUp"
+      :published="editing.published" @saved="emit('saved')" />
   </section>
 </template>
 

@@ -15,7 +15,7 @@ import {
 
 const props = defineProps<{
   meetingId: string;
-  rowKey: string;
+  rowKey?: string;
   subject: string;
   category?: CoordinationCategory;
   support?: string;
@@ -110,7 +110,7 @@ async function save() {
   error.value = "";
   try {
     await api("/meetings/" + props.meetingId + "/coordination", {
-      method: "PUT",
+      method: props.rowKey ? "PUT" : "POST",
       body: JSON.stringify({
         key: props.rowKey,
         category: draft.category, subject: draft.subject, support: draft.support, expected: draft.expected,
@@ -140,16 +140,16 @@ async function save() {
 </script>
 
 <template>
-  <button :id="triggerId" type="button" class="secondary" @click="edit">编辑协调结果</button>
+  <button :id="triggerId" type="button" class="secondary" :class="{ 'coordination-add': !rowKey }" @click="edit">{{ rowKey ? "编辑协调结果" : "＋ 新增行" }}</button>
   <dialog
     v-if="open"
     ref="dialog"
     class="flow-dialog form-dialog flow-dialog-compact"
-    aria-label="编辑协调结果"
+    :aria-label="rowKey ? '编辑协调结果' : '新增协调事宜'"
     @cancel.prevent="!busy && (open = false)"
   >
     <form class="flow-dialog-shell" @submit.prevent="save">
-      <header class="flow-dialog-header"><h2>编辑协调结果</h2></header>
+      <header class="flow-dialog-header"><h2>{{ rowKey ? "编辑协调结果" : "新增协调事宜" }}</h2></header>
       <div class="flow-dialog-body">
         <label>事项类别
           <select v-model="draft.category"><option v-for="(name, value) in coordinationLabels" :key="value" :value="value">{{ name }}</option></select>
@@ -159,7 +159,7 @@ async function save() {
         <label>期望结果 / 验收标准<textarea v-model="draft.expected" required maxlength="1000" rows="2" /></label>
         <div class="flow-dialog-fields">
           <label>填报部门
-            <select v-model="draft.reportingDepartmentId">
+            <select v-model="draft.reportingDepartmentId" :required="!rowKey">
               <option value="" disabled>{{ reportingDepartment }}</option>
               <option v-for="unit in departments" :key="unit.id" :value="unit.id">{{ unit.name }}</option>
             </select>
@@ -257,7 +257,7 @@ async function save() {
         <button
           type="submit"
           class="primary"
-          :disabled="busy || (departmentChanged && !draft.departmentIds.length) || (needsAssignee && !draft.assignees.length)"
+          :disabled="busy || ((!rowKey || departmentChanged) && !draft.departmentIds.length) || (needsAssignee && !draft.assignees.length)"
         >
           保存
         </button>
@@ -265,3 +265,7 @@ async function save() {
     </form>
   </dialog>
 </template>
+
+<style scoped>
+.coordination-add { margin-top: 12px; }
+</style>

@@ -152,8 +152,10 @@ public class MeetingBookings {
                 attendees.stream().anyMatch(person -> actor.userId().equals(person.get("user_id"))
                         && !Boolean.TRUE.equals(person.get("material_only"))));
         var readingMaterials = sharedReading ? readingMaterials(id) : List.<Map<String, Object>>of();
-        if (full)
+        if (full) {
             result.put("coordinationResults", coordinationResults(row));
+            result.put("addedCoordinationTables", addedCoordinationTables(row));
+        }
         var minutes = published || full ? minutes(row, attendees, full, actor.userId()) : null;
         boolean reportsShared = legacy && published && Boolean.TRUE.equals(minutes.get("reportsShared"));
         result.put("attendees", attendees.stream().filter(person -> full || !Boolean.TRUE.equals(person.get("material_only"))).map(person -> {
@@ -403,23 +405,28 @@ public class MeetingBookings {
     /** 在发起人的保存事务中更新协调结果，更正填报归属后仍保留原材料行键。 */
     CoordinationUpdate saveCoordination(Map<String, Object> meeting, UUID id, Map<String, Object> body) {
         Inputs.only(body, "key", "subject", "category", "expected", "support", "reporterId", "reportingDepartmentId", "conclusion", "departmentId", "departmentIds", "assigneeId", "assigneeIds", "deadlineText", "dueAt", "assigneeDeadlines", "followUp");
-        String key = Inputs.text(body, "key", 48);
+        boolean adding = !body.containsKey("key");
+        String key = adding ? "extra-" + UUID.randomUUID() + ":0" : Inputs.text(body, "key", 48);
         String conclusion = optional(body, "conclusion", 3000);
         Instant due = body.get("dueAt") == null ? null : inputTime(body.get("dueAt"));
         if (meeting.get("actual_started_at") == null) throw ApiFault.conflict("会议开始后才可修改协调事宜");
         boolean published = meeting.get("minutes_published_at") != null;
         tools.jackson.databind.JsonNode source = null;
-        for (var table : minuteTables(id)) {
-            if (!"COORDINATION".equals(table.get("kind"))) continue;
-            var rows = Crypto.JSON.valueToTree(table.get("data")).path("rows");
-            for (int index = 0; index < rows.size(); index++) {
-                if (key.equals(table.get("attendeeId") + ":" + index))
-                    source = rows.get(index);
+        var results = new ArrayList<>(coordinationResults(meeting));
+        var previous = results.stream().filter(result -> key.equals(result.get("key"))).findFirst().orElse(Map.of());
+        if (key.startsWith("extra-")) {
+            if (adding || !previous.isEmpty()) source = Crypto.JSON.valueToTree(previous);
+        } else {
+            for (var table : minuteTables(id)) {
+                if (!"COORDINATION".equals(table.get("kind"))) continue;
+                var rows = Crypto.JSON.valueToTree(table.get("data")).path("rows");
+                for (int index = 0; index < rows.size(); index++) {
+                    if (key.equals(table.get("attendeeId") + ":" + index))
+                        source = rows.get(index);
+                }
             }
         }
         if (source == null) throw ApiFault.invalid("未找到本次会议的协调事项");
-        var results = new ArrayList<>(coordinationResults(meeting));
-        var previous = results.stream().filter(result -> key.equals(result.get("key"))).findFirst().orElse(Map.of());
         Map<?, ?> original = Crypto.JSON.convertValue(source, Map.class);
         Set<UUID> assignees = body.containsKey("assigneeIds") || body.containsKey("assigneeId")
                 ? selectedCoordinationIds(body, "assigneeIds", "assigneeId")
@@ -445,11 +452,10 @@ public class MeetingBookings {
         var savedDepartment = previous.containsKey("departmentId") ? previous : original;
         Set<UUID> departments = changedDepartment ? selectedCoordinationIds(body, "departmentIds", "departmentId")
                 : savedCoordinationIds(savedDepartment, "departments", "departmentId");
-        if (changedDepartment && departments.isEmpty()) throw ApiFault.invalid("请选择配合部门");
+        if ((adding || changedDepartment) && departments.isEmpty()) throw ApiFault.invalid("请选择配合部门");
         if (assignees.isEmpty() && (source.hasNonNull("assigneeId") || changedDepartment))
             throw ApiFault.invalid("请选择一名责任人");
-        results.removeIf(result -> key.equals(result.get("key")));
-        String subject = body.containsKey("subject") ? Inputs.text(body, "subject", 500)
+        String subject = adding || body.containsKey("subject") ? Inputs.text(body, "subject", 500)
                 : Objects.toString(previous.getOrDefault("subject", source.path("subject").asText()));
         var result = Sql.map("key", key, "subject", subject, "conclusion", conclusion, "deadlineText", deadlineText,
                 "departmentId", null, "department", null, "assigneeId", null, "assigneeName", null,
@@ -459,24 +465,25 @@ public class MeetingBookings {
                 java.util.stream.Collectors.toMap(e -> e.getKey().toString(), e -> e.getValue().toString())));
         for (String field : List.of("category", "expected", "support", "reporterId", "reporterName", "reporterNo", "reportingDepartmentId", "reportingDepartment"))
             if (previous.containsKey(field)) result.put(field, previous.get(field));
-        if (body.containsKey("category")) result.put("category", Inputs.choice(body.get("category"), "COMPANY", "DEPARTMENT"));
-        if (body.containsKey("expected")) result.put("expected", Inputs.text(body, "expected", 1000));
+        if (adding || body.containsKey("category")) result.put("category", Inputs.choice(body.get("category"), "COMPANY", "DEPARTMENT"));
+        if (adding || body.containsKey("expected")) result.put("expected", Inputs.text(body, "expected", 1000));
         if (body.containsKey("support")) result.put("support", Objects.toString(optional(body, "support", 1000), ""));
-        UUID previousReporter = coordinationReporter(id, key, previous);
+        UUID previousReporter = adding ? (UUID) meeting.get("organizer_id") : coordinationReporter(id, key, previous);
         UUID reporter = previousReporter;
-        if (body.containsKey("reporterId")) {
-            reporter = Inputs.uuid(body.get("reporterId"));
+        if (adding || body.containsKey("reporterId")) {
+            reporter = Inputs.uuid(body.getOrDefault("reporterId", previousReporter));
             var person = db.required("SELECT id,name,employee_no FROM iam.user_account WHERE id=? AND " + ACTIVE_EMPLOYEE, reporter);
             result.put("reporterId", reporter);
             result.put("reporterName", person.get("name"));
             result.put("reporterNo", person.get("employee_no"));
         }
-        if (body.containsKey("reportingDepartmentId")) {
+        if (adding || body.containsKey("reportingDepartmentId")) {
             UUID unit = Inputs.uuid(body.get("reportingDepartmentId"));
             result.put("reportingDepartment", db.required("SELECT name FROM iam.department WHERE id=? AND status='ACTIVE'", unit).get("name"));
             result.put("reportingDepartmentId", unit);
         }
-        results.add(result);
+        if (previous.isEmpty()) results.add(result);
+        else results.set(results.indexOf(previous), result);
         db.update("UPDATE portal.meeting_booking SET coordination_results=?::jsonb WHERE id=?", Crypto.json(results), id);
         return new CoordinationUpdate(reporter, previousReporter, key, subject, conclusion, assignees, due, deadlines, followUp);
     }
@@ -486,6 +493,22 @@ public class MeetingBookings {
         if (result.get("reporterId") != null) return Inputs.uuid(result.get("reporterId"));
         return (UUID) db.required("SELECT user_id FROM portal.meeting_attendee WHERE id=? AND meeting_id=?",
                 Inputs.uuid(key.split(":")[0]), meeting).get("user_id");
+    }
+
+    /** 补录行独立于员工的 Excel 和提交记录，按创建顺序加入汇总。 */
+    List<Map<String, Object>> addedCoordinationTables(Map<String, Object> meeting) {
+        var tables = new ArrayList<Map<String, Object>>();
+        for (var result : coordinationResults(meeting)) {
+            String key = (String) result.get("key");
+            if (!key.startsWith("extra-")) continue;
+            var row = new LinkedHashMap<String, Object>();
+            for (String field : List.of("category", "subject", "support", "expected", "department", "assigneeName", "deadlineText"))
+                row.put(field, result.get(field));
+            var author = Sql.map("name", result.get("reporterName"), "department", result.get("reportingDepartment"));
+            tables.add(Sql.map("kind", "COORDINATION", "attendeeId", key.substring(0, key.indexOf(':')),
+                    "data", Sql.map("author", author, "rows", List.of(row))));
+        }
+        return tables;
     }
 
     /** 旧结果没有个人期限，发布时仍可使用原待办截止时间。 */
@@ -936,6 +959,8 @@ public class MeetingBookings {
             // 旧纪要没有汇报开关，保留已发布的摘要；新纪要的汇报正文和摘要统一受控。
             if (full || (legacy && (reportsShared || !shared.has("REPORT")))) result.put("materialsText", saved.get("materialsText"));
             var tables = Crypto.JSON.valueToTree(saved.containsKey("materialTables") ? saved.get("materialTables") : minuteTables(meeting));
+            var combined = (tools.jackson.databind.node.ArrayNode) tables;
+            addedCoordinationTables(row).forEach(table -> combined.add((JsonNode) Crypto.JSON.valueToTree(table)));
             var types = summaryTypes(row, tables);
             if (!full) {
                 if (!legacy) types = List.of();
@@ -1001,7 +1026,8 @@ public class MeetingBookings {
                 lines.add(("REPORT".equals(material.get("kind")) ? "工作汇报 " : "本周计划 ") + material.get("text"));
             sections.add(String.join("\n", lines));
         }
-        var tables = minuteTables(meeting);
+        var tables = new ArrayList<>(minuteTables(meeting));
+        tables.addAll(addedCoordinationTables(row));
         return Sql.map("materialsText", String.join("\n\n", sections), "decisions", row.get("live_decisions"), "notes", row.get("live_notes"),
                 "publishedAt", null, "items", List.of(), "summaryTypes", summaryTypes(row, Crypto.JSON.valueToTree(tables)), "materialTables", tables);
     }

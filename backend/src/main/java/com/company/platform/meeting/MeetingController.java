@@ -150,10 +150,21 @@ public class MeetingController {
         return saved(meeting, r);
     }
 
+    /** 发起人会中或会后补录独立事项，行标识由服务端分配。 */
+    @PostMapping("/meetings/{id}/coordination")
+    public Map<String, Object> addCoordination(@PathVariable String id, @RequestBody Map<String, Object> body,
+            HttpServletRequest r) {
+        if (body.containsKey("key")) throw ApiFault.invalid("新增事项不能指定原行");
+        UUID meeting = Inputs.uuid(id);
+        followUp.saveCoordination(actor(r), meeting, ApiController.requestId(r), body);
+        return saved(meeting, r);
+    }
+
     /** 只有发起人可在开会后更正事项，发布后同步关联待办。 */
     @PutMapping("/meetings/{id}/coordination")
     public Map<String, Object> coordination(@PathVariable String id, @RequestBody Map<String, Object> body,
             HttpServletRequest r) {
+        if (!body.containsKey("key")) throw ApiFault.invalid("请选择要修改的事项");
         UUID meeting = Inputs.uuid(id);
         followUp.saveCoordination(actor(r), meeting, ApiController.requestId(r), body);
         return saved(meeting, r);

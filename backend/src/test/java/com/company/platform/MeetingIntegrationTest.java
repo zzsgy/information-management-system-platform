@@ -660,6 +660,43 @@ class MeetingIntegrationTest {
         assertTrue(values(bookings.detail(organizer, id), "items").isEmpty());
     }
 
+    /** 补录无需员工预先交表，同一行在发布后仍可更正。 */
+    @Test
+    void organizerAddsCoordinationDuringAndAfterMeeting() throws IOException {
+        UUID id = bookings.create(organizer, request(), meeting(roomA, Instant.now().plusSeconds(3600), employee));
+        var add = Sql.map("category", "COMPANY", "subject", "现场新增", "expected", "确认",
+                "reportingDepartmentId", department.toString(), "departmentIds", List.of(department.toString()),
+                "assigneeIds", List.of(employee.userId().toString()));
+        assertEquals(409, assertThrows(ApiFault.class, () -> followUp.saveCoordination(organizer, id, request(), add)).status);
+        bookings.start(organizer, id, request());
+        assertEquals(404, assertThrows(ApiFault.class, () -> followUp.saveCoordination(employee, id, request(), add)).status);
+        followUp.saveCoordination(organizer, id, request(), add);
+        var first = values(bookings.detail(organizer, id), "coordinationResults").getFirst();
+        bookings.end(organizer, id, request());
+        add.put("category", "DEPARTMENT");
+        add.put("subject", "会后新增");
+        followUp.saveCoordination(organizer, id, request(), add);
+        int version = ((Number) bookings.detail(organizer, id).get("rowVersion")).intValue();
+        followUp.saveMinutes(organizer, id, request(), version, Map.of("publish", true));
+        add.put("subject", "发布后新增");
+        followUp.saveCoordination(organizer, id, request(), add);
+        followUp.saveCoordination(organizer, id, request(), Map.of("key", first.get("key"), "subject", "现场更正"));
+        var detail = bookings.detail(organizer, id);
+        assertEquals(List.of("现场更正", "会后新增", "发布后新增"), values(detail, "coordinationResults").stream()
+                .map(row -> row.get("subject")).toList());
+        var minutes = Crypto.JSON.valueToTree(detail.get("minutes"));
+        assertEquals(3, minutes.path("materialTables").size());
+        try (var zip = new ZipInputStream(new ByteArrayInputStream(workbooks.download(organizer, id, false)))) {
+            for (ZipEntry entry; (entry = zip.getNextEntry()) != null;) {
+                if (entry.getName().equals("xl/worksheets/sheet1.xml")) {
+                    assertTrue(new String(zip.readAllBytes(), StandardCharsets.UTF_8).contains("发布后新增"));
+                    return;
+                }
+            }
+            fail("缺少会议汇总工作表");
+        }
+    }
+
     @Test
     void coordinationOwnersReceiveAndKeepTheirIndividualDeadlines() {
         var booking = meeting(roomA, Instant.now().plusSeconds(3600), employee);

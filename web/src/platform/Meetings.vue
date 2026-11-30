@@ -121,7 +121,7 @@ const organizer = computed(() => detail.value?.organizerId === profile.value?.us
 const summaryTypes = computed<MaterialKind[]>(() =>
   detail.value?.shareAll === true ||
   detail.value?.organizerId === profile.value?.user.id
-    ? (detail.value?.materialTypes?.includes("COORDINATION") || submissions.value.some(m => m.kind === "COORDINATION") ? ["COORDINATION"] : [])
+    ? ((organizer.value && detail.value?.actualStartedAt) || detail.value?.materialTypes?.includes("COORDINATION") || submissions.value.some(m => m.kind === "COORDINATION") ? ["COORDINATION"] : [])
     : [],
 );
 // 已发布纪要保留原位置的编辑入口，后来补录的行单独显示。
@@ -130,7 +130,8 @@ const publishedCoordinationKeys = computed(() => new Set((detail.value?.minutes?
   .flatMap(table => (table.data.rows ?? []).map((_, index) => table.attendeeId + ":" + index))));
 const submissions = computed(
   () =>
-    detail.value?.attendees.flatMap((person) => person.materials ?? []) ?? [],
+    [...(detail.value?.attendees.flatMap((person) => person.materials ?? []) ?? []),
+      ...(detail.value?.addedCoordinationTables ?? [])],
 );
 
 /** 本人事项优先；退回补充的事项仍需填写，未获授权读取的状态单独列出。 */
@@ -877,6 +878,7 @@ function replyLabel(reply?: string) {
           <MeetingMaterialSummary
             v-if="summaryTypes.length && (!detail.minutes || detail.canWriteMinutes || (organizer && detail.minutes.publishedAt))"
             :types="summaryTypes"
+            :allow-add="organizer && !detail.minutes?.publishedAt"
             :submissions="submissions"
             :exclude-keys="detail.minutes?.publishedAt ? publishedCoordinationKeys : undefined"
             :results="detail.coordinationResults"
@@ -1087,9 +1089,10 @@ function replyLabel(reply?: string) {
             <MeetingMaterialSummary
               v-if="
                 detail.minutes.materialTables &&
-                detail.minutes.summaryTypes?.length
+                (detail.minutes.summaryTypes?.length || (organizer && detail.minutes.publishedAt))
               "
-              :types="detail.minutes.summaryTypes"
+              :types="organizer && detail.minutes.publishedAt ? ['COORDINATION'] : detail.minutes.summaryTypes ?? []"
+              :allow-add="organizer && !!detail.minutes.publishedAt"
               :submissions="detail.minutes.materialTables"
               :results="detail.coordinationResults"
               :editing="organizer && detail.minutes.publishedAt && options

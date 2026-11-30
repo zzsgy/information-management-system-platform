@@ -45,7 +45,10 @@ public class MeetingWorkbooks {
             return MeetingReportWorkbook.template(id, departments);
         }
         var kinds = new HashSet<Object>(types(meeting));
-        var materials = meetingMaterials(id);
+        var materials = new ArrayList<>(meetingMaterials(id));
+        for (var table : bookings.addedCoordinationTables(meeting))
+            materials.add(Sql.map("kind", "COORDINATION", "attendee_id", table.get("attendeeId"),
+                    "payload", Crypto.json(table.get("data"))));
         materials.forEach(material -> kinds.add(material.get("kind")));
         var columns = columns(kinds);
         columns.addAll(1, List.of("name|填报人", "departmentName|填报部门"));

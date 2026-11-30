@@ -102,6 +102,7 @@ export interface MeetingDetail extends MeetingSummary {
   /** 员工当前仍待确认的共享资料版本。 */
   readingRevision?: string;
   /** 已保存的会中事项结论。 */
+  addedCoordinationTables?: MeetingMaterial[];
   coordinationResults?: CoordinationResult[];
   rowVersion: number;
   actualStartedAt: string | null;
