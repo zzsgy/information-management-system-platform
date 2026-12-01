@@ -206,14 +206,14 @@ public class PortalWork {
                   AND archive.paper_due_recipient(l.id,?)
                 """);args.add(actor.userId());
             if(actor.actions().contains("ARCHIVE.PHYSICAL_REVIEW")&&authority.role(actor,"SUPER_ADMIN",null)){
-                parts.add("SELECT r.id,'核验原件归还','HANDLING',r.submitted_at,'#/workflow?tab=physical&loan='||r.loan_id FROM archive.physical_return r JOIN archive.physical_loan l ON l.id=r.loan_id LEFT JOIN workflow.instance w ON w.id=r.workflow_instance_id WHERE r.state='PENDING' AND (l.reserved_at IS NULL OR (w.state='APPROVED' AND r.registered_by IS NOT NULL AND r.registered_by<>?)) AND l.state='IN_USE' AND l.borrower_id<>?");args.add(actor.userId());args.add(actor.userId());
+                parts.add("SELECT r.id,'核验原件归还','HANDLING',r.submitted_at,'#/workflow?tab=physical&loan='||r.loan_id FROM archive.physical_return r JOIN archive.physical_loan l ON l.id=r.loan_id LEFT JOIN workflow.instance w ON w.id=r.workflow_instance_id WHERE r.state='PENDING' AND ((l.reserved_at IS NULL AND r.departure_id IS NULL) OR (w.state='APPROVED' AND r.registered_by IS NOT NULL AND r.registered_by<>?)) AND l.state='IN_USE' AND l.borrower_id<>?");args.add(actor.userId());args.add(actor.userId());
             }
             boolean all=authority.role(actor,"SUPER_ADMIN",null);UUID department=Inputs.uuid(actor.user().get("departmentId"));
             if(actor.actions().contains("ARCHIVE.PHYSICAL_MANAGE")&&(all||authority.role(actor,"DEPARTMENT_ARCHIVIST",department))){
                 parts.add("""
                     SELECT q.id,'交付已批准原件','HANDLING',b.submitted_at,'#/workflow?tab=physical&view=requests&request='||q.id
                     FROM archive.borrow_request q JOIN archive.borrow_batch b ON b.id=q.batch_id
-                    WHERE b.form='PAPER' AND q.state='APPROVED' AND q.applicant_id<>? AND (? OR q.owner_department_id=?)
+                    WHERE b.form='PAPER' AND q.state='APPROVED' AND NOT EXISTS (SELECT 1 FROM iam.employee_departure d WHERE d.user_id=q.applicant_id) AND q.applicant_id<>? AND (? OR q.owner_department_id=?)
                       AND EXISTS (
                         SELECT 1 FROM archive.paper_request_item s
                         LEFT JOIN LATERAL (
@@ -234,6 +234,15 @@ public class PortalWork {
                           ))
                       )
                     """);args.addAll(List.of(actor.userId(),all,department,actor.userId(),all,actor.userId()));
+                if(authority.role(actor,"DEPARTMENT_ARCHIVIST",department)){
+                    parts.add("""
+                        SELECT l.id,'登记离职纸质归还','HANDLING',d.departed_at,'#/workflow?tab=physical&loan='||l.id
+                        FROM archive.physical_loan l JOIN iam.employee_departure d ON d.user_id=l.borrower_id
+                        JOIN archive.box b ON b.id=l.box_id WHERE b.department_id=? AND l.state='IN_USE'
+                          AND NOT EXISTS (SELECT 1 FROM archive.physical_return r WHERE r.loan_id=l.id AND r.state='PENDING')
+                        """);
+                    args.add(department);
+                }
                 parts.add("""
                     SELECT r.id,'登记纸质归还','HANDLING',r.submitted_at,'#/workflow?tab=physical&loan='||l.id
                     FROM archive.physical_return r JOIN workflow.instance w ON w.id=r.workflow_instance_id
@@ -289,7 +298,7 @@ public class PortalWork {
                 CROSS JOIN LATERAL (
                     SELECT CASE WHEN m.material_types IS NULL THEN
                              a.material_required AND (m.kind='WEEKLY' OR a.reply<>'DECLINED') AND a.material_at IS NULL
-                           ELSE count(*) FILTER (WHERE k.kind NOT IN ('TOPICS','COORDINATION') AND x.submitted_at IS NULL)>0 END AS missing,
+                           ELSE a.reply<>'DECLINED' AND count(*) FILTER (WHERE k.kind NOT IN ('TOPICS','COORDINATION') AND x.submitted_at IS NULL)>0 END AS missing,
                            GREATEST(a.material_at,max(x.submitted_at)) AS latest_at
                     FROM unnest(m.material_types) k(kind)
                     LEFT JOIN portal.meeting_material x ON x.attendee_id=a.id AND x.kind=k.kind

@@ -8,6 +8,10 @@ const emit = defineEmits<{ close: [] }>();
 
 /** 人数按公告范围统计，名单总数随当前状态筛选变化。 */
 interface Readership {
+  /** 签收批次按修订号倒序，普通公告沿用当前受众统计。 */
+  version?: number;
+  ordinaryAvailable?: boolean;
+  versions?: { version: number; changedAt: string }[];
   readCount: number;
   unreadCount: number;
   total: number;
@@ -17,12 +21,14 @@ interface Readership {
     departmentName: string;
     /** 首次阅读记录的时间，未读时为空。 */
     readAt: string | null;
+    confirmedVersion?: number | null;
   }[];
 }
 const filters = { ALL: "应读", UNREAD: "未读", READ: "已读" } as const;
 const dialog = ref<HTMLDialogElement | null>(null);
 const report = ref<Readership | null>(null);
 const selected = ref<keyof typeof filters>("ALL");
+const version = ref<number>();
 const page = ref(1),
   pageSize = 10;
 const busy = ref(false),
@@ -36,8 +42,9 @@ async function load(status = selected.value, nextPage = page.value) {
   error.value = "";
   try {
     report.value = await api<Readership>(
-      `/${props.manage ? "admin/" : ""}portal/announcements/${props.announcement.id}/readership?${query({ status, page: nextPage, pageSize })}`,
+      `/${props.manage ? "admin/" : ""}portal/announcements/${props.announcement.id}/readership?${query({ status, page: nextPage, pageSize, version: version.value })}`,
     );
+    version.value = report.value.version;
   } catch (e) {
     report.value = null;
     error.value = (e as Error).message;
@@ -74,7 +81,15 @@ onMounted(() => {
       <div class="flow-dialog-body">
         <div class="flow-dialog-section">
           <h3>{{ announcement.title }}</h3>
-          <p class="muted">
+          <label v-if="report?.versions?.length">
+            签收批次
+            <select v-model="version" :disabled="busy" @change="load('ALL', 1)">
+              <option v-if="report.ordinaryAvailable" :value="0">当前公告阅读</option>
+              <option v-for="batch in report.versions" :key="batch.version" :value="batch.version">第 {{ batch.version }} 版 · {{ portalTime(batch.changedAt) }}</option>
+            </select>
+          </label>
+          <p v-if="report?.version" class="muted">名单和部门按本次发起签收时留存。</p>
+          <p v-else class="muted">
             按公告当前发布范围内启用的员工账号统计，排除 IT 通用账号。
           </p>
         </div>
@@ -110,7 +125,8 @@ onMounted(() => {
                 <th scope="col">工号</th>
                 <th scope="col">部门</th>
                 <th scope="col">状态</th>
-                <th scope="col">首次阅读时间</th>
+                <th scope="col">{{ report.version ? "签收时间" : "首次阅读时间" }}</th>
+                <th v-if="report.version" scope="col">签收时的正文版本</th>
               </tr>
             </thead>
             <tbody>
@@ -122,6 +138,7 @@ onMounted(() => {
                 <td>
                   {{ employee.readAt ? portalTime(employee.readAt) : "—" }}
                 </td>
+                <td v-if="report.version">{{ employee.confirmedVersion ? `第 ${employee.confirmedVersion} 版` : "—" }}</td>
               </tr>
             </tbody>
           </table>

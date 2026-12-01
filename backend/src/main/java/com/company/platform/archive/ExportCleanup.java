@@ -15,7 +15,7 @@ public class ExportCleanup {
     public ExportCleanup(Sql db,ExportFiles files,StorageBoundaries gate,PlatformTransactionManager manager) {this.db=db;this.files=files;this.gate=gate;this.tx=new TransactionTemplate(manager);}
     /** 每分钟最多10件，多实例跳过锁定行；保护失效时不删除任何文件。 */
     @Scheduled(fixedDelay=60000) public void tick() {
-        try {tx.executeWithoutResult(status->{gate.requireWritable("ARCHIVE","EXPORT");for(var row:db.rows("SELECT a.id,a.storage_key FROM archive.export_asset a JOIN archive.export_request u ON u.id=a.usage_id WHERE a.storage_state='LIVE' AND a.purge_after<CURRENT_TIMESTAMP AND u.expires_at<CURRENT_TIMESTAMP ORDER BY a.purge_after,a.id LIMIT 10 FOR UPDATE OF a SKIP LOCKED")) {gate.requireWritable("ARCHIVE","EXPORT");if(files.get().purgeDerived(row.get("storage_key").toString()))db.update("UPDATE archive.export_asset SET storage_state='PURGED' WHERE id=?",row.get("id"));}});}
+        try {tx.executeWithoutResult(status->{gate.requireWritable("ARCHIVE","EXPORT");for(var row:db.rows("SELECT a.id,a.storage_key FROM archive.export_asset a JOIN archive.export_request u ON u.id=a.usage_id WHERE a.storage_state='LIVE' AND a.purge_after<CURRENT_TIMESTAMP AND u.expires_at<CURRENT_TIMESTAMP ORDER BY a.purge_after,a.id LIMIT 10 FOR UPDATE OF a SKIP LOCKED")) {gate.requireWritable("ARCHIVE","EXPORT");if(files.get().purgeTemporary(row.get("storage_key").toString()))db.update("UPDATE archive.export_asset SET storage_state='PURGED' WHERE id=?",row.get("id"));}});}
         catch(ApiFault unavailable) {/* 独立保护未就绪则保留缓存，绝不降级到原件目录清理。 */}
     }
 }

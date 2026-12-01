@@ -24,7 +24,7 @@ public class PhysicalController {
     @GetMapping("/physical-loans") public Map<String,Object> list(@RequestParam Map<String,String> query,HttpServletRequest r){return ok(loans.list(actor(r),query),r);}
     /** 仅本人或有范围职责的经办人可查借出与核验历史，其他人知道标识仍被拒绝。 */
     @GetMapping("/physical-loans/{id}") public Map<String,Object> detail(@PathVariable String id,HttpServletRequest r){return ok(loans.detail(actor(r),Inputs.uuid(id)),r);}
-    /** 借阅人本人声明归还，不能直接改成已归还。 */
+    /** 借阅人本人声明归还；离职后仅原件所属部门档案员可代登记，两者均须继续办理实收。 */
     @PostMapping("/physical-loans/{id}/return-requests") @ResponseStatus(HttpStatus.CREATED) public Map<String,Object> returnRequest(@PathVariable String id,@RequestBody Map<String,Object> body,HttpServletRequest r){return ok(loans.requestReturn(context(r),Inputs.uuid(id),body),r);}
     /** 非借阅人本人且有复核能力的档案超级管理员确认实收或记录异常。 */
     @PostMapping("/physical-loans/{id}/return-reviews") public Map<String,Object> review(@PathVariable String id,@RequestBody Map<String,Object> body,HttpServletRequest r){return ok(loans.review(context(r),Inputs.uuid(id),body),r);}

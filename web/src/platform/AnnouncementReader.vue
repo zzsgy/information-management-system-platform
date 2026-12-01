@@ -29,11 +29,11 @@ function refresh() {
   void load(false);
 }
 async function confirmRead() {
-  if (confirming.value) return;
+  if (confirming.value || !item.value) return;
   confirming.value = true;
   error.value = "";
   try {
-    await api(`/portal/announcements/${props.id}/confirm-read`, { method: "POST" });
+    await api(`/portal/announcements/${props.id}/confirm-read?version=${item.value.rowVersion}`, { method: "POST" });
     window.dispatchEvent(new CustomEvent("announcement-confirmed", { detail: props.id }));
     emit("read", props.id);
     dialog.value?.close();
@@ -70,7 +70,7 @@ onUnmounted(() => {
       <p v-if="error" role="alert" class="form-error">{{ error }}</p>
       <footer class="flow-dialog-footer">
         <button v-if="item?.isCreator && hasReadership(item)" type="button" class="secondary" @click="readership = true">阅读统计</button>
-        <button v-if="item?.canConfirmRead" type="button" class="primary" :disabled="confirming" @click="confirmRead">{{ mandatory ? "我已阅读并关闭" : "我已阅读" }}</button>
+        <button v-if="item?.canConfirmRead" type="button" class="primary" :disabled="confirming" @click="confirmRead">{{ item.signatureRequired ? "我已阅读并签收" : mandatory ? "我已阅读并关闭" : "我已阅读" }}</button>
         <button v-else-if="mandatory && !item" type="button" class="secondary" @click="refresh">重新加载</button>
         <button v-else type="button" class="secondary" @click="dialog?.close()">关闭</button>
       </footer>

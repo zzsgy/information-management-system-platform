@@ -50,8 +50,9 @@ public class EmployeeDeparture {
     /** 归档及撤权在同一事务完成，失败时不留下可查询的半份档案。 */
     @Transactional
     public Map<String,Object> depart(Commands.Context ctx, UUID user, Map<String,Object> body) {
-        Inputs.only(body, "reason");
+        Inputs.only(body, "reason", "successorId");
         String reason = Inputs.text(body, "reason", 1000);
+        UUID successor = Inputs.nullableUuid(body.get("successorId"));
         db.rows("SELECT pg_advisory_xact_lock(61427002)");
         db.rows("SELECT id FROM iam.user_account WHERE id IN (?,?) ORDER BY id FOR UPDATE", ctx.actor().userId(), user);
         return commands.run(ctx, body, "USER", user, "EMPLOYEE_DEPARTURE", () -> requireOperator(ctx.actor()), () -> {
@@ -74,6 +75,7 @@ public class EmployeeDeparture {
                     WHERE w.applicant_id=? AND w.state='PENDING' ORDER BY p.box_id
                     """,user)) db.required("SELECT id FROM archive.box WHERE id=? FOR UPDATE",box.get("box_id"));
             workflow.cancelForDeparture(user, ctx.actor().userId());
+            transferWork(departure,user,successor,ctx.actor().userId());
             notifyPaperApprovers(departure, user);
             revoke(user, ctx.actor().userId());
             var result = archived(departure);
@@ -81,6 +83,49 @@ public class EmployeeDeparture {
             identity.invalidate(user, "EMPLOYEE_DEPARTURE", ctx.operation());
             return result;
         }, this::archived);
+    }
+
+    /** 历史离职单也可补办遗留事项；本人再验证必须绑定此离职档案。 */
+    @Transactional
+    public Map<String,Object> transferRemaining(Commands.Context context,UUID departure,Map<String,Object> body) {
+        Inputs.only(body,"successorId");
+        UUID successor=Inputs.uuid(body.get("successorId"));
+        return commands.run(context,body,"EMPLOYEE_DEPARTURE",departure,"TRANSFER_DEPARTURE_WORK",
+                ()->requireOperator(context.actor()),()->{
+            UUID former=(UUID)db.required("SELECT user_id FROM iam.employee_departure WHERE id=?",departure).get("user_id");
+            transferWork(departure,former,successor,context.actor().userId());
+            return archived(departure);
+        },this::archived);
+    }
+
+    /** 锁住未结束的会议、双方分派事项后移交当前办理责任；个人备忘及已办历史仍归原人。 */
+    private void transferWork(UUID departure,UUID former,UUID successor,UUID operator) {
+        var meetings=db.rows("SELECT id FROM portal.meeting_booking WHERE organizer_id=? AND cancelled_at IS NULL AND closed_at IS NULL ORDER BY id FOR UPDATE",former);
+        var todos=db.rows("SELECT id,creator_id,assignee_id FROM portal.employee_todo WHERE state IN ('OPEN','SUBMITTED') AND creator_id<>assignee_id AND (creator_id=? OR assignee_id=?) ORDER BY id FOR UPDATE",former,former);
+        if(meetings.isEmpty()&&todos.isEmpty()) return;
+        if(successor==null || former.equals(successor)) throw ApiFault.invalid("请为未结会议或分派事项选择另一位在职接手人");
+        if(db.one("SELECT id FROM iam.user_account WHERE id=? AND status='ACTIVE' AND NOT it_shared_account FOR SHARE",successor)==null)
+            throw ApiFault.invalid("接手人须为在职具名员工");
+        for(var todo:todos){
+            if(successor.equals(todo.get("creator_id"))||successor.equals(todo.get("assignee_id")))
+                throw ApiFault.invalid("接手人是现有分派事项的另一方，请另选员工以保留独立提交与确认");
+        }
+        for(var meeting:meetings){
+            Object id=meeting.get("id");
+            db.update("UPDATE portal.meeting_booking SET organizer_id=?,row_version=row_version+1 WHERE id=?",successor,id);
+            recordHandover(departure,"MEETING",id,successor,operator);
+        }
+        for(var todo:todos){
+            boolean owner=former.equals(todo.get("creator_id"));
+            String field=owner?"creator_id":"assignee_id";
+            db.update("UPDATE portal.employee_todo SET "+field+"=?,row_version=row_version+1 WHERE id=?",successor,todo.get("id"));
+            recordHandover(departure,owner?"TODO_CREATOR":"TODO_ASSIGNEE",todo.get("id"),successor,operator);
+        }
+    }
+
+    /** 每一笔责任变化都与原单、前任、接手人和实际办理人绑定。 */
+    private void recordHandover(UUID departure,String type,Object id,UUID successor,UUID operator){
+        db.update("INSERT INTO iam.departure_work_handover(departure_id,work_type,object_id,successor_id,operator_id) VALUES(?,?,?,?,?)",departure,type,id,successor,operator);
     }
 
     /** 从原借阅和已批准续借的决定取真实审批人，凭据录入人与审批人分开。 */
@@ -160,6 +205,13 @@ public class EmployeeDeparture {
         var row = db.required("SELECT * FROM iam.employee_departure WHERE id=?",id);
         var result = Sql.view(row,FIELDS);
         result.put("impact",Crypto.JSON.readValue(row.get("impact").toString(),Map.class));
+        var remaining=workCounts((UUID)row.get("user_id"));
+        result.put("remainingWork",remaining);
+        result.put("handovers",db.rows("""
+                SELECT h.work_type,u.name AS successor_name,u.employee_no,count(*) AS count
+                FROM iam.departure_work_handover h JOIN iam.user_account u ON u.id=h.successor_id
+                WHERE h.departure_id=? GROUP BY h.work_type,u.id ORDER BY h.work_type,u.employee_no
+                """,id).stream().map(group->Sql.view(group,"work_type,successor_name,employee_no,count")).toList());
         result.put("paperFollowupCount",db.count("SELECT count(*) FROM archive.departure_loan_followup WHERE departure_id=?",id));
         result.put("recordCounts",db.rows("""
                 SELECT record_type,count(*) AS count FROM iam.employee_departure_record
@@ -169,7 +221,7 @@ public class EmployeeDeparture {
     }
 
     private Map<String,Object> impact(UUID user) {
-        return Sql.map(
+        var result=Sql.map(
                 "roles", db.count("SELECT count(*) FROM iam.user_role WHERE user_id=? AND state='ACTIVE'",user),
                 "personalPermissions", db.count("SELECT count(*) FROM iam.permission_assignment WHERE user_id=? AND state='ACTIVE'",user),
                 "archiveGrants", db.count("SELECT count(*) FROM archive.access_grant WHERE user_id=? AND state='ACTIVE'",user),
@@ -183,7 +235,16 @@ public class EmployeeDeparture {
                         WHERE s.assignee_id=? AND s.state IN ('PENDING','WAITING') AND w.state='PENDING'
                         """,user),
                 "outstandingLoans", db.count("SELECT count(*) FROM archive.physical_loan l WHERE l.borrower_id=? AND " + OUTSTANDING_PAPER,user),
-                "openTodos", db.count("SELECT count(*) FROM portal.employee_todo WHERE assignee_id=? AND state IN ('OPEN','SUBMITTED')",user));
+                "openTodos", db.count("SELECT count(*) FROM portal.employee_todo WHERE creator_id=assignee_id AND assignee_id=? AND state IN ('OPEN','SUBMITTED')",user),
+                "reservedLoans",db.count("SELECT count(*) FROM archive.physical_loan WHERE borrower_id=? AND state='IN_USE' AND actual_delivery_at IS NULL AND pickup_at IS NULL",user));
+        result.putAll(workCounts(user));
+        return result;
+    }
+
+    /** 当前待接手的会议与分派事项数，历史离职档案也复用相同筛选口径。 */
+    private Map<String,Object> workCounts(UUID user){
+        return Sql.map("openMeetings",db.count("SELECT count(*) FROM portal.meeting_booking WHERE organizer_id=? AND cancelled_at IS NULL AND closed_at IS NULL",user),
+                "assignedTodos",db.count("SELECT count(*) FROM portal.employee_todo WHERE state IN ('OPEN','SUBMITTED') AND creator_id<>assignee_id AND (creator_id=? OR assignee_id=?)",user,user));
     }
 
     private Map<String,Object> person(UUID user, boolean lock) {

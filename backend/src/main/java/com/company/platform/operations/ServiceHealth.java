@@ -2,6 +2,7 @@ package com.company.platform.operations;
 
 import com.company.platform.*;
 import com.company.platform.storage.*;
+import com.company.platform.archive.WorkCalendarService;
 import org.springframework.core.env.Environment;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
@@ -28,7 +29,9 @@ public class ServiceHealth {
     }
     public Map<String,Object> status(){
         var services=identities.status();var current=officeState;
+        var calendar=WorkCalendarService.coverage(java.time.LocalDate.now(WorkCalendarService.ZONE));
         boolean warning=services.stream().anyMatch(row->!"READY".equals(row.get("state")))||!Set.of("READY","DISABLED").contains(current.get("state"))||runtimeChecks.stream().anyMatch(row->!Boolean.TRUE.equals(row.get("ready")));
-        return Sql.map("warning",warning,"identities",services,"office",current,"runtimeChecks",runtimeChecks);
+        return Sql.map("warning",warning || Boolean.TRUE.equals(calendar.get("needsUpdate")),"identities",services,
+            "office",current,"runtimeChecks",runtimeChecks,"workCalendar",calendar);
     }
 }

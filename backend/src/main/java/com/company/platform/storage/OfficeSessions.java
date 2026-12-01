@@ -79,31 +79,80 @@ public class OfficeSessions {
         boolean finalSave=status==2||status==3;UUID receiptId,lastEditor=finalSave?lastEditor(id,payload,(UUID)original.get("created_by")):null;
         if(finalSave){receiptId=transaction.execute(tx->{var session=db.required("SELECT * FROM drive.edit_session WHERE id=? FOR UPDATE",id);String event=Crypto.hash(key+":FINAL");var prior=db.one("SELECT id FROM drive.save_receipt WHERE session_id=? AND event_key=?",id,event);if(prior!=null)return (UUID)prior.get("id");if(db.count("SELECT count(*) FROM drive.save_receipt WHERE session_id=? AND state IN ('REQUESTED','RECEIVING')",id)>0)throw ApiFault.conflict("保存点尚未确认，请重试最终保存回调");UUID created=UUID.randomUUID();db.update("INSERT INTO drive.save_receipt(id,session_id,save_seq,operation_id,state,event_key,requested_by) VALUES(?,?,?,?,'REQUESTED',?,?)",created,id,session.get("next_save_seq"),UUID.randomUUID(),event,lastEditor);db.update("UPDATE drive.edit_session SET next_save_seq=next_save_seq+1 WHERE id=?",id);return created;});}
         else {receiptId=Inputs.uuid(payload.get("userdata"));db.required("SELECT id FROM drive.save_receipt WHERE id=? AND session_id=?",receiptId,id);}
-        var prior=receipt(receiptId);String state=(String)prior.get("state");if(Set.of("SAVED","RESOLVED","REJECTED").contains(state)||("UNKNOWN".equals(state)&&prior.get("objectId")!=null))return 0;
-        if(db.update("UPDATE drive.save_receipt SET state='RECEIVING' WHERE id=? AND state IN ('REQUESTED','UNKNOWN') AND object_id IS NULL",receiptId)!=1)return 1;
-        if(payload.get("url")==null){unknown(id,receiptId,"OFFICE_SAVE_FAILED");return 0;}
+        var prior=receipt(receiptId);String state=(String)prior.get("state");
+        if(Set.of("SAVED","RESOLVED","REJECTED").contains(state)||("UNKNOWN".equals(state)&&prior.get("objectId")!=null))return 0;
+        // 同一回执依靠本次领取的截止时间辨别迟到的旧处理器；超时会话恢复的候选只供人工核对。
+        var claim=db.one("""
+            UPDATE drive.save_receipt SET state='RECEIVING',receiving_until=clock_timestamp()+interval '30 minutes'
+            WHERE id=? AND state IN ('REQUESTED','UNKNOWN') AND object_id IS NULL RETURNING receiving_until
+            """,receiptId);
+        if(claim==null)return 1;
+        Object lease=claim.get("receiving_until");
+        if(payload.get("url")==null){receiveFailed(id,receiptId,lease,"OFFICE_SAVE_FAILED");return 0;}
         Path candidate=null;
         try {
             var doc=db.required("SELECT * FROM drive.document WHERE id=?",original.get("document_id"));UUID service=service(doc);protection.requireWritable("DRIVE","OFFICE_CANDIDATE");
             candidate=gateway.candidate(Inputs.text(payload,"url",8192));String ext=DriveLifecycle.extension((String)doc.get("name")),media=FileMediaCheck.detect(candidate,"candidate."+ext,"application/octet-stream");
             ClamFileScanner.Verdict verdict=scanner.scan(candidate);long size=Files.size(candidate);String hash=hash(candidate);String stored;
             try(var input=Files.newInputStream(candidate)){stored=files.get().receive(input,size,hash);}UUID object=UUID.randomUUID();boolean clean=media!=null&&verdict==ClamFileScanner.Verdict.CLEAN;
-            transaction.executeWithoutResult(tx->{
+            Boolean retained=transaction.execute(tx->{
                 // 先按稳定顺序锁所有参与者，再锁文档与会话，与撤权写入保持一致的顺序。
                 db.rows("SELECT u.id FROM iam.user_account u JOIN drive.edit_participant p ON p.user_id=u.id WHERE p.session_id=? ORDER BY u.id FOR SHARE OF u",id);
                 var currentDoc=db.required("SELECT * FROM drive.document WHERE id=? FOR UPDATE",original.get("document_id"));var session=db.required("SELECT * FROM drive.edit_session WHERE id=? FOR UPDATE",id);service(currentDoc);protection.requireWritable("DRIVE","OFFICE_CANDIDATE");
+                var owner=db.required("SELECT state,receiving_until FROM drive.save_receipt WHERE id=? FOR UPDATE",receiptId);
+                if(!lease.equals(owner.get("receiving_until")))return false;
                 db.update("INSERT INTO storage.object(id,module,storage_key,sha256,byte_size,media_type,original_name,object_kind,state,service_identity_id,check_result_ref) VALUES(?,'DRIVE',?,?,?,?,?,'ORIGINAL',?,?,?)",object,stored,hash,size,media==null?"application/octet-stream":media,"candidate."+ext,clean?"READY":"QUARANTINED",service,"OFFICE_SCAN:"+receiptId);
                 db.update("INSERT INTO storage.object_reference(id,object_id,owner_type,owner_id,reference_kind) VALUES(?,?,'OFFICE_CANDIDATE',?,'REVIEW')",UUID.randomUUID(),object,receiptId);
                 db.update("UPDATE drive.save_receipt SET object_id=? WHERE id=?",object,receiptId);
                 // 负责人可能在接收期间明确舍弃；仍保留收到的对象，但不得再发布。
-                if(!"RECEIVING".equals(db.required("SELECT state FROM drive.save_receipt WHERE id=? FOR UPDATE",receiptId).get("state")))return;
-                if(!clean||status==3||status==7||!valid(session)||!session.get("last_version_id").equals(currentDoc.get("current_version_id"))){unknown(id,receiptId,!clean?"CANDIDATE_CHECK_FAILED":"AUTH_OR_VERSION_CHANGED");return;}
+                if(!"RECEIVING".equals(owner.get("state")))return true;
+                if(!clean||status==3||status==7||!valid(session)||!session.get("last_version_id").equals(currentDoc.get("current_version_id"))) {
+                    String code="AUTH_OR_VERSION_CHANGED";
+                    if(!clean)code="CANDIDATE_CHECK_FAILED";
+                    else if("OFFICE_RECEIVE_INTERRUPTED".equals(prior.get("resultCode")))code="OFFICE_RECOVERED_FOR_REVIEW";
+                    unknown(id,receiptId,code);
+                    return true;
+                }
                 Actor author=identity.background((UUID)db.required("SELECT p.login_session_id FROM drive.edit_participant p JOIN drive.save_receipt r ON r.session_id=p.session_id AND r.requested_by=p.user_id WHERE r.id=?",receiptId).get("login_session_id"));
                 UUID version=lifecycle.version(author,currentDoc,object,(UUID)session.get("last_version_id"),"OFFICE_SAVE");db.update("UPDATE drive.document SET row_version=row_version+1,updated_at=CURRENT_TIMESTAMP WHERE id=?",currentDoc.get("id"));
                 db.update("UPDATE drive.save_receipt SET state='SAVED',published_version_id=?,result_code=NULL WHERE id=?",version,receiptId);db.update("UPDATE drive.edit_session SET last_version_id=?,state=?,row_version=row_version+1 WHERE id=?",version,finalSave?"CLOSED":session.get("state"),id);
                 audit.event(author.userId(),"DRIVE","DOCUMENT",(UUID)currentDoc.get("id"),"OFFICE_VERSION_SAVED","SUCCEEDED",receiptId);
-            });return 0;
-        }catch(Exception failure){unknown(id,receiptId,"CANDIDATE_RECEIVE_FAILED");return 1;}finally{if(candidate!=null)try{Files.deleteIfExists(candidate);}catch(IOException ignored){/* 候选仅删除本次随机临时文件，失败由隔离目录运维处理。 */}}
+                return true;
+            });
+            if(Boolean.FALSE.equals(retained))files.get().rollbackNew(stored);
+            return 0;
+        }catch(Exception failure){receiveFailed(id,receiptId,lease,"CANDIDATE_RECEIVE_FAILED");return 1;}finally{if(candidate!=null)try{Files.deleteIfExists(candidate);}catch(IOException ignored){/* 候选仅删除本次随机临时文件，失败由隔离目录运维处理。 */}}
+    }
+    /** 旧领取的失败不能改写已经接手的回调或已核对的回执。 */
+    private void receiveFailed(UUID session,UUID receipt,Object lease,String code) {
+        transaction.executeWithoutResult(tx->{
+            db.required("SELECT id FROM drive.edit_session WHERE id=? FOR UPDATE",session);
+            int changed=db.update("UPDATE drive.save_receipt SET state='UNKNOWN',result_code=? WHERE id=? AND state='RECEIVING' AND receiving_until=?::timestamptz",code,receipt,lease);
+            if(changed>0)unknown(session,null,code);
+        });
+    }
+    /** 重启后超时回执须由负责人核对；仍在传输的旧回调至多登记候选，不再自动发版。 */
+    @org.springframework.scheduling.annotation.Scheduled(fixedDelay=60000)
+    public void recoverInterruptedReceipts() {
+        transaction.executeWithoutResult(tx->{
+            var sessions=db.rows("""
+                SELECT s.id FROM drive.edit_session s WHERE EXISTS(
+                  SELECT 1 FROM drive.save_receipt r WHERE r.session_id=s.id
+                  AND r.state='RECEIVING' AND r.receiving_until<=CURRENT_TIMESTAMP)
+                ORDER BY s.id LIMIT 25 FOR UPDATE OF s SKIP LOCKED
+                """);
+            for(var session:sessions) {
+                UUID id=(UUID)session.get("id");
+                int changed=db.update("""
+                    UPDATE drive.save_receipt SET state='UNKNOWN',result_code='OFFICE_RECEIVE_INTERRUPTED'
+                    WHERE session_id=? AND state='RECEIVING' AND receiving_until<=CURRENT_TIMESTAMP
+                    """,id);
+                if(changed>0) {
+                    unknown(id,null,"OFFICE_RECEIVE_INTERRUPTED");
+                    audit.event(null,"DRIVE","EDIT_SESSION",id,"OFFICE_RECEIVE_INTERRUPTED","FAILED",UUID.randomUUID());
+                }
+            }
+        });
     }
     /** 签名回调已确认没有修改，结束会话无需旧登录继续有效；任何未确认稿件仍阻断关闭。 */
     private void closeUnchanged(UUID id){transaction.executeWithoutResult(tx->{

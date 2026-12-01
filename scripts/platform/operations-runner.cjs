@@ -43,6 +43,25 @@ function alertSql(run) {
   const category = run.kind === "BACKUP" ? "OPS_BACKUP" : "OPS_RESTORE";
   return `SELECT pg_advisory_xact_lock(hashtextextended(${literal(category)},61427041)); WITH fresh AS (INSERT INTO ops.security_alert(id,user_id,kind,observed_count,threshold_count) SELECT gen_random_uuid(),${literal(run.requester_id)}::uuid,${literal(category)},1,1 WHERE NOT EXISTS(SELECT 1 FROM ops.security_alert WHERE user_id=${literal(run.requester_id)}::uuid AND kind=${literal(category)} AND created_at>CURRENT_TIMESTAMP-interval '1 hour') RETURNING id,user_id,kind) INSERT INTO ops.account_message(id,user_id,kind,channel,expires_at) SELECT id,user_id,kind,'DINGTALK',CURRENT_TIMESTAMP+interval '1 day' FROM fresh;`;
 }
+/** 在线服务停机前，从当天窗口中选定一个仍获授权的任务。手工任务可等到下个窗口。 */
+function nextInWindow(context) {
+  const run = query(context, `SELECT row_to_json(candidate) FROM (
+    SELECT r.* FROM ops.maintenance_run r CROSS JOIN ops.backup_plan p
+    WHERE r.state='WAITING_WINDOW' AND r.kind IN ('BACKUP','RESTORE_VERIFY')
+      AND ops.maintenance_window_open(p.hour_shanghai,CURRENT_TIMESTAMP)
+      AND (r.schedule_key IS NULL OR (p.enabled AND r.schedule_key='BACKUP:'||to_char(CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD')))
+    ORDER BY r.created_at,r.id LIMIT 1) candidate`);
+  if (!run) return null;
+  if (authorized(context, run)) return run.id;
+  // 领取前已撤权的历史任务须可见地结束，不为它中断在线服务。
+  maintenance.sql(context, `WITH failed AS (
+    UPDATE ops.maintenance_run SET state='FAILED',error_code='REQUESTER_AUTHORIZATION_INVALID',
+      finished_at=CURRENT_TIMESTAMP,row_version=row_version+1
+    WHERE id=${literal(run.id)}::uuid AND state='WAITING_WINDOW' RETURNING *)
+    INSERT INTO ops.audit_event(id,event_id,occurred_at,actor_id,module,resource_type,resource_id,action,result,request_id,record_kind,severity)
+    SELECT gen_random_uuid(),gen_random_uuid(),CURRENT_TIMESTAMP,requester_id,'PLATFORM','MAINTENANCE_RUN',id,'OPERATIONS_RESULT','FAILED',gen_random_uuid(),'BUSINESS_EVENT','ERROR' FROM failed`);
+  return null;
+}
 async function main(argv) {
   const args = options(argv),
     context = maintenance.settings(args.config),
@@ -137,6 +156,10 @@ async function main(argv) {
       tables: report.tables,
       originalObjects: report.originalObjects,
       files: report.files,
+      timingsMs: report.timingsMs,
+      catalogWatermark:report.catalogWatermark,
+      tlsCertificateRestored: report.tlsCertificateRestored,
+      scanDeviceKeysRestored: report.scanDeviceKeysRestored,
       recordDigestsMatched: report.recordDigestsMatched,
       fileDigestsMatched: report.fileDigestsMatched,
       sourcePreserved: true,
@@ -154,7 +177,7 @@ async function main(argv) {
     for(const key of ["IMS_PLATFORM_DB_PASSWORD","IMS_RESTORE_DB_PASSWORD","IMS_RESTORE_APP_PASSWORD","IMS_PLATFORM_TLS_PASSWORD"])if(config[key])detail=detail.replaceAll(String(config[key]),"[REDACTED]");
     try{fs.writeFileSync(path.join(root,run.id+".failure.private.json"),detail,{flag:"wx",mode:0o600});}catch{console.error("维护详细日志写入失败，请检查独立维护目录权限");}
     const code = authorized(context, run)
-      ? "MAINTENANCE_VERIFICATION_FAILED"
+      ? (error.code==="CATALOG_RESTORE_WATERMARK_MISMATCH"?error.code:"MAINTENANCE_VERIFICATION_FAILED")
       : "REQUESTER_AUTHORIZATION_INVALID";
     maintenance.sql(
       context,
@@ -175,4 +198,4 @@ if (require.main === module)
       );
       process.exitCode = 1;
     });
-module.exports = { main, options };
+module.exports = { main, options, nextInWindow };

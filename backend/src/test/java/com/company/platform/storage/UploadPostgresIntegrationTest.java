@@ -25,8 +25,16 @@ class UploadPostgresIntegrationTest {
     @TestConfiguration(proxyBeanMethods=false)
     static class TestPolicies {
         static final AtomicBoolean ALLOWED=new AtomicBoolean(true), PROTECTED=new AtomicBoolean(true);
+        /** 测试仅替换外部授权和保护提供者，实际上传服务复用生产边界的匹配逻辑。 */
+        @Bean @org.springframework.context.annotation.Primary
+        StorageBoundaries uploadTestBoundaries(@org.springframework.beans.factory.annotation.Qualifier("testDomain") StorageDomainPolicy testDomain, @org.springframework.beans.factory.annotation.Qualifier("testProtection") StorageProtectionPolicy testProtection) {
+            var policies=new org.springframework.beans.factory.support.DefaultListableBeanFactory();
+            policies.registerSingleton("domain",testDomain);
+            policies.registerSingleton("protection",testProtection);
+            return new StorageBoundaries(policies.getBeanProvider(StorageDomainPolicy.class),policies.getBeanProvider(StorageProtectionPolicy.class));
+        }
         @Bean StorageDomainPolicy testDomain() { return new StorageDomainPolicy() {
-            public boolean supports(String module,String purpose) { return module.equals("PLATFORM") && purpose.equals("EVIDENCE"); }
+            public boolean supports(String module,String purpose) { return module.equals("ARCHIVE") && purpose.equals("EVIDENCE"); }
             public void require(Actor actor,String module,String purpose,UUID context,String action) { if(!ALLOWED.get()) throw ApiFault.denied(); }
         }; }
         @Bean StorageProtectionPolicy testProtection() { return (module,action)-> { if(!PROTECTED.get()) throw SystemFailure.PROTECTION_WRITE_BLOCKED.fault(); }; }
@@ -46,7 +54,7 @@ class UploadPostgresIntegrationTest {
     /** 每次均创建独立随机业务上下文和操作标识，不覆盖既有对象。 */
     private Map<String,Object> body(byte[] content) {
         // 组件测试使用独立凭据上下文，避免覆盖已接入的真实档案领域策略。
-        return Sql.map("module","PLATFORM","businessContextId",UUID.randomUUID().toString(),"originalName","验收.pdf","expectedSize",content.length,"expectedSha256",hash(content),"expectedMediaType","application/pdf","purpose","EVIDENCE");
+        return Sql.map("module","ARCHIVE","businessContextId",UUID.randomUUID().toString(),"originalName","验收.pdf","expectedSize",content.length,"expectedSha256",hash(content),"expectedMediaType","application/pdf","purpose","EVIDENCE");
     }
     private String hash(byte[] content) { try { return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(content)); } catch(Exception e) { throw new IllegalStateException(e); } }
     @BeforeEach void enablePolicies() { TestPolicies.ALLOWED.set(true); TestPolicies.PROTECTED.set(true); }

@@ -68,6 +68,8 @@ class DriveLifecycleIntegrationTest {
     @Autowired DriveLifecycle lifecycle;
     @Autowired OfficeSessions office;@Autowired OfficeGateway gateway;@Autowired OfficeReview officeReview;
     @Autowired DriveFolders folderLifecycle;
+    @Autowired DriveStagingCleanup staging;
+    @Autowired com.company.platform.operations.OperationsConsole operations;
     @Autowired DeploymentSettings deployment;
     @Autowired Commands commands;
     /** 每项测试创建独立部门、员工、委托、对象和阅读会话，不回收历史测试数据。 */
@@ -216,6 +218,123 @@ class DriveLifecycleIntegrationTest {
     @Test void damagedReplicaStopsOriginalDownload() throws Exception {
         UUID doc=published();var object=lifecycle.download(staff,doc,null);Path secondary=Path.of(System.getenv("IMS_PLATFORM_STORAGE_SECONDARY")).resolve((String)object.get("storage_key"));Files.write(secondary,new byte[]{1},StandardOpenOption.APPEND);
         assertEquals(503,assertThrows(ApiFault.class,()->lifecycle.stream(staff,doc,(UUID)object.get("version_id"),0,1,new ByteArrayOutputStream(),UUID.randomUUID())).status);
+    }
+    /** 概览记录真正的文件排队时长，运行中的作业退出等待，重排从新时间起算。 */
+    @Test void aFileQueueAgeTracksPendingAndRetry() throws Exception {
+        var initial=(Map<?,?>)operations.overview(admin).get("storage");
+        if(db.count("SELECT count(*) FROM ops.job WHERE state='PENDING' AND job_type IN ('FILE_ASSEMBLY_CHECK','FILE_CHECK','ARCHIVE_PREVIEW','ARCHIVE_EXPORT','PREVIEW_METADATA','SCAN_FILE_CHECK')")==0)
+            assertNull(initial.get("oldest_file_wait_seconds"));
+        var upload=queueUpload(leader,"等候.docx","application/octet-stream",officeBytes("测试"));
+        UUID job=(UUID)upload.get("jobId");
+        db.update("UPDATE ops.job SET pending_since=CURRENT_TIMESTAMP-interval '3 minutes' WHERE id=?",job);
+        var waiting=(Map<?,?>)operations.overview(admin).get("storage");
+        assertTrue(((Number)waiting.get("oldest_file_wait_seconds")).longValue()>=180);
+        db.update("UPDATE ops.job SET state='RUNNING' WHERE id=?",job);
+        if(initial.get("oldest_file_wait_seconds")==null)
+            assertNull(((Map<?,?>)operations.overview(admin).get("storage")).get("oldest_file_wait_seconds"));
+        db.update("UPDATE ops.job SET state='PENDING' WHERE id=?",job);
+        assertEquals(1,db.count("SELECT count(*) FROM ops.job WHERE id=? AND pending_since>CURRENT_TIMESTAMP-interval '5 seconds'",job));
+    }
+
+    /** 切换页面后根据本人列表完成发布，重复提交不会新增文档；清理仅删除双份暂存。 */
+    @Test void pendingUploadCanPublishOnceAndPurgeOnlyStaging() throws Exception {
+        byte[] bytes=officeBytes("续办");
+        var queue=queueUpload(leader,"续办.docx","application/octet-stream",bytes);
+        UUID id=(UUID)queue.get("uploadId"),job=(UUID)queue.get("jobId"),request=UUID.randomUUID();
+        assertTrue(uploads.drivePending(leader,1).get("items").toString().contains(id.toString()));
+        assertFalse(uploads.drivePending(staff,1).get("items").toString().contains(id.toString()));
+        UUID object=assembly.assemble(leader,job,request);
+        inspection.inspect(leader,job,request);
+        assertEquals("COMPLETE",uploads.get(leader,id).get("state"));
+        assertTrue(uploads.drivePending(leader,1).get("items").toString().contains(id.toString()));
+        var body=Sql.map("folderId",folder.toString(),"uploadSessionId",id.toString(),"name","续办.docx");
+        UUID published=(UUID)documents.publish(leader,body,UUID.randomUUID(),request).get("id");
+        assertEquals(published,documents.publish(leader,body,UUID.randomUUID(),request).get("id"));
+        assertFalse(uploads.drivePending(leader,1).get("items").toString().contains(id.toString()));
+        var temp=(String)db.required("SELECT staging_key FROM storage.upload_part WHERE upload_session_id=?",id).get("staging_key");
+        var original=(String)db.required("SELECT storage_key FROM storage.object WHERE id=?",object).get("storage_key");
+        var roots=List.of(Path.of(System.getenv("IMS_PLATFORM_STORAGE_PRIMARY")),Path.of(System.getenv("IMS_PLATFORM_STORAGE_SECONDARY")));
+        staging.collect();
+        for(Path root:roots)assertTrue(Files.exists(root.resolve(temp)));
+        db.update("UPDATE storage.upload_session SET staging_cleanup_after=CURRENT_TIMESTAMP-interval '1 second' WHERE id=?",id);
+        Path secondOriginal=roots.get(1).resolve(original);
+        Files.write(secondOriginal,new byte[]{1},StandardOpenOption.APPEND);
+        staging.collect();
+        for(Path root:roots)assertTrue(Files.exists(root.resolve(temp)));
+        assertNull(db.required("SELECT staging_purged_at FROM storage.upload_session WHERE id=?",id).get("staging_purged_at"));
+        Files.write(secondOriginal,bytes);
+        db.update("UPDATE storage.upload_session SET staging_cleanup_after=CURRENT_TIMESTAMP-interval '1 second' WHERE id=?",id);
+        staging.collect();staging.collect();
+        for(Path root:roots) {
+            assertFalse(Files.exists(root.resolve(temp)));
+            assertArrayEquals(bytes,Files.readAllBytes(root.resolve(original)));
+        }
+        assertEquals(1,db.count("SELECT count(*) FROM storage.upload_part WHERE upload_session_id=?",id));
+        assertNotNull(db.required("SELECT staging_purged_at FROM storage.upload_session WHERE id=?",id).get("staging_purged_at"));
+    }
+
+    /** 更换页面和操作号重试同一个已完成的新版本上传，不能重复加版或推进版本号。 */
+    @Test void resumedVersionUploadIsIdempotentAcrossOperationIds() throws Exception {
+        UUID doc=officeDocument(),request=UUID.randomUUID();
+        byte[] bytes=officeBytes("更新");
+        String sha=digest(bytes,"SHA-256");
+        UUID id=(UUID)uploads.create(leader,Sql.map("module","DRIVE","purpose","DRIVE_VERSION","businessContextId",doc,
+            "originalName","新版本.docx","expectedSize",bytes.length,"expectedSha256",sha,"expectedMediaType","application/octet-stream"),
+            UUID.randomUUID(),request).get("uploadId");
+        uploads.part(leader,id,1,"bytes 0-"+(bytes.length-1)+"/"+bytes.length,bytes.length,sha,new ByteArrayInputStream(bytes),request);
+        UUID job=(UUID)uploads.complete(leader,id,Sql.map("partCount",1,"finalSha256",sha),id,request).get("jobId");
+        assembly.assemble(leader,job,request);inspection.inspect(leader,job,request);
+        assertTrue(uploads.drivePending(leader,1).get("items").toString().contains(id.toString()));
+        int version=((Number)documents.detail(leader,doc).get("rowVersion")).intValue();
+        var body=Sql.map("uploadSessionId",id,"reason","本地文件更新");
+        lifecycle.append(context(leader,"DRIVE_DOCUMENT",doc,"EDIT",version),doc,body);
+        lifecycle.append(context(leader,"DRIVE_DOCUMENT",doc,"EDIT",version+1),doc,body);
+        assertEquals(2,db.count("SELECT count(*) FROM drive.document_version WHERE document_id=?",doc));
+        assertEquals(version+1,((Number)documents.detail(leader,doc).get("rowVersion")).intValue());
+        assertFalse(uploads.drivePending(leader,1).get("items").toString().contains(id.toString()));
+    }
+
+    /** 有效上传阻断回收；隔离库中的历史过期会话不妨碍空目录回收。 */
+    @Test void expiredOpenUploadDoesNotBlockFolderRecycling() {
+        byte[] bytes="abc".getBytes(StandardCharsets.UTF_8);
+        UUID upload=(UUID)uploads.create(leader,Sql.map("module","DRIVE","businessContextId",folder,"originalName","续办.txt",
+            "expectedSize",bytes.length,"expectedSha256",digest(bytes,"SHA-256"),"expectedMediaType","text/plain","purpose","DRIVE_FILE"),
+            UUID.randomUUID(),UUID.randomUUID()).get("uploadId");
+        var reason=Sql.map("reason","回收空目录");
+        int version=((Number)db.required("SELECT row_version FROM drive.folder WHERE id=?",folder).get("row_version")).intValue();
+        assertEquals(409,assertThrows(ApiFault.class,()->folderLifecycle.change(context(admin,"FOLDER",folder,"RECYCLE_FOLDER",version),folder,reason,"RECYCLE_FOLDER")).status);
+        uploads.cancel(leader,upload,UUID.randomUUID(),UUID.randomUUID());
+        UUID expired=UUID.randomUUID();
+        db.update("""
+            INSERT INTO storage.upload_session(id,module,business_context_id,uploader_id,expected_sha256,expected_size,expected_media_type,
+                idempotency_key,request_digest,expires_at,purpose,original_name,created_at)
+            SELECT ?,module,business_context_id,uploader_id,expected_sha256,expected_size,expected_media_type,
+                ?,request_digest,CURRENT_TIMESTAMP-interval '1 hour',purpose,original_name,CURRENT_TIMESTAMP-interval '25 hours'
+            FROM storage.upload_session WHERE id=?
+            """,expired,expired.toString(),upload);
+        assertEquals("RECYCLED",folderLifecycle.change(context(admin,"FOLDER",folder,"RECYCLE_FOLDER",version),folder,reason,"RECYCLE_FOLDER").get("state"));
+        staging.collect();
+        assertEquals("EXPIRED",db.required("SELECT state FROM storage.upload_session WHERE id=?",expired).get("state"));
+    }
+
+    /** 超时接收回执交由负责人处理；旧回调重放不覆盖正式版本。 */
+    @Test void interruptedOfficeReceiptEntersReviewWithoutPublishing() throws Exception {
+        UUID doc=officeDocument(),session=openOffice(leader,doc);
+        UUID receipt=(UUID)office.checkpoint(leader,session,UUID.randomUUID(),UUID.randomUUID()).get("id");
+        // 蓝绿交接期间旧槽只更改状态，由迁移兼容触发器写入接收时限。
+        db.update("UPDATE drive.save_receipt SET state='RECEIVING' WHERE id=?",receipt);
+        assertEquals(1,db.count("SELECT count(*) FROM drive.save_receipt WHERE id=? AND receiving_until BETWEEN CURRENT_TIMESTAMP+interval '29 minutes' AND CURRENT_TIMESTAMP+interval '31 minutes'",receipt));
+        office.recoverInterruptedReceipts();
+        assertEquals("RECEIVING",db.required("SELECT state FROM drive.save_receipt WHERE id=?",receipt).get("state"));
+        db.update("UPDATE drive.save_receipt SET receiving_until=CURRENT_TIMESTAMP-interval '1 second' WHERE id=?",receipt);
+        office.recoverInterruptedReceipts();
+        assertEquals("OFFICE_RECEIVE_INTERRUPTED",db.required("SELECT result_code FROM drive.save_receipt WHERE id=?",receipt).get("result_code"));
+        assertEquals("UNKNOWN",office.detail(leader,session).get("state"));
+        assertEquals(0,callback(session,6,receipt));
+        assertEquals("UNKNOWN",db.required("SELECT state FROM drive.save_receipt WHERE id=?",receipt).get("state"));
+        assertNotNull(officeReview.candidate(leader,receipt).get("id"));
+        assertEquals(0,callback(session,6,receipt));
+        assertEquals(1,db.count("SELECT count(*) FROM drive.document_version WHERE document_id=?",doc));
     }
     private UUID officeDocument()throws Exception {
         byte[] content=officeBytes("原件");String hash=digest(content,"SHA-256");UUID request=UUID.randomUUID();UUID upload=(UUID)uploads.create(leader,Sql.map("module","DRIVE","businessContextId",folder.toString(),"originalName","协作.docx","expectedSize",content.length,"expectedSha256",hash,"expectedMediaType","application/octet-stream","purpose","DRIVE_FILE"),UUID.randomUUID(),request).get("uploadId");

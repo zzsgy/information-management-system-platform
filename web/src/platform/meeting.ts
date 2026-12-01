@@ -90,6 +90,8 @@ export interface MeetingItem {
 export interface MeetingDetail extends MeetingSummary {
   organizerId: string;
   organizerName: string;
+  /** 离职交接后的历史发起人；首次交接前为空。 */
+  originalOrganizerName?: string | null;
   roomId: string | null;
   description: string | null;
   cancelReason: string | null;

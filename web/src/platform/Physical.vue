@@ -89,6 +89,8 @@ interface Loan {
   overdue?: boolean;
   /** 当前借阅人可以提出归还声明。 */
   canRequestReturn?: boolean;
+  /** 借阅人已离职，当前档案员在原借阅单上代登记。 */
+  departureReturn?: boolean;
   /** 具备非本人实收复核职责。 */
   canReview?: boolean;
   /** 所属部门档案员可以登记本轮归还。 */
@@ -113,6 +115,7 @@ interface Return {
   /** 申报备注及已经登记的实际复核事实。 */
   note: string | null;
   reviewedByName: string | null;
+  recordedByName?: string | null;
   actualReceivedAt: string | null;
   receivedQuantity: number | null;
   reviewedAt: string | null;
@@ -200,7 +203,7 @@ const managed = computed(() => can("ARCHIVE.PHYSICAL_MANAGE")),
   }),
   showReturn = computed(() => {
     const loan = detail.value?.loan;
-    return Boolean(loan?.state === "IN_USE" && loan.borrowerId === profile.value?.user.id
+    return Boolean(loan?.state === "IN_USE" && (loan.departureReturn || loan.borrowerId === profile.value?.user.id)
       && (loan.reservedAt || loan.canRequestReturn));
   }),
   reviewingRegistration = computed(() => kind.value === "REVIEW" && !!currentReturn.value?.registration),
@@ -1016,6 +1019,9 @@ const listFilters = ref<Record<string, string>>({});
                   <dt>申报情况</dt>
                   <dd>{{ returned.condition }}</dd>
                 </div>
+                <div v-if="returned.recordedByName">
+                  <dt>离职归还代登记人</dt><dd>{{ returned.recordedByName }}</dd>
+                </div>
                 <div v-if="returned.note">
                   <dt>归还备注</dt>
                   <dd>{{ returned.note }}</dd>
@@ -1067,7 +1073,7 @@ const listFilters = ref<Record<string, string>>({});
             class="primary"
             @click="open('RETURN', detail.loan)"
           >
-            申请归还
+            {{ detail.loan.departureReturn ? "登记离职归还" : "申请归还" }}
           </button>
           <button
             v-if="(detail.loan.canReview || detail.loan.canRegisterReturn) && currentReturn"

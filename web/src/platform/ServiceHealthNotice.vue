@@ -6,6 +6,7 @@ interface Health {
   warning: boolean;
   identities: { name: string; state: string; validUntil: string | null }[];
   office: { state: string; checkedAt: string | null };
+  workCalendar?: { throughYear: number; needsUpdate: boolean };
   runtimeChecks?: {name: string; ready: boolean; message: string; errorCode?: string; requestId?: string}[];
 }
 const health = ref<Health | null>(null),
@@ -67,6 +68,7 @@ onUnmounted(() => {
     <details v-if="health" :open="showHealthy || health.warning">
       <summary>服务可用性及授权有效期（到期前30天提醒）</summary>
       <ul>
+        <li v-if="health.workCalendar">借阅工作日历已覆盖至 {{ health.workCalendar.throughYear }} 年。<strong v-if="health.workCalendar.needsUpdate">请更新下一年度官方安排，避免跨年借期无法计算。</strong></li>
         <li v-for="item in health.identities" :key="item.name">
           {{ item.name }}：{{ labels[item.state] || "服务未就绪" }}；有效期至
           {{ item.validUntil ? dateTime(item.validUntil) : "未配置" }}

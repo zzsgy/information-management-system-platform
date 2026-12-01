@@ -100,12 +100,18 @@ public class EmployeeTodos {
     /** 仅分派人和接收人可见详情。个人待办仅本人可见。 */
     public Map<String,Object> detail(Actor actor,UUID id) {
         var row=db.required("""
-                SELECT t.*,c.name AS creator_name,a.name AS assignee_name
+                SELECT t.*,c.name AS creator_name,a.name AS assignee_name,history.original_creator,history.original_assignee
                 FROM portal.employee_todo t JOIN iam.user_account c ON c.id=t.creator_id
                 JOIN iam.user_account a ON a.id=t.assignee_id
+                LEFT JOIN LATERAL (
+                    SELECT (array_agg(d.employee_name ORDER BY h.handed_at,h.departure_id) FILTER (WHERE h.work_type='TODO_CREATOR'))[1] AS original_creator,
+                           (array_agg(d.employee_name ORDER BY h.handed_at,h.departure_id) FILTER (WHERE h.work_type='TODO_ASSIGNEE'))[1] AS original_assignee
+                    FROM iam.departure_work_handover h JOIN iam.employee_departure d ON d.id=h.departure_id
+                    WHERE h.object_id=t.id AND h.work_type IN ('TODO_CREATOR','TODO_ASSIGNEE')
+                ) history ON true
                 WHERE t.id=? AND (t.creator_id=? OR t.assignee_id=?) AND t.state<>'DELETED'
                 """,id,actor.userId(),actor.userId());
-        return Sql.view(row,"id,creator_id,assignee_id,creator_name,assignee_name,title,description,state,completion_note,created_at,submitted_at,completed_at,remind_at,row_version");
+        return Sql.view(row,"id,creator_id,assignee_id,creator_name,assignee_name,original_creator,original_assignee,title,description,state,completion_note,created_at,submitted_at,completed_at,remind_at,row_version");
     }
 
     /** 仅本人可修改个人事项，分派任务的内容保持原样。 */

@@ -52,8 +52,18 @@ npm run dev
 
 首次上线在维护窗口进行。先将已发布版本的同名部署脚本更新到上述路径，并确认主机有同时运行两套 Java 应用及数据库连接池的余量。脚本先完成构建、核对数据库迁移、检查本机 15201 和 15202 端口并试读原 HTTPS 证书，再短暂停止服务，让同一 NSSM 服务托管固定 HTTPS 入口。接管失败会恢复原 Java 启动参数并复查服务。`-BuildOnly` 可单独构建，`-CheckOnly` 可核对当前服务和 Git 访问。
 
+发布和 `-BuildOnly` 会核对同一提交的会议、档案 HTTP、文件上传、门户和工作日历回归，记录各套件的执行数、跳过数，以及隔离库实际达到的 Flyway 版本。运维可在干净的发布仓库检出目录中提前执行以下命令，再将生成的 JSON 交给部署账号，并在更新命令中指定 `-AcceptanceReceipt`。验收机需要 PowerShell 7、Java、Maven，以及 PostgreSQL 工具和空闲的本机端口 55514、18514。示例中的 PostgreSQL 路径按验收机安装位置填写。
+
+```powershell
+pwsh -NoProfile -File scripts/platform/Test-ReleaseAcceptance.ps1 -Receipt D:/ims-qa/acceptance.json -PostgresBin D:/PostgreSQL/bin
+```
+
+沿用默认更新命令时，仓库中的蓝绿发布脚本查找 `updates/acceptance/<提交号>.json`。缺少凭据时会自动创建独立测试集群，PostgreSQL 工具通过 `IMS_TEST_POSTGRES_BIN` 或 PATH 定位。正式切换前，脚本核对提交、测试结果，并逐一核对 JAR 内的数据库迁移与验收源码。`updates/platform-built-<提交号>.json` 记录候选 JAR 和包内 `platform.html` 的 SHA-256。
+
+已安装上版蓝绿脚本的主机继续运行原更新命令，正式切换同样会经过仓库中的验收步骤。可预先将验收机出具的凭据放到上述默认路径。将新版 `scripts/platform/Update-IMSPlatform.ps1` 复制到宿主机原入口后，便可用 `-BuildOnly` 在切换前单独取得带指纹的构建凭据，用 `-AcceptanceReceipt` 指定外部凭据，并在切换成功后的 `platform-deployed.json` 中查看完整验收明细。上版外置脚本的 `-BuildOnly` 在调用蓝绿发布步骤前结束。
+
 以后发布时，入口继续服务。候选 JVM 仅绑定回环地址，复用原数据库、证书配置和会话。候选应用的数据库、首页和会话接口通过检查后，入口将新请求转给它，原实例等正在处理的请求结束再退出。后台定时任务使用进程间文件锁交接。旧页面仍能加载原先的带哈希静态资源。入口程序本身如有升级，在下一次维护重启时生效。
 
-新数据库迁移必须能与旧版同时读写，才可在 SQL 第一行标注 `-- ims:rolling-compatible`。脚本会拒绝已发布迁移的修改、删除，以及未经标注的新迁移。删列、改字段含义等不兼容改动需单独安排维护窗口。
+本次蓝绿升级的迁移基线为 V89，低于 V89 的旧包先按维护窗口流程升级至该基线。新数据库迁移须能与旧版同时读写，才可在 SQL 第一行标注 `-- ims:rolling-compatible`。脚本会拒绝已发布迁移的修改、删除，以及未经标注的新迁移。删列、改字段含义等不兼容改动需单独安排维护窗口。
 
 发布状态、版本 JAR、旧网页资源及两个槽的日志位于 `updates\blue-green`。其中 `active` 是生效版本，`result.json` 保存最近的切换结果。首次接管保留原应用，后续发布回执记录上一版路径。

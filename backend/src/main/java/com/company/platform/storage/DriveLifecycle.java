@@ -38,7 +38,7 @@ public class DriveLifecycle {
     public Map<String,Object> append(Commands.Context ctx,UUID id,Map<String,Object> body) {
         Inputs.only(body,"uploadSessionId","reason");Inputs.text(body,"reason",1000);UUID upload=Inputs.uuid(body.get("uploadSessionId"));policy.requireDocument(ctx.actor(),id,"EDIT");
         var object=upload(ctx.actor(),id,upload);verify(object);
-        return commands.run(ctx,id,"EDIT",body,doc->{active(doc);var current=upload(ctx.actor(),id,upload);if(!current.get("id").equals(object.get("id"))) throw ApiFault.conflict("上传对象已经变化");
+        return commands.run(ctx,id,"EDIT",body,(UUID)object.get("id"),doc->{active(doc);var current=upload(ctx.actor(),id,upload);if(!current.get("id").equals(object.get("id"))) throw ApiFault.conflict("上传对象已经变化");
             if(!extension((String)doc.get("name")).equals(extension((String)current.get("original_name")))) throw ApiFault.invalid("新版本必须与文档格式一致");
             version(ctx.actor(),doc,(UUID)current.get("id"),(UUID)doc.get("current_version_id"),"LOCAL_UPLOAD");return doc;});
     }

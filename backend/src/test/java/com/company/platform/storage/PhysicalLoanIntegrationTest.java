@@ -574,6 +574,60 @@ class PhysicalLoanIntegrationTest {
         assertEquals("RETURNED",((Map<?,?>)portalWork.readMessage(manager,notice).get("paperFollowup")).get("state"));
     }
 
+    /** 两件均未建归还单即离职：原件已取与未取分别按一件和零件核实，其他部门不能代报。 */
+    @Test @Order(101) void departedBorrowerWithoutReturnCanBeSettledByArchiveDepartment() {
+        person("depUnreported",a,"STAFF");
+        UUID borrower=people.remove("depUnreported");
+        applicant=login("AR-"+borrower,password);
+        UUID box=paperBox(b,"PAPER"), picked=physical(paperRecord(box,1)), untouched=physical(paperRecord(box,2));
+        UUID batch=submitCurrentPaper(List.of(picked,untouched),3), request=request(batch);
+        approveBatch(batch);
+        var handoff=deliveryBody(picked);
+        loans.deliver(context(archivistB,"BORROW_REQUEST",request,"DELIVER_PHYSICAL",null),request,handoff);
+        loans.deliver(context(supervisor,"BORROW_REQUEST",request,"DELIVER_PHYSICAL",null),request,handoff);
+        for(UUID item:List.of(picked,untouched)){
+            UUID loan=(UUID)db.required("SELECT id FROM archive.physical_loan WHERE physical_item_id=?",item).get("id");
+            assertFalse((boolean)((Map<?,?>)loans.detail(archivistB,loan).get("loan")).get("canRequestReturn"));
+        }
+        var departure=departures.depart(context(admin,"USER",borrower,"EMPLOYEE_DEPARTURE",1),borrower,Sql.map("reason","隔离离职归还"));
+        for(UUID item:List.of(picked,untouched)){
+            UUID loan=(UUID)db.required("SELECT id FROM archive.physical_loan WHERE physical_item_id=?",item).get("id");
+            int quantity=item.equals(picked)?1:0;
+            var body=Sql.map("actualQuantity",quantity,"condition","现场核对");
+            assertTrue((boolean)((Map<?,?>)loans.detail(archivistB,loan).get("loan")).get("canRequestReturn"));
+            assertEquals(404,assertThrows(ApiFault.class,()->loans.requestReturn(context(archivistA,"PHYSICAL_LOAN",loan,"REQUEST_PHYSICAL_RETURN",version(loan)),loan,body)).status);
+            var ctx=context(archivistB,"PHYSICAL_LOAN",loan,"REQUEST_PHYSICAL_RETURN",version(loan));
+            UUID returned=(UUID)loans.requestReturn(ctx,loan,body).get("id");
+            assertEquals(returned,loans.requestReturn(ctx,loan,body).get("id"));
+            var record=db.required("SELECT r.departure_id,r.recorded_by,w.id,w.applicant_id FROM archive.physical_return r JOIN workflow.instance w ON w.id=r.workflow_instance_id WHERE r.id=?",returned);
+            assertEquals(departure.get("id"),record.get("departure_id"));
+            assertEquals(archivistB.userId(),record.get("recorded_by"));
+            assertEquals(borrower,record.get("applicant_id"));
+            // 历史客户端提交单人复核不会越过离职代登记单的双人实收约束。
+            assertThrows(org.springframework.dao.DataIntegrityViolationException.class,()->db.update("""
+                    UPDATE archive.physical_return SET state='CONFIRMED',reviewed_by=?,receipt_id=?,
+                      actual_received_at=CURRENT_TIMESTAMP,received_quantity=?,review_condition='旧版单人办理',reviewed_at=CURRENT_TIMESTAMP
+                    WHERE id=?
+                    """,supervisor.userId(),UUID.randomUUID(),quantity,returned));
+            approve((UUID)record.get("id"));
+            var received=reviewBody(returned,"CONFIRM",quantity);
+            loans.review(context(archivistB,"PHYSICAL_LOAN",loan,"REVIEW_PHYSICAL_RETURN",version(loan)),loan,received);
+            assertEquals("IN_USE",db.required("SELECT state FROM archive.physical_loan WHERE id=?",loan).get("state"));
+            loans.review(context(supervisor,"PHYSICAL_LOAN",loan,"REVIEW_PHYSICAL_RETURN",version(loan)),loan,received);
+            assertEquals("RETURNED",db.required("SELECT state FROM archive.physical_loan WHERE id=?",loan).get("state"));
+            // 原版明确列名插入、按原字段读取；测试事务回滚，不在已归还借阅上留下合成记录。
+            new org.springframework.transaction.support.TransactionTemplate(transactions).executeWithoutResult(tx->{
+                UUID previous=UUID.randomUUID();
+                db.update("INSERT INTO archive.physical_return(id,loan_id,reported_quantity,condition,note) VALUES(?,?,?,?,?)",previous,loan,quantity,"旧版本人申报","字段兼容");
+                var oldProjection=db.required("SELECT * FROM archive.physical_return WHERE id=?",previous);
+                assertNull(oldProjection.get("recorded_by"));
+                assertNull(oldProjection.get("departure_id"));
+                assertEquals("旧版本人申报",oldProjection.get("condition"));
+                tx.setRollbackOnly();
+            });
+        }
+    }
+
     /** 桌面验收专用待交付账号和对象写入受限文件。 */
     @Test @Order(99) void desktopFixture() throws Exception {
         UUID box=paperBox(b,"PAPER"),record=paperRecord(box,1);paperRecord(box,2);UUID item=physical(record),batch=submitPaper(List.of(item),3);approveBatch(batch);var fixture=Sql.map("boxId",box.toString(),"recordId",record.toString(),"physicalItemId",item.toString(),"batchId",batch.toString(),"requestId",request(batch).toString(),"password",password,"people",people.entrySet().stream().map(entry->Sql.map("key",entry.getKey(),"id",entry.getValue().toString(),"employeeNo","AR-"+entry.getValue())).toList());Path target=Path.of(System.getenv("IMS_DRIVE_TEST_ROOT")).resolve("physical-fixture.private.json");Files.writeString(target,Crypto.json(fixture));PrivateFiles.restrict(target);

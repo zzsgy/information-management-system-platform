@@ -25,7 +25,7 @@ public class DriveFolders {
         },this::view);
     }
     /** 非空目录不级联回收，历史版本、在途上传和子目录都必须先明确处置。 */
-    private void empty(UUID id){if(db.count("SELECT count(*) FROM drive.folder WHERE parent_id=? AND state<>'PURGED'",id)>0||db.count("SELECT count(*) FROM drive.document WHERE folder_id=?",id)>0||db.count("SELECT count(*) FROM storage.upload_session WHERE module='DRIVE' AND business_context_id=? AND state NOT IN ('CANCELLED','REJECTED','COMPLETE')",id)>0)throw ApiFault.conflict("目录包含子目录、文件历史或在途上传，不能回收或清理");}
+    private void empty(UUID id){if(db.count("SELECT count(*) FROM drive.folder WHERE parent_id=? AND state<>'PURGED'",id)>0||db.count("SELECT count(*) FROM drive.document WHERE folder_id=?",id)>0||db.count("SELECT count(*) FROM storage.upload_session WHERE module='DRIVE' AND business_context_id=? AND (state='CHECK_PENDING' OR (state='OPEN' AND expires_at>CURRENT_TIMESTAMP))",id)>0)throw ApiFault.conflict("目录包含子目录、文件历史或在途上传，不能回收或清理");}
     /** 回收目录沿用当前管理范围，名称、回收日期和保留状态与文件使用相同查询口径。 */
     public Map<String,Object> recycledFolders(Actor actor,Map<String,String> query){
         actor.require("DRIVE.ACCESS");Inputs.only(query,"page","pageSize","keyword","deletedFrom","deletedTo","retention");int page=Inputs.integer(query.get("page"),1,1,100000),size=Inputs.integer(query.get("pageSize"),20,1,100);

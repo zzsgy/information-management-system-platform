@@ -105,6 +105,12 @@ test("既有恢复目录保持原文件及摘要", () => {
   assert.throws(() => tool.privateDirectory(directory));
   assert.equal(tool.sha(file), before);
 });
+
+test("扫描设备密钥随完整备份登记，禁止与原件目录重叠",()=>{
+  const keys=path.join(root,"scan-keys");
+  assert.equal(tool.settings(config({IMS_PLATFORM_SCAN_KEY_DIRECTORY:keys})).roots.scanKeys,keys);
+  assert.throws(()=>tool.settings(config({IMS_PLATFORM_SCAN_KEY_DIRECTORY:path.join(root,"primary","scan-keys")})));
+});
 test("符号链接或junction不能作为恢复路径", () => {
   const target = path.join(root, "target"),
     link = path.join(root, "link");

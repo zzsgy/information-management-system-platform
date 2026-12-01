@@ -29,7 +29,15 @@ public class OperationsConsole {
  private Actor live(Actor subject){Actor actor=identity.background(subject.sessionId());actor.require("PLATFORM.OPERATIONS_MANAGE");return actor;}
  /** 状态页只读取既有记录，耗时探测和文件摘要不在HTTP线程中执行。 */
  public Map<String,Object> overview(Actor subject){live(subject);var gate=protection.getIfUnique();
-  return Sql.map("enabled",active(),"protection",managedProtection.status(),"office",office.status(),"storage",db.required("SELECT count(*) AS objects,COALESCE(sum(byte_size),0) AS bytes FROM storage.object WHERE object_kind='ORIGINAL' AND state IN ('READY','RETAINED')"),"queues",db.rows("SELECT kind,state,count(*) AS count FROM ops.maintenance_run GROUP BY kind,state"),"latestCheck",db.one("SELECT summary::text,finished_at FROM ops.maintenance_run WHERE kind='PROTECTION_CHECK' AND finished_at IS NOT NULL ORDER BY finished_at DESC LIMIT 1"),"maintenanceAgent",db.one("SELECT seen_at,state,error_code FROM ops.maintenance_agent WHERE id=true"),"backupPlan",Sql.view(db.required("SELECT * FROM ops.backup_plan"),"enabled,hour_shanghai,retention_days,row_version"),"latestBackup",db.one("SELECT id,verified_at,retain_until,table_count,object_count FROM ops.backup_point ORDER BY created_at DESC LIMIT 1"));
+  return Sql.map("enabled",active(),"protection",managedProtection.status(),"office",office.status(),"storage",db.required("""
+      SELECT count(*) AS objects,COALESCE(sum(byte_size),0) AS bytes,
+          (SELECT COALESCE(sum(p.byte_size),0)*2 FROM storage.upload_part p
+           JOIN storage.upload_session s ON s.id=p.upload_session_id
+           WHERE s.module='DRIVE' AND s.staging_purged_at IS NULL) AS drive_staging_replica_bytes,
+          (SELECT floor(extract(epoch FROM CURRENT_TIMESTAMP-min(pending_since)))::bigint FROM ops.job
+           WHERE state='PENDING' AND job_type IN ('FILE_ASSEMBLY_CHECK','FILE_CHECK','ARCHIVE_PREVIEW','ARCHIVE_EXPORT','PREVIEW_METADATA','SCAN_FILE_CHECK')) AS oldest_file_wait_seconds
+      FROM storage.object WHERE object_kind='ORIGINAL' AND state IN ('READY','RETAINED')
+      """),"queues",db.rows("SELECT kind,state,count(*) AS count FROM ops.maintenance_run GROUP BY kind,state"),"latestCheck",db.one("SELECT summary::text,finished_at FROM ops.maintenance_run WHERE kind='PROTECTION_CHECK' AND finished_at IS NOT NULL ORDER BY finished_at DESC LIMIT 1"),"maintenanceAgent",db.one("SELECT seen_at,state,error_code FROM ops.maintenance_agent WHERE id=true"),"backupPlan",Sql.view(db.required("SELECT * FROM ops.backup_plan"),"enabled,hour_shanghai,retention_days,row_version"),"latestBackup",db.one("SELECT id,verified_at,retain_until,table_count,object_count FROM ops.backup_point ORDER BY created_at DESC LIMIT 1"));
  }
  /** 固定分页和投影避免运维列表泄露任务载荷、原件名及本地文件键。 */
  public Map<String,Object> list(Actor subject,String section,Map<String,String> query){
@@ -108,5 +116,31 @@ public class OperationsConsole {
  private void notice(Map<String,Object> run,String kind){db.rows("SELECT pg_advisory_xact_lock(hashtextextended(?,61427041))",kind);if(db.count("SELECT count(*) FROM ops.security_alert WHERE user_id=? AND kind=? AND created_at>CURRENT_TIMESTAMP-interval '1 hour'",run.get("requester_id"),kind)>0)return;UUID id=UUID.randomUUID();db.update("INSERT INTO ops.security_alert(id,user_id,kind,observed_count,threshold_count) VALUES(?,?,?,1,1)",id,run.get("requester_id"),kind);db.update("INSERT INTO ops.account_message(id,user_id,kind,channel,expires_at) VALUES(?,?,?,'DINGTALK',CURRENT_TIMESTAMP+interval '1 day')",id,run.get("requester_id"),kind);}
  /** 每日只排一个维护任务；运行时点由停机窗口决定，不把排队当作已经完成备份。 */
  @Scheduled(fixedDelay=60000) public void scheduledBackup(){if(scheduleEnabled)scheduleBackup();}
- public void scheduleBackup(){if(!active())return;tx.executeWithoutResult(status->{var plan=db.required("SELECT * FROM ops.backup_plan FOR UPDATE");if(!Boolean.TRUE.equals(plan.get("enabled")))return;var now=ZonedDateTime.now(ZoneId.of("Asia/Shanghai"));if(now.getHour()<((Number)plan.get("hour_shanghai")).intValue())return;var user=db.required("SELECT id,auth_version FROM iam.user_account WHERE id=?",plan.get("changed_by"));var candidate=Sql.map("requester_id",user.get("id"),"auth_version",user.get("auth_version"),"kind","BACKUP");if(!authorized(candidate))return;UUID id=UUID.randomUUID();if(db.update("INSERT INTO ops.maintenance_run(id,kind,state,requester_id,auth_version,reason,schedule_key) VALUES(?,'BACKUP','WAITING_WINDOW',?,?,'每日独立备份计划',?) ON CONFLICT(schedule_key) DO NOTHING",id,user.get("id"),user.get("auth_version"),"BACKUP:"+now.toLocalDate())==1)audit.event((UUID)user.get("id"),"PLATFORM","MAINTENANCE_RUN",id,"SCHEDULE_BACKUP","SUCCEEDED",UUID.randomUUID());});}
+ public void scheduleBackup(){
+  if(!active())return;
+  tx.executeWithoutResult(status->{
+   var plan=db.required("""
+       SELECT p.*,ops.maintenance_window_open(hour_shanghai,CURRENT_TIMESTAMP) AS in_window,
+              to_char(CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD') AS local_date,
+              EXTRACT(HOUR FROM CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Shanghai') AS local_hour
+       FROM ops.backup_plan p FOR UPDATE
+       """);
+   String key="BACKUP:"+plan.get("local_date");
+   boolean enabled=Boolean.TRUE.equals(plan.get("enabled"));
+   // 手工申请可在下次窗口执行；已错过的每日任务置为可追溯的取消，避免积压多日重复备份。
+   db.update("""
+       UPDATE ops.maintenance_run SET state='CANCELLED',error_code='MAINTENANCE_WINDOW_MISSED',
+         finished_at=CURRENT_TIMESTAMP,row_version=row_version+1
+       WHERE state='WAITING_WINDOW' AND schedule_key IS NOT NULL
+         AND (schedule_key<>? OR ? OR ?)
+       """,key,!enabled,((Number)plan.get("local_hour")).intValue()>((Number)plan.get("hour_shanghai")).intValue());
+   if(!enabled||!Boolean.TRUE.equals(plan.get("in_window")))return;
+   var user=db.required("SELECT id,auth_version FROM iam.user_account WHERE id=?",plan.get("changed_by"));
+   var candidate=Sql.map("requester_id",user.get("id"),"auth_version",user.get("auth_version"),"kind","BACKUP");
+   if(!authorized(candidate))return;
+   UUID id=UUID.randomUUID();
+   if(db.update("INSERT INTO ops.maintenance_run(id,kind,state,requester_id,auth_version,reason,schedule_key) VALUES(?,'BACKUP','WAITING_WINDOW',?,?,'每日独立备份计划',?) ON CONFLICT(schedule_key) DO NOTHING",id,user.get("id"),user.get("auth_version"),key)==1)
+    audit.event((UUID)user.get("id"),"PLATFORM","MAINTENANCE_RUN",id,"SCHEDULE_BACKUP","SUCCEEDED",UUID.randomUUID());
+  });
+ }
 }

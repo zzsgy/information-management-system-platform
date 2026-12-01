@@ -37,6 +37,7 @@ const form = reactive({
   validFrom: "",
   validUntil: "",
   pinned: false,
+  requireSignature: false,
   departmentIds: [] as string[],
 });
 const prefix = () =>
@@ -118,6 +119,7 @@ async function edit(item?: Announcement) {
       validFrom: localTime(current?.validFrom || new Date().toISOString()),
       validUntil: current?.validUntil ? localTime(current.validUntil) : "",
       pinned: current?.pinned || false,
+      requireSignature: false,
       departmentIds: current?.departmentIds || [],
     });
     departments.value = (
@@ -144,6 +146,7 @@ async function save() {
     if (password === null) return;
     const body = {
       ...form,
+      requireSignature: form.category === "制度通知" && form.state === "PUBLISHED" && form.requireSignature,
       validFrom: new Date(form.validFrom).toISOString(),
       validUntil: form.validUntil
         ? new Date(form.validUntil).toISOString()
@@ -247,6 +250,9 @@ const listFilters = ref(recentWeekFilters("published"));
           ><input v-model="form.pinned" type="checkbox" />置顶展示</label
         >
       </div>
+      <label v-if="form.category === '制度通知' && form.state === 'PUBLISHED'" class="portal-check">
+        <input v-model="form.requireSignature" type="checkbox" />要求员工签收本版，并保存本次应签收名单
+      </label>
       <fieldset v-if="form.scope === 'DEPARTMENTS'" class="portal-departments">
         <legend>选择部门（不自动包含下级部门）</legend>
         <label v-for="d in departments" :key="d.id" class="portal-check"

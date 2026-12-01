@@ -15,6 +15,9 @@ interface Todo {
   assigneeId: string;
   creatorName: string;
   assigneeName: string;
+  /** 离职交接前的分派人与接收人，沿用离职时姓名。 */
+  originalCreator?: string | null;
+  originalAssignee?: string | null;
   state: string;
   completionNote: string;
   submittedAt: string | null;
@@ -471,11 +474,17 @@ const deleteConfirm = ref(false);
               <template v-if="todo.creatorId !== todo.assigneeId">
                 <div>
                   <dt>分派人</dt>
-                  <dd>{{ todo.creatorName }}</dd>
+                  <dd>{{ todo.originalCreator || todo.creatorName }}</dd>
+                </div>
+                <div v-if="todo.originalCreator">
+                  <dt>当前确认人</dt><dd>{{ todo.creatorName }}</dd>
                 </div>
                 <div>
                   <dt>接收人</dt>
-                  <dd>{{ todo.assigneeName }}</dd>
+                  <dd>{{ todo.originalAssignee || todo.assigneeName }}</dd>
+                </div>
+                <div v-if="todo.originalAssignee">
+                  <dt>当前执行人</dt><dd>{{ todo.assigneeName }}</dd>
                 </div>
                 <div v-if="todo.submittedAt">
                   <dt>最近提交</dt>

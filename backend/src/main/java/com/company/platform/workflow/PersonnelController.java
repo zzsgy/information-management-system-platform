@@ -46,6 +46,11 @@ public class PersonnelController {
     public Map<String,Object> departureHistory(@RequestParam Map<String,String> query,HttpServletRequest r){
         return ok(departures.history(actor(r),query),r);
     }
+    /** 平台 IT 以绑定离职档案的再验证补办遗留责任交接；接手人必须仍在职。 */
+    @PostMapping("/employee-departures/{id}/handovers")
+    public Map<String,Object> transferRemaining(@PathVariable UUID id,@RequestBody Map<String,Object> body,HttpServletRequest r){
+        return ok(departures.transferRemaining(context(r),id,body),r);
+    }
     /** 分页读取指定员工独立保存的历史快照。 */
     @GetMapping("/employee-departures/{id}/records")
     public Map<String,Object> departureRecords(@PathVariable UUID id,@RequestParam Map<String,String> query,HttpServletRequest r){

@@ -106,6 +106,20 @@ function privateDirectory(value) {
 }
 /** 仅接受独立本机平台库，业务数据库、远程地址与空口令均拒绝。 */
 function settings(file) {return settingsFromConfig(JSON.parse(fs.readFileSync(safe(file), "utf8")));}
+/** 包中目录名与运行配置的唯一映射，同时用于备份和恢复重绑定。 */
+const persistentRoots = {
+  primary: "IMS_PLATFORM_STORAGE_PRIMARY",
+  secondary: "IMS_PLATFORM_STORAGE_SECONDARY",
+  ledger: "IMS_PLATFORM_LEDGER_ROOT",
+  audit: "IMS_PLATFORM_READING_AUDIT",
+  exportsPrimary: "IMS_PLATFORM_EXPORT_PRIMARY",
+  exportsSecondary: "IMS_PLATFORM_EXPORT_SECONDARY",
+  businessMail: "IMS_PLATFORM_NOTIFICATIONS_LOCAL_DIRECTORY",
+  credentialMail: "IMS_PLATFORM_MAILBOX_ROOT",
+  auditArchivePrimary: "IMS_PLATFORM_AUDIT_ARCHIVE_PRIMARY",
+  auditArchiveSecondary: "IMS_PLATFORM_AUDIT_ARCHIVE_SECONDARY",
+  scanKeys: "IMS_PLATFORM_SCAN_KEY_DIRECTORY",
+};
 function settingsFromConfig(config) {
   const url = new URL(config.IMS_PLATFORM_DB_URL.replace(/^jdbc:/, ""));
   assert.equal(url.protocol, "postgresql:");
@@ -126,18 +140,7 @@ function settingsFromConfig(config) {
   );
   const bin = safe(config.IMS_BACKUP_POSTGRES_BIN),
     roots = {};
-  for (const [label, key] of Object.entries({
-    primary: "IMS_PLATFORM_STORAGE_PRIMARY",
-    secondary: "IMS_PLATFORM_STORAGE_SECONDARY",
-    ledger: "IMS_PLATFORM_LEDGER_ROOT",
-    audit: "IMS_PLATFORM_READING_AUDIT",
-    exportsPrimary: "IMS_PLATFORM_EXPORT_PRIMARY",
-    exportsSecondary: "IMS_PLATFORM_EXPORT_SECONDARY",
-    businessMail: "IMS_PLATFORM_NOTIFICATIONS_LOCAL_DIRECTORY",
-    credentialMail: "IMS_PLATFORM_MAILBOX_ROOT",
-    auditArchivePrimary: "IMS_PLATFORM_AUDIT_ARCHIVE_PRIMARY",
-    auditArchiveSecondary: "IMS_PLATFORM_AUDIT_ARCHIVE_SECONDARY",
-  })) {
+  for (const [label, key] of Object.entries(persistentRoots)) {
     if (config[key]) roots[label] = safe(config[key]);
   }
   for (const required of ["primary", "secondary", "ledger"])
@@ -214,6 +217,35 @@ function sql(context, query, database = context.name) {
     "-c",
     query,
   ]);
+}
+/** 目录变更以实例为主体追加；账号收紧同用一个文件，全局序号不能代替目录水位。 */
+async function catalogWatermarks(context,database,ledger) {
+  const instance=JSON.parse(sql(context,"SELECT json_build_object('id',id,'epoch',COALESCE((to_jsonb(i)->>'catalog_epoch')::integer,0)) FROM platform_meta.instance i",database));
+  assert.equal(fs.readFileSync(path.join(ledger,"instance"),"utf8"),instance.id,"目录水位与账本实例不一致");
+  let ledgerEpoch=0;
+  const stream=fs.createReadStream(path.join(ledger,"events.jsonl"));
+  for await(const line of require("node:readline").createInterface({input:stream,crlfDelay:Infinity})){
+    const event=JSON.parse(line);
+    assert.equal(event.instance,instance.id,"目录水位遇到其他实例的账本记录");
+    if(event.subjectId===instance.id)ledgerEpoch=Math.max(ledgerEpoch,event.authorizationVersion);
+  }
+  if(ledgerEpoch!==instance.epoch){
+    const error=Error(`目录安全水位不一致（数据库 ${instance.epoch}，当前实例账本 ${ledgerEpoch}），需要核对最新目录决定`);
+    error.code="CATALOG_RESTORE_WATERMARK_MISMATCH";
+    throw error;
+  }
+  // 该结果只描述目录代次；启动时由 Java SecurityLedger.bind 复核完整摘要链与锚点。
+  return {databaseEpoch:instance.epoch,ledgerEpoch};
+}
+/** 对照该时点库内仍有效的设备身份逐件核对，恢复时只读取恢复目录中的文件。 */
+function verifyDeviceKeys(context,database,directory) {
+  const devices=JSON.parse(sql(context,"SELECT COALESCE(json_agg(credential_ref),'[]'::json) FROM iam.service_identity WHERE service_type='SCAN_INTAKE' AND status='ACTIVE' AND valid_until>CURRENT_TIMESTAMP",database));
+  for(const name of devices){
+    assert.ok(directory,"已登记扫描设备，但缺少其私有密钥目录");
+    assert.match(name,/^[a-f0-9-]{36}\.key$/);
+    const key=safe(path.join(directory,name)),stat=fs.statSync(key);
+    assert.ok(stat.isFile()&&stat.size<=128&&fs.readFileSync(key,"utf8").trim().length>=43,"扫描设备密钥缺失或不能使用");
+  }
 }
 /** 已完成归档必须与数据库登记的摘要、清单一致，不能把受损归档重新备份成“正常副本”。 */
 function verifyAuditArchives(context, database = context.name) {
@@ -555,6 +587,14 @@ async function check(context) {
   };
 }
 async function backup(context, args) {
+  const started=performance.now(), timingsMs={};
+  let phaseStarted=started;
+  // 毫秒使用单调时钟，逐目录交错的复制和摘要核验分别累计。
+  function endPhase(name) {
+    const now=performance.now();
+    timingsMs[name]=(timingsMs[name]||0)+Math.round(now-phaseStarted);
+    phaseStarted=now;
+  }
   assert.ok(args["--output"], "必须提供全新备份目录");
   assert.ok(
     !(await listening(context.config.IMS_PLATFORM_PORT)),
@@ -572,7 +612,10 @@ async function backup(context, args) {
     const catalog = tables(context);
     assert.ok(catalog.length > 20, "目标库缺少完整平台结构");
     lock = await freeze(context, catalog);
+    const catalogWatermark=await catalogWatermarks(context,context.name,context.roots.ledger);
     verifyAuditArchives(context);
+    verifyDeviceKeys(context,context.name,context.roots.scanKeys);
+    endPhase("preparation");
     run(context, "pg_dump", [
       ...connection(context),
       "--format=custom",
@@ -583,13 +626,17 @@ async function backup(context, args) {
       "--file=" + path.join(output, "database.dump"),
     ]);
     run(context, "pg_restore", ["--list", path.join(output, "database.dump")]);
+    const dumpSha256=sha(path.join(output,"database.dump"));
+    endPhase("databaseDump");
     const originalObjects = await verifyObjects(
       context,
       context.roots.primary,
       context.roots.secondary,
     );
     const tableFacts = [];
+    endPhase("objectVerification");
     for (const table of catalog) tableFacts.push(await facts(context, table));
+    endPhase("recordVerification");
     const directories = {};
     for (const [label, value] of Object.entries(context.roots)) {
       assert.ok(fs.existsSync(value), "持久目录不存在：" + label);
@@ -599,8 +646,10 @@ async function backup(context, args) {
         errorOnExist: true,
         preserveTimestamps: true,
       });
+      endPhase("fileCopy");
       directories[label] = fileList(value);
       verifyFiles(destination, directories[label]);
+      endPhase("fileVerification");
     }
     assert.ok(
       !(await listening(context.config.IMS_PLATFORM_PORT)),
@@ -616,7 +665,8 @@ async function backup(context, args) {
       assert.equal(sha(source),sha(destination));privateFiles.push({key,name,sha256:sha(destination)});
     }
     const manifest = {
-      format: 1,
+      format: 2,
+      catalogWatermark,
       privateFiles,
       scope: "LOCAL_ISOLATED_REHEARSAL",
       sourceDatabase: context.name,
@@ -625,7 +675,7 @@ async function backup(context, args) {
         context,
         "SELECT max(version::integer) FROM platform_meta.flyway_schema_history WHERE success AND version IS NOT NULL",
       ),
-      dumpSha256: sha(path.join(output, "database.dump")),
+      dumpSha256,
       tables: tableFacts,
       directories,
       originalObjects,
@@ -633,6 +683,9 @@ async function backup(context, args) {
       state: "VERIFIED_BACKUP",
       productionHaVerified: false,
     };
+    endPhase("configuration");
+    timingsMs.total=Math.round(performance.now()-started);
+    manifest.timingsMs=timingsMs;
     fs.writeFileSync(
       path.join(output, "manifest.json"),
       JSON.stringify(manifest, null, 2),
@@ -648,6 +701,8 @@ async function backup(context, args) {
         0,
       ),
       dumpSha256: manifest.dumpSha256,
+      catalogWatermark,
+      timingsMs,
     };
   } finally {
     lock?.release();
@@ -742,11 +797,11 @@ async function restore(context, args) {
   const manifest = JSON.parse(
     fs.readFileSync(path.join(bundle, "manifest.json"), "utf8"),
   );
-  assert.equal(manifest.format, 1);
+  assert.ok([1,2].includes(manifest.format),"不支持的备份清单版本");
   assert.equal(manifest.state, "VERIFIED_BACKUP");
   assert.deepEqual(
-    Object.keys(manifest.directories).sort(),
-    Object.keys(context.roots).sort(),
+    Object.keys(manifest.directories).filter(label=>label!=="scanKeys").sort(),
+    Object.keys(context.roots).filter(label=>label!=="scanKeys").sort(),
     "备份持久目录集合不完整",
   );
   assert.equal(
@@ -759,7 +814,8 @@ async function restore(context, args) {
     verifyFiles(path.join(bundle, label), entries);
   }
   for(const file of manifest.privateFiles||[]){
-    assert.match(file.name,/^[A-Z_]+\.bin$/);assert.equal(sha(safe(path.join(bundle,"privateConfiguration",file.name))),file.sha256,"私有配置文件摘要不符");
+    assert.match(file.name,/^[A-Z_]+\.bin$/);assert.equal(file.name,file.key+".bin");
+    assert.equal(sha(safe(path.join(bundle,"privateConfiguration",file.name))),file.sha256,"私有配置文件摘要不符");
   }
   const sourceMarker = fs.readFileSync(
     path.join(currentLedger, "instance"),
@@ -848,6 +904,8 @@ async function restore(context, args) {
     database,
   );
   assert.equal(originalObjects, manifest.originalObjects, "恢复原件数量不符");
+  const catalogWatermark=await catalogWatermarks(target,database,path.join(output,"ledger"));
+  if(manifest.format>=2)verifyDeviceKeys(target,database,manifest.directories.scanKeys?path.join(output,"scanKeys"):null);
   const auditArchivesVerified = verifyAuditArchives(
     {
       ...target,
@@ -859,7 +917,8 @@ async function restore(context, args) {
     database,
   );
   const restored = {
-    ...context.config,
+    // start.ps1 只接受平台配置，维护库账号及备份代理路径不能混入恢复站点。
+    ...Object.fromEntries(Object.entries(context.config).filter(([key])=>key.startsWith("IMS_PLATFORM_"))),
     IMS_PLATFORM_DB_URL:
       "jdbc:postgresql://" +
       target.url.hostname +
@@ -870,7 +929,14 @@ async function restore(context, args) {
     IMS_PLATFORM_DB_USER: context.config.IMS_RESTORE_APP_USER,
     IMS_PLATFORM_DB_PASSWORD: context.config.IMS_RESTORE_APP_PASSWORD,
     IMS_PLATFORM_PORT: String(port),
-    IMS_PLATFORM_LEDGER_ROOT: path.join(output, "ledger"),
+    IMS_PLATFORM_BIND_ADDRESS: "127.0.0.1",
+    IMS_PLATFORM_PUBLIC_URL: "https://127.0.0.1:"+port+"/",
+    IMS_PLATFORM_LOG_FILE: path.join(output,"platform.log"),
+    IMS_PLATFORM_OFFICE_ENABLED: "false",
+    IMS_PLATFORM_MAIL_MODE: "LOCAL",
+    IMS_PLATFORM_DINGTALK_WEBHOOK: "",
+    IMS_PLATFORM_DINGTALK_SECRET: "",
+    IMS_PLATFORM_SMTP_PASSWORD: "",
     IMS_PLATFORM_ISOLATED_RESTORE: "true",
     IMS_PLATFORM_WORKER_ENABLED: "false",
     IMS_PLATFORM_SCAN_WORKER_ENABLED: "false",
@@ -891,20 +957,18 @@ async function restore(context, args) {
     ),
     IMS_PLATFORM_NODE_ID: "isolated-recovery-unopened",
   };
-  for (const [label, key] of Object.entries({
-    primary: "IMS_PLATFORM_STORAGE_PRIMARY",
-    secondary: "IMS_PLATFORM_STORAGE_SECONDARY",
-    audit: "IMS_PLATFORM_READING_AUDIT",
-    exportsPrimary: "IMS_PLATFORM_EXPORT_PRIMARY",
-    exportsSecondary: "IMS_PLATFORM_EXPORT_SECONDARY",
-    businessMail: "IMS_PLATFORM_NOTIFICATIONS_LOCAL_DIRECTORY",
-    credentialMail: "IMS_PLATFORM_MAILBOX_ROOT",
-    auditArchivePrimary: "IMS_PLATFORM_AUDIT_ARCHIVE_PRIMARY",
-    auditArchiveSecondary: "IMS_PLATFORM_AUDIT_ARCHIVE_SECONDARY",
-  }))
-    if (manifest.directories[label]) restored[key] = path.join(output, label);
-  for (const key of Object.keys(restored))
-    if (key.startsWith("IMS_RESTORE_")) delete restored[key];
+  for (const [label,key] of Object.entries(persistentRoots))
+    restored[key]=manifest.directories[label]?path.join(output,label):"";
+  for(const key of ["IMS_PLATFORM_TLS_KEYSTORE","IMS_PLATFORM_OFFICE_INBOX_KEY","IMS_PLATFORM_OFFICE_OUTBOX_KEY"]){
+    const file=manifest.privateFiles?.find(entry=>entry.key===key);
+    restored[key]=file?path.join(output,"privateConfiguration",file.name):"";
+  }
+  // 已配置的临时目录也落入新的恢复根，避免本机演练写入源平台的业务处理中间文件。
+  for(const key of ["IMS_PLATFORM_READING_TEMP","IMS_PLATFORM_OFFICE_TEMP","IMS_PLATFORM_EXPORT_TEMP","IMS_PLATFORM_SCANNER_TEMP","IMS_PLATFORM_OPERATIONS_PROBE_DIRECTORY"]){
+    if(!restored[key])continue;
+    restored[key]=path.join(output,key);
+    privateDirectory(restored[key]);
+  }
   fs.writeFileSync(
     path.join(output, "restored.private.json"),
     JSON.stringify(restored, null, 2),
@@ -916,9 +980,12 @@ async function restore(context, args) {
     tables: recovered.length,
     originalObjects,
     originalDatabaseHashesMatched: true,
+    catalogWatermark,
     recordDigestsMatched: true,
     fileDigestsMatched: true,
     auditArchivesVerified,
+    tlsCertificateRestored: Boolean(restored.IMS_PLATFORM_TLS_KEYSTORE),
+    scanDeviceKeysRestored: Boolean(restored.IMS_PLATFORM_SCAN_KEY_DIRECTORY),
     latestSecurityLedgerCopied: true,
     backupLedgerSequence: Number(backupCheckpoint.split("\n")[0]),
     currentLedgerSequence: Number(checkpoint.split("\n")[0]),
@@ -948,7 +1015,8 @@ if (require.main === module)
     .then((report) =>
       process.stdout.write(JSON.stringify(report, null, 2) + "\n"),
     )
-    .catch(() => {
+    .catch((error) => {
+      if(error.code==="CATALOG_RESTORE_WATERMARK_MISMATCH")process.stderr.write(error.message+"\n");
       process.stderr.write(
         "维护演练未通过。请检查隔离库、进程停止状态、路径、摘要、当前收紧账本及数据库工具权限；未覆盖原件或既有目标。\n",
       );

@@ -49,6 +49,25 @@ public class UploadService {
     public Map<String,Object> get(Actor actor,UUID id) {
         var row=session(actor,id,false); authorize(actor,row,"UPLOAD_READ",false); return view(row);
     }
+    /** 分页查询本人尚待办理的公盘上传；目录、文档权限均按本次访问重新计算。 */
+    public Map<String,Object> drivePending(Actor actor,int page) {
+        actor.require("DRIVE.ACCESS");
+        var rows=db.rows("""
+            SELECT s.id AS upload_id,s.purpose,s.business_context_id,s.original_name,s.expected_size,s.state,
+                   s.job_id,j.state AS job_state,j.error_code
+            FROM storage.upload_session s LEFT JOIN ops.job j ON j.id=s.job_id
+            WHERE s.module='DRIVE' AND s.uploader_id=?
+              AND (s.state='CHECK_PENDING' OR (s.state='OPEN' AND s.expires_at>CURRENT_TIMESTAMP)
+                   OR (s.state='COMPLETE' AND NOT EXISTS(SELECT 1 FROM drive.document_version v
+                           WHERE v.object_id=s.object_id AND v.source_type='LOCAL_UPLOAD')))
+              AND ((s.purpose='DRIVE_FILE' AND drive.can_folder(?,s.business_context_id,'UPLOAD'))
+                   OR (s.purpose='DRIVE_VERSION' AND drive.can_document(?,s.business_context_id,'EDIT')))
+            ORDER BY s.created_at DESC,s.id LIMIT 21 OFFSET ?
+            """,actor.userId(),actor.userId(),actor.userId(),(page-1)*20);
+        return Sql.map("items",rows.stream().limit(20).map(row->Sql.view(row,
+            "upload_id,purpose,business_context_id,original_name,expected_size,state,job_id,job_state,error_code")).toList(),
+            "page",page,"hasNext",rows.size()>20);
+    }
     /** API-STORAGE-002：验证二进制实测内容，事务失败只回收本次随机新文件。 */
     public Map<String,Object> part(Actor actor,UUID id,int number,String range,long length,String hash,InputStream input,UUID request) {
         // 先只读检查，再接收网络流；慢客户端不能长期持有数据库连接或账号锁。
@@ -117,7 +136,10 @@ public class UploadService {
         if("CANCELLED".equals(row.get("state"))) {
             if(!operation.equals(row.get("cancellation_operation_id"))) throw ApiFault.conflict("上传已由其他操作取消");
         } else {
-            open(row); db.update("UPDATE storage.upload_session SET state='CANCELLED',cancellation_operation_id=? WHERE id=?",operation,id);
+            boolean failed="DRIVE".equals(row.get("module"))&&"CHECK_PENDING".equals(row.get("state"))
+                &&db.count("SELECT count(*) FROM ops.job WHERE id=? AND state='FAILED'",row.get("job_id"))==1;
+            if(!failed)open(row);
+            db.update("UPDATE storage.upload_session SET state='CANCELLED',cancellation_operation_id=? WHERE id=?",operation,id);
             audit.event(actor.userId(),(String)row.get("module"),"UPLOAD",id,"UPLOAD_CANCEL","SUCCEEDED",request);
         }
         return Sql.map("objectId",id,"state","SUCCEEDED","operationId",operation);
@@ -142,10 +164,10 @@ public class UploadService {
     @Transactional
     public Map<String,Object> retry(Actor actor,UUID id,UUID request) {
         identity.lockActor(actor);var job=db.required("SELECT * FROM ops.job WHERE id=? AND requester_id=? FOR UPDATE",id,actor.userId());
-        if(!"FILE_CHECK".equals(job.get("job_type"))) throw ApiFault.hidden();
+        if(!Set.of("FILE_CHECK","FILE_ASSEMBLY_CHECK").contains(job.get("job_type"))) throw ApiFault.hidden();
         var row=session(actor,Inputs.uuid(job.get("business_ref")),true);authorize(actor,row,"FILE_CHECK",true);
         if("PENDING".equals(job.get("state"))) return task(job);
-        if(!"FAILED".equals(job.get("state")) || !(Set.of("SCANNER_UNAVAILABLE","CHECK_FAILED").contains(job.get("error_code")) || Arrays.stream(SystemFailure.values()).anyMatch(failure->failure.status>=500 && failure.name().equals(job.get("error_code")))) || !"CHECK_PENDING".equals(row.get("state"))) throw ApiFault.conflict("该任务不可重试");
+        if(!"FAILED".equals(job.get("state")) || !(Set.of("SCANNER_UNAVAILABLE","CHECK_FAILED","REQUESTER_AUTHORIZATION_INVALID").contains(job.get("error_code")) || Arrays.stream(SystemFailure.values()).anyMatch(failure->failure.status>=500 && failure.name().equals(job.get("error_code")))) || !"CHECK_PENDING".equals(row.get("state"))) throw ApiFault.conflict("该任务不可重试");
         db.update("UPDATE ops.job SET state='PENDING',error_code=NULL,requester_session_id=?,authorization_version=?,input_version=input_version+1 WHERE id=?",actor.sessionId(),actor.authVersion(),id);
         audit.event(actor.userId(),(String)job.get("module"),"JOB",id,"FILE_CHECK_RETRY","SUCCEEDED",request);return task(db.required("SELECT * FROM ops.job WHERE id=?",id));
     }
@@ -160,7 +182,7 @@ public class UploadService {
     /** 响应只包含续传和状态必需信息。 */
     private Map<String,Object> view(Map<String,Object> row) {
         var parts=db.rows("SELECT part_no FROM storage.upload_part WHERE upload_session_id=? ORDER BY part_no",row.get("id")).stream().map(p->p.get("part_no")).toList();
-        return Sql.map("uploadId",row.get("id"),"state",row.get("state"),"partSize",row.get("part_size"),"receivedParts",parts,"expiresAt",row.get("expires_at"),"objectId",row.get("object_id"),"jobId",row.get("job_id"));
+        return Sql.map("expectedSha256",row.get("expected_sha256"),"uploadId",row.get("id"),"state",row.get("state"),"partSize",row.get("part_size"),"receivedParts",parts,"expiresAt",row.get("expires_at"),"objectId",row.get("object_id"),"jobId",row.get("job_id"));
     }
     /** 返回服务端真正接收并核验的分片摘要。 */
     private Map<String,Object> receipt(UUID id,UploadRules.Part part,String digest) { return Sql.map("uploadId",id,"partNo",part.number(),"byteSize",part.length(),"sha256",digest,"accepted",true); }

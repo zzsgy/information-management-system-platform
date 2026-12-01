@@ -100,6 +100,8 @@ public enum SystemFailure {
             case "SERVICE_IDENTITY_UNAVAILABLE", "SERVICE_IDENTITY_INVALID", "SERVICE_IDENTITY_DENIED" -> "文件处理服务身份尚未配置或授权范围不符，请联系 IT 管理员检查服务授权";
             case "SERVICE_IDENTITY_SCOPE_MISMATCH" -> "文件处理服务未获当前部门或操作的授权，请联系 IT 管理员检查服务授权范围";
             case "REQUESTER_AUTHORIZATION_INVALID" -> "申请人的会话或业务权限已失效，请重新登录并检查当前权限";
+            case "MAINTENANCE_WINDOW_MISSED" -> "当日计划已关闭或已错过停机窗口，请核对下次备份时间";
+            case "CATALOG_RESTORE_WATERMARK_MISMATCH" -> "恢复库或备份库与当前实例的目录安全水位不一致，请核对最新目录决定";
             case "ASSEMBLY_FAILED" -> UPLOAD_ASSEMBLY_FAILED.message;
             case "CHECK_FAILED" -> FILE_CHECK_FAILED.message;
             case "PREVIEW_FAILED", "ARCHIVE_PREVIEW_FAILED" -> RENDER_FAILED.message;

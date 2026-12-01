@@ -27,6 +27,8 @@ class EmployeeProfileIntegrationTest {
     @Autowired AccountController accounts;
     @Autowired ImportService imports;
     @Autowired EmployeeDeparture departures;
+    @Autowired com.company.platform.meeting.MeetingBookings meetings;
+    @Autowired com.company.platform.portal.EmployeeTodos employeeTodos;
     @Autowired Audit audit;
     private Actor admin;
     private UUID employee;
@@ -197,12 +199,21 @@ class EmployeeProfileIntegrationTest {
                 VALUES(?,?,?,'隔离未办待办',?,?)
                 """,todo,admin.userId(),employee,UUID.randomUUID(),Crypto.hash(todo.toString()));
         audit.event(employee,"PLATFORM","USER",employee,"DEPARTURE_FIXTURE","SUCCEEDED",request);
-        var body=Sql.map("reason","离职隔离验收");
+        Actor receiver=login(person().toString(),PASSWORD);
+        UUID successor=person();
+        UUID meeting=meetings.create(before,UUID.randomUUID(),Sql.map("kind","ORDINARY","subject","未结会议","roomId",null,
+                "description","离职交接测试地点","startsAt",java.time.Instant.now().plusSeconds(3600).toString(),
+                "endsAt",java.time.Instant.now().plusSeconds(5400).toString(),"attendeeIds",List.of(receiver.userId()),"materialTypes",List.of()));
+        UUID assigned=UUID.randomUUID();
+        db.update("INSERT INTO portal.employee_todo(id,creator_id,assignee_id,title,state,operation_id,request_digest) VALUES(?,?,?,'待确认的事项','SUBMITTED',?,?)",assigned,employee,receiver.userId(),UUID.randomUUID(),Crypto.hash(assigned.toString()));
+        var body=Sql.map("reason","离职隔离验收","successorId",successor.toString());
         var bad=credentialContext("USER",employee,"EMPLOYEE_DEPARTURE",99);
         assertEquals(409,assertThrows(ApiFault.class,()->departures.depart(bad,employee,body)).status);
         assertEquals(0,db.count("SELECT count(*) FROM iam.employee_departure WHERE user_id=?",employee));
         assertNotNull(identity.background(before.sessionId()));
 
+        assertEquals(400,assertThrows(ApiFault.class,()->departures.depart(credentialContext("USER",employee,"EMPLOYEE_DEPARTURE",1),employee,Sql.map("reason","未选接手人"))).status);
+        assertEquals(0,db.count("SELECT count(*) FROM iam.employee_departure WHERE user_id=?",employee));
         var ctx=credentialContext("USER",employee,"EMPLOYEE_DEPARTURE",1);
         var archived=departures.depart(ctx,employee,body);
         UUID id=(UUID)archived.get("id");
@@ -219,11 +230,40 @@ class EmployeeProfileIntegrationTest {
         assertEquals(1,db.count("SELECT count(*) FROM iam.employee_departure_record WHERE departure_id=? AND record_type='AUDIT' AND snapshot->>'requestId'=?",id,request.toString()));
         assertEquals(1,db.count("SELECT count(*) FROM iam.employee_departure_record WHERE departure_id=? AND record_type='TODO' AND source_id=? AND snapshot->>'state'='OPEN'",id,todo));
         assertEquals("OPEN",db.required("SELECT state FROM portal.employee_todo WHERE id=?",todo).get("state"));
-        assertEquals(1,((List<?>) departures.records(admin,id,Map.of("recordType","TODO")).get("items")).size());
+        assertEquals(2,((List<?>) departures.records(admin,id,Map.of("recordType","TODO")).get("items")).size());
+        assertEquals(3,db.count("SELECT count(*) FROM iam.departure_work_handover WHERE departure_id=? AND successor_id=?",id,successor));
+        Actor newOwner=login(successor.toString(),PASSWORD);
+        var meetingView=meetings.detail(newOwner,meeting);
+        assertEquals(true,meetingView.get("canStart"));
+        assertEquals(before.user().get("name"),meetingView.get("originalOrganizerName"));
+        assertEquals(before.user().get("name"),employeeTodos.detail(newOwner,assigned).get("originalCreator"));
+        assertEquals(before.user().get("name"),employeeTodos.detail(newOwner,todo).get("originalAssignee"));
+        meetings.start(newOwner,meeting,UUID.randomUUID());
+        var next=new Commands.Context(newOwner,UUID.randomUUID(),UUID.randomUUID(),"TODO",null,2);
+        assertEquals("COMPLETED",employeeTodos.transition(next,assigned,Sql.map("action","CONFIRM")).get("state"));
+        assertEquals("SUBMITTED",employeeTodos.transition(next,todo,Sql.map("action","SUBMIT")).get("state"));
         assertTrue(departures.history(admin,Map.of("keyword",employee.toString())).get("items").toString().contains(id.toString()));
         Actor outsider=login(person().toString(),PASSWORD);
         assertEquals(403,assertThrows(ApiFault.class,()->departures.records(outsider,id,Map.of())).status);
     }
+    /** 旧版已离职人员的遗留分派事项允许补办，并验证回执重放与双方角色分离。 */
+    @Test void historicalDepartureCanHandOverRemainingWork(){
+        var archive=departures.depart(credentialContext("USER",employee,"EMPLOYEE_DEPARTURE",1),employee,Sql.map("reason","历史离职夹具"));
+        UUID id=(UUID)archive.get("id"),receiver=person(),successor=person(),todo=UUID.randomUUID();
+        db.update("INSERT INTO portal.employee_todo(id,creator_id,assignee_id,title,operation_id,request_digest) VALUES(?,?,?,'历史待确认',?,?)",
+                todo,employee,receiver,UUID.randomUUID(),Crypto.hash(todo.toString()));
+        var invalid=credentialContext("EMPLOYEE_DEPARTURE",id,"TRANSFER_DEPARTURE_WORK",null);
+        assertEquals(400,assertThrows(ApiFault.class,()->departures.transferRemaining(invalid,id,Sql.map("successorId",receiver))).status);
+        assertEquals(employee,db.required("SELECT creator_id FROM portal.employee_todo WHERE id=?",todo).get("creator_id"));
+        var approved=credentialContext("EMPLOYEE_DEPARTURE",id,"TRANSFER_DEPARTURE_WORK",null);
+        var body=Sql.map("successorId",successor);
+        var completed=departures.transferRemaining(approved,id,body);
+        assertEquals(0L,((Map<?,?>)completed.get("remainingWork")).get("assignedTodos"));
+        assertEquals(completed.get("id"),departures.transferRemaining(approved,id,body).get("id"));
+        assertEquals(successor,db.required("SELECT creator_id FROM portal.employee_todo WHERE id=?",todo).get("creator_id"));
+        assertEquals(1,db.count("SELECT count(*) FROM iam.departure_work_handover WHERE object_id=?",todo));
+    }
+
     private Map<String,Object> createWithEmployeePassword(){
         var body=Sql.map("employeeNo","PWD"+UUID.randomUUID(),"name","隔离密码员工","departmentId",admin.user().get("departmentId"),"companyEmail",UUID.randomUUID()+"@biolink.com",
             "jobTitle","测试员工","supervisorId",admin.userId(),"mobilePhone","+86 13800000000");

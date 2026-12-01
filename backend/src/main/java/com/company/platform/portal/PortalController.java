@@ -31,8 +31,8 @@ public class PortalController {
     @PostMapping("/portal/announcements/{id}/read") public Map<String,Object> readAnnouncement(@PathVariable String id,HttpServletRequest r){return ok(content.announcement(actor(r),Inputs.uuid(id),false),r);}
     /** 当前受众明确确认阅读，重复点击保留首次确认时间，越权返回404。 */
     @PostMapping("/portal/announcements/{id}/confirm-read")
-    public Map<String,Object> confirmAnnouncementRead(@PathVariable String id,HttpServletRequest r){
-        return ok(content.confirmAnnouncementRead(actor(r),Inputs.uuid(id)),r);
+    public Map<String,Object> confirmAnnouncementRead(@PathVariable String id,@RequestParam(required=false) Integer version,HttpServletRequest r){
+        return ok(content.confirmAnnouncementRead(actor(r),Inputs.uuid(id),version),r);
     }
     /** 发起人查看本人历史公告的已读和未读名单，其他员工访问返回404。 */
     @GetMapping("/portal/announcements/{id}/readership")
