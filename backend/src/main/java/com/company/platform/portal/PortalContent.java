@@ -196,7 +196,7 @@ public class PortalContent {
     /** 链接入口只接收HTTP(S)，不允许脚本、凭据或相对路径；不向目标站点发起服务端请求。 */
     public Map<String,Object> saveSite(Commands.Context ctx,UUID id,Map<String,Object> body){
         Inputs.only(body,"name","url","category","sortOrder","enabled");
-        String category=body.containsKey("category")?Inputs.choice(body.get("category"),"QUICK_LINK","ONLINE_TOOL","SOFTWARE_DOWNLOAD"):null;String name=Inputs.text(body,"name",80),url=Inputs.text(body,"url",2000);
+        String category=body.containsKey("category")?Inputs.choice(body.get("category"),"QUICK_LINK","COMMON_SITE","ONLINE_TOOL","SOFTWARE_DOWNLOAD"):null;String name=Inputs.text(body,"name",80),url=Inputs.text(body,"url",2000);
         try{URI uri=URI.create(url);if(!Set.of("http","https").contains(Objects.toString(uri.getScheme(),"").toLowerCase(Locale.ROOT))||uri.getHost()==null||uri.getRawUserInfo()!=null)throw new IllegalArgumentException();}catch(IllegalArgumentException failure){throw ApiFault.invalid("网站地址必须是完整的HTTP或HTTPS地址，且不包含登录凭据");}
         int sort=Inputs.integer(body.get("sortOrder"),0,0,10000);boolean enabled=bool(body.get("enabled"));UUID target=id==null?UUID.randomUUID():id;
         if(id==null){if(db.count("SELECT count(*) FROM portal.site")>=100)throw ApiFault.conflict("最多维护100个网站，请编辑或删除已有网站");db.update("INSERT INTO portal.site(id,name,url,category,sort_order,enabled) VALUES(?,?,?,?,?,?)",target,name,url,Objects.requireNonNullElse(category,"QUICK_LINK"),sort,enabled);}

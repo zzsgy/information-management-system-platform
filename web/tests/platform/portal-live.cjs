@@ -351,7 +351,8 @@ async function temporary() {
     );
     passed("员工反馈、IT办理、本人未读消息、已读及详情跳转闭环");
     await goto(admin, "portal-admin");
-    await admin.getByRole("button", { name: "常用网站", exact: true }).click();
+    await admin.getByRole("button", { name: "网站管理", exact: true }).click();
+    await admin.getByRole("navigation", { name: "网站分组" }).getByRole("button", { name: "常用网站", exact: true }).click();
     await admin.getByRole("button", { name: "添加网站", exact: true }).click();
     await admin
       .getByLabel("网站名称", { exact: true })

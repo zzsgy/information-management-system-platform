@@ -29,6 +29,7 @@ import {
   type PasswordPromptOptions,
 } from "./api";
 import Workspace from "./Workspace.vue";
+import PortalSearch from "./PortalSearch.vue";
 import AppearanceSettings from "./AppearanceSettings.vue";
 import WorkspaceSidebar from "./WorkspaceSidebar.vue";
 import ServiceHealthNotice from "./ServiceHealthNotice.vue";
@@ -45,19 +46,7 @@ import PortalTasks from "./PortalTasks.vue";
 const Meetings = defineAsyncComponent(() => import("./Meetings.vue"));
 import AnnouncementPrompt from "./AnnouncementPrompt.vue";
 import TodoReminderPopup from "./TodoReminderPopup.vue";
-/** 搜索直接进入原业务授权列表，不在首页另存文件索引。 */
-const searchText = ref("");
-const searchModule = ref("drive");
-function search() {
-  const module = can(
-    searchModule.value === "drive" ? "DRIVE.ACCESS" : "ARCHIVE.ACCESS",
-  )
-    ? searchModule.value
-    : can("DRIVE.ACCESS")
-      ? "drive"
-      : "archive";
-  location.hash = `#/${module}?keyword=${encodeURIComponent(searchText.value.trim())}`;
-}
+const PortalSearchResults = defineAsyncComponent(() => import("./PortalSearchResults.vue"));
 
 /** 管理页面按访问需求加载，员工首页不下载全部管理代码。 */
 /** 凭据核验和人员交接独立按需加载，入口权限分别判断。 */
@@ -286,6 +275,12 @@ const managementGroups = computed(() =>
 );
 const allowedRoute = computed(() => {
   const requested = route.value.split("?")[0];
+  if (requested === "search") {
+    if (can("DRIVE.ACCESS") && can("ARCHIVE.ACCESS")) return "search";
+    if (can("DRIVE.ACCESS")) return "drive";
+    if (can("ARCHIVE.ACCESS")) return "archive";
+    return "home";
+  }
   // 管理员的会议模块入口仍进配置，带具体会议或事项的链接交由业务接口鉴权。
   if (requested === "meetings" && systemAdministrator.value) {
     const meetingParams = new URLSearchParams(route.value.split("?")[1]);
@@ -649,26 +644,11 @@ onUnmounted(() => {
           <strong>信息管理系统</strong><small>企业工作平台</small>
         </div></a
       >
-      <!-- 输入顺序与视觉顺序一致，键盘可依次操作关键词、范围和搜索。 -->
-      <form
+      <PortalSearch
         v-if="can('DRIVE.ACCESS') || can('ARCHIVE.ACCESS')"
-        class="portal-search"
-        role="search"
-        aria-label="资料搜索"
-        @submit.prevent="search"
-      >
-        <input
-          v-model="searchText"
-          aria-label="搜索关键词"
-          maxlength="100"
-          placeholder="搜索有权查看的资料"
-        />
-        <select v-model="searchModule" aria-label="搜索范围">
-          <option v-if="can('DRIVE.ACCESS')" value="drive">公盘文件</option>
-          <option v-if="can('ARCHIVE.ACCESS')" value="archive">档案目录</option>
-        </select>
-        <button class="primary">搜索</button>
-      </form>
+        :key="profile.user.id"
+        :route="route"
+      />
       <div class="account-actions">
         <div class="account-shortcuts">
           <AppearanceSettings />
@@ -795,8 +775,9 @@ onUnmounted(() => {
         :class="{ 'management-content': inManagement }"
         :key="route"
       >
+        <PortalSearchResults v-if="allowedRoute === 'search'" />
         <PortalAnnouncements
-          v-if="allowedRoute === 'announcements'"
+          v-else-if="allowedRoute === 'announcements'"
         /><PortalFeedback v-else-if="allowedRoute === 'feedback'" /><PortalAdmin
           v-else-if="allowedRoute === 'portal-admin'"
         /><PortalTasks v-else-if="allowedRoute === 'todos'" /><PortalTasks

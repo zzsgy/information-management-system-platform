@@ -443,9 +443,11 @@ class PortalIntegrationTest {
             "ONLINE_TOOL".equals(site.get("category"))&&"腾讯在线文档".equals(site.get("name"))));
         assertTrue(items(content.sites(employee,false)).stream().anyMatch(site->
             "SOFTWARE_DOWNLOAD".equals(site.get("category"))&&"WPS Office".equals(site.get("name"))));
-        var created=site(admin,Sql.map("name","隔离下载入口","url","https://example.com/download","category","SOFTWARE_DOWNLOAD","sortOrder",99,"enabled",true));
+        var created=site(admin,Sql.map("name","隔离常用网站","url","https://example.com/site","category","COMMON_SITE","sortOrder",99,"enabled",true));
         UUID id=(UUID)created.get("id");
-        assertEquals("SOFTWARE_DOWNLOAD",created.get("category"));
+        assertEquals("COMMON_SITE",created.get("category"));
+        assertTrue(items(content.sites(employee,false)).stream().anyMatch(site->
+            id.equals(site.get("id")) && "COMMON_SITE".equals(site.get("category"))));
         assertTrue(workspaceSites(client,base,employeeCookie).contains(id.toString()));
         var denied=HttpRequest.newBuilder(URI.create(base+"/admin/portal/sites/"+id))
             .header("Cookie",employeeCookie).header("X-CSRF-Token",employee.csrfToken())

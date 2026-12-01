@@ -30,11 +30,19 @@ export function hasReadership(item: Announcement) {
 }
 /** 管理中心和工作台共用网站分组名称。 */
 export const siteCategories = {
-  QUICK_LINK: "常用网站",
+  QUICK_LINK: "快捷入口",
+  COMMON_SITE: "常用网站",
   ONLINE_TOOL: "在线工具",
   SOFTWARE_DOWNLOAD: "软件下载",
 } as const;
 export type SiteCategory = keyof typeof siteCategories;
+
+/** 顶栏和结果页共用模块标识、中文名称和入口权限。 */
+export const searchSources = [
+  { code: "drive", label: "公盘文件", action: "DRIVE.ACCESS" },
+  { code: "archive", label: "档案目录", action: "ARCHIVE.ACCESS" },
+] as const;
+export type SearchSource = (typeof searchSources)[number]["code"];
 
 /** 常用网站只用于浏览器外链，后台不抓取目标网页。 */
 export interface Site {

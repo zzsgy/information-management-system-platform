@@ -14,7 +14,7 @@ const tabs = computed(() =>
       name: "公告管理",
       action: "PLATFORM.ANNOUNCEMENTS_MANAGE",
     },
-    { code: "sites", name: "常用网站", action: "PLATFORM.SITES_MANAGE" },
+    { code: "sites", name: "网站管理", action: "PLATFORM.SITES_MANAGE" },
     { code: "feedback", name: "反馈办理", action: "PLATFORM.FEEDBACK_MANAGE" },
   ].filter((t) => can(t.action)),
 );
@@ -66,7 +66,7 @@ async function save() {
   busy.value = true;
   formError.value = "";
   try {
-    const password = await askPassword("保存常用网站配置");
+    const password = await askPassword("保存网站配置");
     if (password === null) return;
     await mutate(
       `/admin/portal/sites${target.value ? "/" + target.value.id : ""}`,
@@ -134,8 +134,8 @@ onMounted(load);
     <section v-else-if="tab === 'sites'">
       <div class="portal-heading sites-heading">
         <div>
-          <h1>常用网站</h1>
-          <p class="muted">维护工作台的常用网站、在线工具和软件下载。</p>
+          <h1>网站管理</h1>
+          <p class="muted">分别维护快捷入口、常用网站、在线工具和软件下载。</p>
         </div>
         <button class="primary" :disabled="busy" @click="edit()">添加网站</button>
       </div>
@@ -229,7 +229,7 @@ onMounted(load);
           </footer>
         </form>
       </dialog>
-      <section class="panel sites-panel" aria-label="常用网站列表">
+      <section class="panel sites-panel" :aria-label="siteCategories[category] + '列表'">
         <!-- 固定字段分列，长网址省略显示并保留完整提示，避免撑高每条记录。 -->
         <div class="table-scroll">
           <table class="sites-table">

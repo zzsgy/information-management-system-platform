@@ -233,21 +233,15 @@ button:disabled {
   border-radius: 10px;
   background: var(--surface-muted);
 }
-.platform-shell .portal-search input,
-.platform-shell .portal-search select {
+.platform-shell .portal-search > input {
   background: transparent;
   font-size: 12px;
   border-color: transparent;
 }
-.platform-shell .portal-search :is(input, select):focus {
+.platform-shell .portal-search > input:focus {
   background-color: var(--surface);
   border-color: var(--brand);
   box-shadow: inset 0 0 0 1px var(--brand);
-}
-.platform-shell .portal-search select {
-  flex-basis: 102px;
-  width: 102px;
-  border-inline-start-color: var(--line);
 }
 .platform-shell .portal-search button {
   min-width: 58px;
@@ -311,6 +305,17 @@ button:disabled {
 .platform-shell .page-container {
   padding-top: 28px;
   padding-bottom: 28px;
+}
+/* 顶部卡片工作台在宽屏上居中，应用入口和下方两列沿用同一内容边界。 */
+.platform-shell.workspace-home:not(.with-workspace-sidebar) > .page-container {
+  max-width: 1440px;
+  margin-inline: auto;
+  padding-inline: clamp(14px, 2.5vw, 36px);
+}
+@media (min-width: 1440px) {
+  .platform-shell.workspace-home:not(.with-workspace-sidebar) {
+    --page-gutter: calc((100% - 1440px) / 2 + 36px);
+  }
 }
 .platform-shell .page-footer {
   padding: 16px 0 22px;

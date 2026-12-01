@@ -110,7 +110,10 @@ const emptyFilters = {
   expiryFrom: "",
   expiryTo: "",
 };
-const filters = reactive({ ...emptyFilters });
+const filters = reactive({
+  ...emptyFilters,
+  keyword: new URLSearchParams(location.hash.split("?")[1]).get("keyword")?.slice(0, 100) ?? "",
+});
 const preservationTypes = ref<string[]>([]);
 const loading = ref(false),
   busy = ref(false),

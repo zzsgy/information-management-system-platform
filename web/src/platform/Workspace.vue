@@ -52,15 +52,15 @@ const siteShortcuts = computed(() =>
       };
     }),
 );
-/** 常用网站按原类别折叠，和快捷入口共用首页返回的启用网站。 */
+/** 三个分组独立展示，空分组也保留入口。 */
 const officeSiteGroups = computed(() =>
-  (["ONLINE_TOOL", "SOFTWARE_DOWNLOAD"] as const)
+  (["COMMON_SITE", "ONLINE_TOOL", "SOFTWARE_DOWNLOAD"] as const)
     .map((category) => ({
       category,
       name: siteCategories[category],
+      icon: { COMMON_SITE: "globe", ONLINE_TOOL: "grid", SOFTWARE_DOWNLOAD: "download" }[category],
       sites: sites.value.filter((site) => site.category === category),
-    }))
-    .filter((group) => group.sites.length),
+    })),
 );
 /** 工作台会被缓存，重新进入时按北京时间更新日期和问候。 */
 const today = ref(new Date());
@@ -160,7 +160,6 @@ onDeactivated(() => window.removeEventListener("announcement-confirmed", confirm
     <nav
       v-if="props.layout === 'cards' && applications.length"
       class="application-grid portal-applications"
-      :style="{ '--application-count': applications.length }"
       aria-label="我的应用"
     >
       <a
@@ -246,19 +245,18 @@ onDeactivated(() => window.removeEventListener("announcement-confirmed", confirm
           </ul>
           <EmptyState v-else-if="loaded" icon="external" title="暂无快捷入口" />
           <section
-            v-if="officeSiteGroups.length"
+            v-if="loaded"
             class="office-sites"
-            aria-labelledby="office-sites-title"
+            aria-label="网站分组"
           >
-            <h3 id="office-sites-title">常用网站</h3>
             <div class="office-site-groups">
               <details v-for="group in officeSiteGroups" :key="group.category">
                 <summary>
-                  <Icon :name="group.category === 'ONLINE_TOOL' ? 'grid' : 'download'" :size="16" />
+                  <Icon :name="group.icon" :size="16" />
                   <span>{{ group.name }}</span>
                   <Icon class="office-site-chevron" name="chevron" :size="13" />
                 </summary>
-                <ul>
+                <ul v-if="group.sites.length">
                   <li v-for="site in group.sites" :key="site.id">
                     <a :href="site.url" target="_blank" rel="noopener noreferrer">
                       <span>{{ site.name }}</span>
@@ -266,6 +264,7 @@ onDeactivated(() => window.removeEventListener("announcement-confirmed", confirm
                     </a>
                   </li>
                 </ul>
+                <p v-else class="site-group-empty">暂无{{ group.name }}</p>
               </details>
             </div>
           </section>
@@ -380,8 +379,7 @@ onDeactivated(() => window.removeEventListener("announcement-confirmed", confirm
 
 .workspace .portal-applications {
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
-  gap: 8px;
-  max-width: calc(var(--application-count) * 19rem);
+  gap: clamp(10px, 1vw, 16px);
   margin: 0 0 20px;
 }
 .portal-applications .application-card {
@@ -541,9 +539,6 @@ onDeactivated(() => window.removeEventListener("announcement-confirmed", confirm
     min-height: 36px;
     padding-block: 4px;
   }
-  .shortcut-panel .office-sites h3 {
-    margin-bottom: 5px;
-  }
 }
 @media (min-width: 1000px) and (620px <= height < 720px) {
   .workspace .welcome {
@@ -694,17 +689,21 @@ onDeactivated(() => window.removeEventListener("announcement-confirmed", confirm
   padding-top: 12px;
   border-top: 1px solid var(--line);
 }
-.office-sites h3 {
-  margin: 0 0 8px;
+.site-group-empty {
+  margin: 8px 10px;
   color: var(--text-secondary);
   font-size: 0.86rem;
-  font-weight: 600;
 }
 .office-site-groups {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr));
+  grid-template-columns: minmax(0, 1fr);
   align-items: start;
   gap: 8px;
+}
+@container shortcuts (min-width: 48rem) {
+  .office-site-groups {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
 }
 .office-sites summary {
   background: var(--surface-muted);

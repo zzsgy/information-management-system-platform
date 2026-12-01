@@ -137,17 +137,12 @@
   width: clamp(440px, 38vw, 680px);
   margin-left: auto;
 }
-.portal-search select {
-  flex: 0 0 120px;
-  width: 120px;
-}
-.portal-search input {
+.portal-search > input {
   flex: 1;
   min-width: 0;
 }
-.portal-search input,
-.portal-search select,
-.portal-search button {
+.portal-search > input,
+.portal-search > button {
   min-height: 36px;
   height: 36px;
   padding: 7px 12px;

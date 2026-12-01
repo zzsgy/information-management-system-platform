@@ -75,7 +75,7 @@ const detailId = ref(""),
 const defaultSpace = profile.value?.user.departmentId
     ? "OWN_INTERNAL"
     : "COMPANY_SHARED",
-  space = ref(keyword.value ? "ALL" : defaultSpace);
+  space = ref(new URLSearchParams(location.hash.split("?")[1]).has("keyword") ? "ALL" : defaultSpace);
 /** 卡片仅映射现有空间筛选值；展示顺序与名称不改变服务端权限及默认空间。 */
 const spaceGroups = [
   { value: "COMPANY_SHARED", label: "企业共享", icon: "grid", description: "查看企业范围内的共享资料" },
