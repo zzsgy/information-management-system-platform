@@ -232,19 +232,15 @@ public class MeetingWorkbooks {
     private List<Map<String, Object>> exportRows(UUID id, Map<String, Object> meeting, List<Map<String, Object>> materials) {
         var results = new HashMap<Object, Map<String, Object>>();
         for (var result : bookings.coordinationResults(meeting)) results.put(result.get("key"), result);
-        var output = new ArrayList<Map<String, Object>>();
-        // 用本场填报人的标识归并正文，同一部门的多位员工各自保留一行。
-        var narrativeRows = new HashMap<Object, Map<String, Object>>();
+        var employeeRows = new LinkedHashMap<Object, Map<String, Object>>();
+        var itemsByEmployee = new LinkedHashMap<Object, List<Map<String, Object>>>();
         for (var material : materials) {
             var payload = Crypto.JSON.readTree(material.get("payload").toString());
             var author = Sql.map("employeeNo", material.get("employee_no"),
                     "name", value(payload.path("author"), "name"), "departmentName", value(payload.path("author"), "department"));
             switch (material.get("kind").toString()) {
                 case "REPORT", "WEEKLY_PLAN" -> {
-                    var line = narrativeRows.computeIfAbsent(material.get("attendee_id"), key -> {
-                        output.add(author);
-                        return author;
-                    });
+                    var line = employeeRows.computeIfAbsent(author.get("employeeNo"), key -> new LinkedHashMap<>(author));
                     line.put("REPORT".equals(material.get("kind")) ? "report" : "plan", value(payload, "text"));
                 }
                 case "TOPICS" -> { }
@@ -288,7 +284,11 @@ public class MeetingWorkbooks {
                             if (result.get("deadlineText") instanceof String note && !note.isBlank()) labels.add(note);
                             line.put("dueAt", String.join("\n", labels));
                         }
-                        output.add(line);
+                        // 改派填报人和会后补录均按最终填报人工号归行。
+                        var employeeNo = line.get("employeeNo");
+                        employeeRows.computeIfAbsent(employeeNo, key -> Sql.map("employeeNo", employeeNo,
+                                "name", line.get("name"), "departmentName", line.get("departmentName")));
+                        itemsByEmployee.computeIfAbsent(employeeNo, key -> new ArrayList<>()).add(line);
                         index++;
                     }
                 }
@@ -298,14 +298,13 @@ public class MeetingWorkbooks {
         if (meeting.get("material_types") == null) {
             for (var attendee : bookings.attendees(id)) {
                 if (attendee.get("report") == null) continue;
-                var line = narrativeRows.computeIfAbsent(attendee.get("id"), key -> {
-                    var author = Sql.map("employeeNo", attendee.get("employee_no"), "name", attendee.get("name"));
-                    output.add(author);
-                    return author;
-                });
+                var line = employeeRows.computeIfAbsent(attendee.get("employee_no"), key ->
+                        Sql.map("employeeNo", key, "name", attendee.get("name")));
                 line.putIfAbsent("report", FormattedText.preview(attendee.get("report").toString()));
             }
         }
+        itemsByEmployee.forEach((employeeNo, items) -> appendCoordinationColumns(employeeRows.get(employeeNo), items));
+        var output = new ArrayList<>(employeeRows.values());
         Object savedMinutes = meeting.get("minutes");
         var minutes = Crypto.JSON.readTree(Objects.toString(savedMinutes, "{}"));
         String decision = minutes.path("decisions").asText(null);
@@ -313,6 +312,20 @@ public class MeetingWorkbooks {
             decision = bookings.draftDecisions(meeting, meeting.get("live_decisions"));
         if (decision != null && !decision.isBlank()) output.add(Sql.map("meetingDecision", exportText(decision)));
         return output;
+    }
+
+    /** 同一人多项协调按相同序号展示。空字段跳过其文字，后续事项保留原序号。 */
+    private static void appendCoordinationColumns(Map<String, Object> row, List<Map<String, Object>> items) {
+        for (String field : List.of("category", "coord", "support", "expected", "department", "conclusion", "assignee", "dueAt", "departmentName")) {
+            if (field.equals("departmentName") && items.stream().allMatch(item ->
+                    Objects.equals(row.get(field), item.get(field)))) continue;
+            var values = new ArrayList<String>();
+            for (int i = 0; i < items.size(); i++) {
+                String text = Objects.toString(items.get(i).get(field), "");
+                if (!text.isBlank()) values.add(items.size() == 1 ? text : (i + 1) + ". " + text);
+            }
+            if (!values.isEmpty()) row.put(field, String.join("\n", values));
+        }
     }
 
     /** 将会议富文本封装还原为 Excel 文本，换行保留在同一单元格。 */

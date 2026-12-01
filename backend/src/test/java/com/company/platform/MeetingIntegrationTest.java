@@ -1079,7 +1079,8 @@ class MeetingIntegrationTest {
             bookings.materials(person, id, request(), Map.of("kind", "REPORT", "text", "线上汇报 " + person.userId() + workDetail));
             bookings.materials(person, id, request(), Map.of("kind", "WEEKLY_PLAN", "text", "线上计划 " + person.userId()));
             bookings.materials(person, id, request(), Map.of("kind", "COORDINATION", "rows", List.of(
-                    ownedCoordination(Map.of("subject", "线上协调 " + person.userId(), "expected", "完成核对")))));
+                    ownedCoordination(Map.of("subject", "线上协调 " + person.userId(), "expected", "完成核对")),
+                    ownedCoordination(Map.of("subject", "补充协调", "expected", "完成验收", "support", "请复核")))));
         }
         var remote = person();
         String file = filledWorkbook(workbooks.download(organizer, id, true), "外地汇报", "外地计划",
@@ -1101,7 +1102,10 @@ class MeetingIntegrationTest {
             assertEquals("线上汇报 " + person.userId() + workDetail, row.get("report"));
             assertEquals("线上计划 " + person.userId(), row.get("plan"));
             assertEquals(person.equals(outsider) ? otherDepartmentName : "会议隔离验收部门", row.get("departmentName"));
-            assertTrue(rows.stream().anyMatch(item -> ("线上协调 " + person.userId()).equals(item.get("coord"))));
+            assertEquals("1. 线上协调 " + person.userId() + "\n2. 补充协调", row.get("coord"));
+            assertEquals("1. 完成核对\n2. 完成验收", row.get("expected"));
+            assertEquals("2. 请复核", row.get("support"));
+            assertEquals(1, rows.stream().filter(item -> row.get("employeeNo").equals(item.get("employeeNo"))).count());
         }
         var imported = narratives.stream().filter(row -> remote.user().get("employeeNo").equals(row.get("employeeNo"))).findFirst().orElseThrow();
         assertEquals("外地汇报", imported.get("report"));
