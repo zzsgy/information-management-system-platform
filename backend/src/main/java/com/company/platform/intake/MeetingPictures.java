@@ -10,7 +10,7 @@ import java.util.zip.*;
 /** 把会议材料的原图打包进 XLSX，按填报行和材料列定位。 */
 public final class MeetingPictures {
     /** 图片按正文中的图号排列。 */
-    public record Cell(List<InlineImages.Image> images) {}
+    public record Cell(String text, List<InlineImages.Image> images) {}
 
     private static final String REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
     private static final String PACKAGE = "http://schemas.openxmlformats.org/package/2006/relationships";
@@ -26,7 +26,8 @@ public final class MeetingPictures {
     int add(ZipOutputStream zip, int row, int column, Cell cell) throws IOException {
         int top = 5;
         // Excel 每行最多 409 点，约 545 像素。
-        int maxHeight = 540 / cell.images().size() - 6;
+        // 图文同格时给下方正文保留空间，多图共用上半格。
+        int maxHeight = 230 / cell.images().size() - 6;
         for (var image : cell.images()) {
             int width, height;
             try (var input = new MemoryCacheImageInputStream(new ByteArrayInputStream(image.bytes()))) {

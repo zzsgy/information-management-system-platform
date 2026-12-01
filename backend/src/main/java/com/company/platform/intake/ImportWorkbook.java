@@ -170,19 +170,19 @@ public final class ImportWorkbook {
             for(int i=0;i<data.size();i++){
                 Map<String,Object> row=data.get(i);
                 var values = new ArrayList<String>();
-                int pictureHeight = 0;
                 for (int col = 0; col < columns.size(); col++) {
                     Object cell = row.get(columns.get(col).split("\\|", 2)[0]);
                     if (cell instanceof MeetingPictures.Cell images) {
-                        pictureHeight = Math.max(pictureHeight, pictures.add(zip, i + headerRow, col, images));
-                        values.add("");
+                        int imagePoints = pictures.add(zip, i + headerRow, col, images);
+                        // 图片锚在正文格顶部；按正文 11 点字体预留空行，让文字从图下方开始。
+                        values.add("\n".repeat((imagePoints + 10) / 11) + images.text());
                     } else values.add(Objects.toString(cell, ""));
                 }
                 StringBuilder line=report||summary?new StringBuilder():sheet;
                 appendRow(line,i+headerRow+1,values);
                 if(report)sheet.append(line.toString().replace("<c ","<c s=\"1\" "));
                 if(summary){
-                    int height=Math.max(pictureHeight, meetingSummaryHeight(values,summaryWidths));
+                    int height=meetingSummaryHeight(values,summaryWidths);
                     sheet.append(line.toString().replace("<row ","<row ht=\""+height+"\" customHeight=\"1\" ")
                             .replace("<c ",i%2==0?"<c s=\"3\" ":"<c s=\"4\" "));
                 }
@@ -202,7 +202,6 @@ public final class ImportWorkbook {
         return switch (column.split("\\|", 2)[0]) {
             case "employeeNo", "name" -> 16;
             case "departmentName", "department", "assignee", "dueAt" -> 22;
-            case "reportImages", "planImages" -> 48;
             case "report", "plan", "meetingDecision" -> 64;
             default -> 28;
         };

@@ -958,16 +958,18 @@ class MeetingIntegrationTest {
                         "data", Base64.getEncoder().encodeToString(jpeg.toByteArray())))));
         bookings.start(organizer, id, request());
         bookings.end(organizer, id, request());
-        // 上周两图、本周一图，按同一员工行的两个独立图片列写入真实工作簿。
+        // 上周两图、本周一图，分别定位在同一员工行的工作内容格和计划格。
         var parts = new HashMap<String, byte[]>();
         try (var zip = new ZipInputStream(new ByteArrayInputStream(workbooks.download(organizer, id, false)))) {
             for (ZipEntry entry; (entry = zip.getNextEntry()) != null;) parts.put(entry.getName(), zip.readAllBytes());
         }
         String sheet = new String(parts.get("xl/worksheets/sheet1.xml"), StandardCharsets.UTF_8);
+        assertFalse(sheet.contains("上周工作内容图片"));
+        assertFalse(sheet.contains("本周工作计划图片"));
         assertTrue(sheet.contains("〔图1〕\n〔图2〕"));
         String drawing = new String(parts.get("xl/drawings/drawing1.xml"), StandardCharsets.UTF_8);
-        assertEquals(2, drawing.split("<xdr:col>4</xdr:col>", -1).length - 1);
-        assertEquals(1, drawing.split("<xdr:col>6</xdr:col>", -1).length - 1);
+        assertEquals(2, drawing.split("<xdr:col>3</xdr:col>", -1).length - 1);
+        assertEquals(1, drawing.split("<xdr:col>4</xdr:col>", -1).length - 1);
         assertEquals(3, drawing.split("<xdr:row>2</xdr:row>", -1).length - 1);
         assertArrayEquals(png.toByteArray(), parts.get("xl/media/image1.png"));
         assertArrayEquals(bookings.materialImage(organizer, id, attendeeId, "REPORT", second).bytes(), parts.get("xl/media/image2.jpeg"));

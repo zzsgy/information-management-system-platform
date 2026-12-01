@@ -58,12 +58,6 @@ public class MeetingWorkbooks {
         }
         columns.add("meetingDecision|会议决议");
         var rows = exportRows(id, meeting, materials);
-        for (String field : List.of("report", "plan")) {
-            if (rows.stream().anyMatch(row -> row.containsKey(field + "Images"))) {
-                String label = field.equals("report") ? "上周工作内容" : "本周工作计划";
-                columns.add(columns.indexOf(field + "|" + label) + 1, field + "Images|" + label + "图片");
-            }
-        }
         return ImportWorkbook.meetingWorkbook("会议汇总", Objects.toString(meeting.get("subject")), columns, rows);
     }
 
@@ -344,7 +338,7 @@ public class MeetingWorkbooks {
             return "〔图" + numbers.computeIfAbsent(key, unused -> pictures.size()) + "〕";
         });
         line.put(field, text);
-        if (!pictures.isEmpty()) line.put(field + "Images", new MeetingPictures.Cell(List.copyOf(pictures.values())));
+        if (!pictures.isEmpty()) line.put(field, new MeetingPictures.Cell(text, List.copyOf(pictures.values())));
     }
 
     private static final java.util.regex.Pattern IMAGE_REFERENCE = java.util.regex.Pattern.compile(
