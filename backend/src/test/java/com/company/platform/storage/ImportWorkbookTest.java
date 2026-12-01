@@ -8,6 +8,8 @@ import java.nio.file.*;
 import java.util.*;
 import java.util.zip.*;
 import java.io.*;
+import javax.xml.parsers.DocumentBuilderFactory;
+import javax.xml.xpath.XPathFactory;
 import static org.junit.jupiter.api.Assertions.*;
 
 /** XLSX 输入边界使用实际压缩包与 XML，不以文件扩展名替代内容验证。 */
@@ -51,6 +53,29 @@ class ImportWorkbookTest {
             }
         }
         assertEquals(values.getFirst(),ImportWorkbook.readMeeting(legacy.toByteArray(),marker,columns).getFirst().values());
+    }
+    /** 汇总单元格应用换行样式，行高由两列工作正文中更长的一列决定。 */
+    @Test void meetingSummaryWrapsAndFitsBothNarrativeColumns() throws Exception {
+        var columns = List.of("employeeNo|工号", "report|上周工作内容", "plan|本周工作计划");
+        var rows = List.of(Sql.map("employeeNo", "00001", "report", "已完成",
+                        "plan", "请继续完成现场生产检查和记录核对。".repeat(12) + "\n提交检查结果。"),
+                Sql.map("employeeNo", "00002", "report", "已完成", "plan", "待复核"));
+        byte[] summary = ImportWorkbook.meetingWorkbook("会议汇总", "例会", columns, rows);
+        assertEquals(rows, ImportWorkbook.readMeeting(summary, "例会", columns).stream().map(ImportWorkbook.Row::values).toList());
+        var parser = DocumentBuilderFactory.newInstance().newDocumentBuilder();
+        var xpath = XPathFactory.newInstance().newXPath();
+        try (var zip = new ZipFile(file(summary).toFile())) {
+            var sheet = parser.parse(zip.getInputStream(zip.getEntry("xl/worksheets/sheet1.xml")));
+            var styles = parser.parse(zip.getInputStream(zip.getEntry("xl/styles.xml")));
+            assertEquals("A3", xpath.evaluate("/worksheet/sheetViews/sheetView/pane/@topLeftCell", sheet));
+            int longRowHeight = Integer.parseInt(xpath.evaluate("//row[@r='3']/@ht", sheet));
+            int shortRowHeight = Integer.parseInt(xpath.evaluate("//row[@r='4']/@ht", sheet));
+            assertTrue(longRowHeight > shortRowHeight);
+            for (String cell : List.of("B3", "C3", "B4", "C4")) {
+                int style = Integer.parseInt(xpath.evaluate("//c[@r='" + cell + "']/@s", sheet));
+                assertEquals("1", xpath.evaluate("/styleSheet/cellXfs/xf[" + (style + 1) + "]/alignment/@wrapText", styles));
+            }
+        }
     }
     /** 跨类型模板不能被误读为另一个领域。 */
     @Test void wrongTypeRejected()throws Exception{Path file=file(ImportWorkbook.workbook("EMPLOYEE",List.of(Sql.map("employeeNo","1"))));assertThrows(ApiFault.class,()->ImportWorkbook.read(file,"ARCHIVE"));}

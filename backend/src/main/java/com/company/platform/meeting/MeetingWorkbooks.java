@@ -233,14 +233,19 @@ public class MeetingWorkbooks {
         var results = new HashMap<Object, Map<String, Object>>();
         for (var result : bookings.coordinationResults(meeting)) results.put(result.get("key"), result);
         var output = new ArrayList<Map<String, Object>>();
+        // 用本场填报人的标识归并正文，同一部门的多位员工各自保留一行。
+        var narrativeRows = new HashMap<Object, Map<String, Object>>();
         for (var material : materials) {
             var payload = Crypto.JSON.readTree(material.get("payload").toString());
             var author = Sql.map("employeeNo", material.get("employee_no"),
                     "name", value(payload.path("author"), "name"), "departmentName", value(payload.path("author"), "department"));
             switch (material.get("kind").toString()) {
                 case "REPORT", "WEEKLY_PLAN" -> {
-                    author.put("REPORT".equals(material.get("kind")) ? "report" : "plan", value(payload, "text"));
-                    output.add(author);
+                    var line = narrativeRows.computeIfAbsent(material.get("attendee_id"), key -> {
+                        output.add(author);
+                        return author;
+                    });
+                    line.put("REPORT".equals(material.get("kind")) ? "report" : "plan", value(payload, "text"));
                 }
                 case "TOPICS" -> { }
                 case "COORDINATION" -> {
@@ -293,8 +298,12 @@ public class MeetingWorkbooks {
         if (meeting.get("material_types") == null) {
             for (var attendee : bookings.attendees(id)) {
                 if (attendee.get("report") == null) continue;
-                output.add(Sql.map("employeeNo", attendee.get("employee_no"), "name", attendee.get("name"),
-                        "report", FormattedText.preview(Objects.toString(attendee.get("report"), ""))));
+                var line = narrativeRows.computeIfAbsent(attendee.get("id"), key -> {
+                    var author = Sql.map("employeeNo", attendee.get("employee_no"), "name", attendee.get("name"));
+                    output.add(author);
+                    return author;
+                });
+                line.putIfAbsent("report", FormattedText.preview(attendee.get("report").toString()));
             }
         }
         Object savedMinutes = meeting.get("minutes");

@@ -1,5 +1,6 @@
 package com.company.platform;
 
+import com.company.platform.intake.ImportWorkbook;
 import com.company.platform.meeting.MeetingBookings;
 import com.company.platform.meeting.MeetingFollowUp;
 import com.company.platform.meeting.MeetingWorkbooks;
@@ -1060,16 +1061,22 @@ class MeetingIntegrationTest {
         assertEquals("CLOSED", bookings.detail(organizer, id).get("state"));
     }
 
-    /** 线上员工和 Excel 代填员工同时汇总，未回复邀请不应造成线上材料漏导。 */
+    /** 结会后，同部门不同填报人不能串行，线上和代填的汇报、计划均须并排。 */
     @Test
     void workbookIncludesEveryOnlineAndImportedEmployee() throws IOException {
+        var otherDepartment = request();
+        String otherDepartmentName = "会议隔离验收质量部";
+        db.update("INSERT INTO iam.department(id,code,name) VALUES (?,?,?)",
+                otherDepartment, "MEETING-" + otherDepartment.toString().substring(0, 8), otherDepartmentName);
+        db.update("UPDATE iam.user_account SET department_id=? WHERE id=?", otherDepartment, outsider.userId());
         var booking = meeting(roomA, Instant.now().plusSeconds(3600), employee);
         booking.put("attendeeIds", List.of(employee.userId().toString(), outsider.userId().toString()));
         booking.put("materialTypes", List.of("REPORT", "WEEKLY_PLAN", "COORDINATION"));
         UUID id = bookings.create(organizer, request(), booking);
         bookings.reply(employee, id, request(), Map.of("decision", "ACCEPTED"));
+        String workDetail = "\n" + "完成生产记录及工艺核对、清点样品和设备状态。".repeat(8) + "\n继续处理待确认事项。";
         for (var person : List.of(employee, outsider)) {
-            bookings.materials(person, id, request(), Map.of("kind", "REPORT", "text", "线上汇报 " + person.userId()));
+            bookings.materials(person, id, request(), Map.of("kind", "REPORT", "text", "线上汇报 " + person.userId() + workDetail));
             bookings.materials(person, id, request(), Map.of("kind", "WEEKLY_PLAN", "text", "线上计划 " + person.userId()));
             bookings.materials(person, id, request(), Map.of("kind", "COORDINATION", "rows", List.of(
                     ownedCoordination(Map.of("subject", "线上协调 " + person.userId(), "expected", "完成核对")))));
@@ -1079,23 +1086,26 @@ class MeetingIntegrationTest {
                 Map.of("G", employeeLabel(remote)));
         var preview = workbooks.importMaterials(organizer, id, request(), Map.of("file", file));
         workbooks.importMaterials(organizer, id, request(), Map.of("file", file, "preview", preview.get("preview")));
-        try (var zip = new ZipInputStream(new ByteArrayInputStream(workbooks.download(organizer, id, false)))) {
-            for (ZipEntry part; (part = zip.getNextEntry()) != null;) {
-                if (!part.getName().equals("xl/worksheets/sheet1.xml")) continue;
-                String sheet = new String(zip.readAllBytes(), StandardCharsets.UTF_8);
-                for (var person : List.of(employee, outsider)) {
-                    assertTrue(sheet.contains("线上汇报 " + person.userId()));
-                    assertTrue(sheet.contains("线上计划 " + person.userId()));
-                    assertTrue(sheet.contains("线上协调 " + person.userId()));
-                    assertTrue(sheet.contains(attendee(organizer, id, person).get("employeeNo").toString()));
-                }
-                assertTrue(sheet.contains("外地汇报"));
-                assertTrue(sheet.contains("外地计划"));
-                assertTrue(sheet.contains(attendee(organizer, id, remote).get("employeeNo").toString()));
-                return;
-            }
+        bookings.start(organizer, id, request());
+        bookings.end(organizer, id, request());
+        byte[] workbook = workbooks.download(organizer, id, false);
+        var columns = List.of("employeeNo|工号", "name|填报人", "departmentName|填报部门",
+                "report|上周工作内容", "plan|本周工作计划", "category|事项类别（需公司协调／需其他部门配合）",
+                "coord|协调或配合事项", "support|需要协调或配合的内容", "expected|期望结果或验收标准",
+                "department|配合部门", "conclusion|会议结论", "assignee|责任人", "dueAt|截止时间", "meetingDecision|会议决议");
+        var rows = ImportWorkbook.readMeeting(workbook, "隔离会议", columns).stream().map(ImportWorkbook.Row::values).toList();
+        var narratives = rows.stream().filter(row -> row.containsKey("report") || row.containsKey("plan")).toList();
+        assertEquals(3, narratives.size());
+        for (var person : List.of(employee, outsider)) {
+            var row = narratives.stream().filter(item -> person.user().get("employeeNo").equals(item.get("employeeNo"))).findFirst().orElseThrow();
+            assertEquals("线上汇报 " + person.userId() + workDetail, row.get("report"));
+            assertEquals("线上计划 " + person.userId(), row.get("plan"));
+            assertEquals(person.equals(outsider) ? otherDepartmentName : "会议隔离验收部门", row.get("departmentName"));
+            assertTrue(rows.stream().anyMatch(item -> ("线上协调 " + person.userId()).equals(item.get("coord"))));
         }
-        fail("会议汇总缺少数据工作表");
+        var imported = narratives.stream().filter(row -> remote.user().get("employeeNo").equals(row.get("employeeNo"))).findFirst().orElseThrow();
+        assertEquals("外地汇报", imported.get("report"));
+        assertEquals("外地计划", imported.get("plan"));
     }
 
     @Test

@@ -140,12 +140,16 @@ public final class ImportWorkbook {
             put(zip,"xl/_rels/workbook.xml.rels","<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet1.xml\"/>"+stylesRel+"</Relationships>");
             StringBuilder sheet=new StringBuilder("<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">");
             boolean meetingTemplate=meeting&&marker.startsWith("IMS-MEETING-1:");
-            if(report)sheet.append("<sheetViews><sheetView workbookViewId=\"0\"><pane ySplit=\"2\" topLeftCell=\"A3\" activePane=\"bottomLeft\" state=\"frozen\"/></sheetView></sheetViews>");
+            boolean summary=type.equals("MEETING")&&!meetingTemplate;
+            var summaryWidths=summary?columns.stream().map(ImportWorkbook::meetingSummaryWidth).toList():List.<Integer>of();
+            if(report||summary)sheet.append("<sheetViews><sheetView workbookViewId=\"0\"")
+                    .append(summary?" showGridLines=\"0\"":"").append("><pane ySplit=\"2\" topLeftCell=\"A3\" activePane=\"bottomLeft\" state=\"frozen\"/></sheetView></sheetViews>");
             if(meetingTemplate)sheet.append("<sheetViews><sheetView workbookViewId=\"0\" topLeftCell=\"A2\"><selection activeCell=\"A2\" sqref=\"A2\"/></sheetView></sheetViews>");
             if(meeting){
                 // 关闭自动数值转换，手工键入带前导零的员工工号也能保留文本。
-                put(zip,"xl/styles.xml",report?MEETING_REPORT_STYLES:MEETING_STYLES);
+                put(zip,"xl/styles.xml",report||summary?MEETING_REPORT_STYLES:MEETING_STYLES);
                 if(report){sheet.append("<cols>");for(int c=1;c<=columns.size();c++)sheet.append("<col min=\"").append(c).append("\" max=\"").append(c).append("\" width=\"").append(c==7?60:c==1?32:22).append("\" style=\"1\" customWidth=\"1\"/>");sheet.append("</cols>");}
+                else if(summary)appendMeetingSummaryColumns(sheet, summaryWidths);
                 else sheet.append("<cols><col min=\"1\" max=\"").append(columns.size())
                         .append("\" width=\"30\" style=\"1\" customWidth=\"1\"/></cols>");
             }
@@ -155,19 +159,65 @@ public final class ImportWorkbook {
                 // 会议识别码用于导入校验，隐藏技术行并保留旧模板的行号契约。
                 StringBuilder markerRow=new StringBuilder();
                 appendRow(markerRow,1,List.of(marker));
-                sheet.append(meetingTemplate?markerRow.toString().replace("<row ","<row hidden=\"1\" "):report?markerRow.toString().replace("<row ","<row ht=\"48\" customHeight=\"1\" ").replace("<c ","<c s=\"1\" "):markerRow);
+                if(summary) sheet.append(markerRow.toString().replace("<row ","<row ht=\"32\" customHeight=\"1\" ").replace("<c ","<c s=\"5\" "));
+                else sheet.append(meetingTemplate?markerRow.toString().replace("<row ","<row hidden=\"1\" "):report?markerRow.toString().replace("<row ","<row ht=\"48\" customHeight=\"1\" ").replace("<c ","<c s=\"1\" "):markerRow);
             }
-            if(report){StringBuilder header=new StringBuilder();appendRow(header,headerRow,displayHeaders(type,columns));sheet.append(header.toString().replace("<c ","<c s=\"2\" "));}
+            if(report||summary){StringBuilder header=new StringBuilder();appendRow(header,headerRow,displayHeaders(type,columns));sheet.append(header.toString().replace("<c ",summary?"<c s=\"6\" ":"<c s=\"2\" "));}
             else appendRow(sheet,headerRow,displayHeaders(type,columns));
             for(int i=0;i<data.size();i++){
-                Map<String,Object> row=data.get(i);StringBuilder line=report?new StringBuilder():sheet;
-                appendRow(line,i+headerRow+1,columns.stream().map(h->Objects.toString(row.get(h.split("\\|")[0]),"")).toList());
+                Map<String,Object> row=data.get(i);
+                var values=columns.stream().map(h->Objects.toString(row.get(h.split("\\|")[0]),"")).toList();
+                StringBuilder line=report||summary?new StringBuilder():sheet;
+                appendRow(line,i+headerRow+1,values);
                 if(report)sheet.append(line.toString().replace("<c ","<c s=\"1\" "));
+                if(summary){
+                    int height=meetingSummaryHeight(values,summaryWidths);
+                    sheet.append(line.toString().replace("<row ","<row ht=\""+height+"\" customHeight=\"1\" ")
+                            .replace("<c ",i%2==0?"<c s=\"3\" ":"<c s=\"4\" "));
+                }
             }
             sheet.append("</sheetData>");
-            if(report){String last=""+(char)('A'+columns.size()-1);sheet.append("<autoFilter ref=\"A2:").append(last).append(data.size()+2).append("\"/><mergeCells count=\"1\"><mergeCell ref=\"A1:").append(last).append("1\"/></mergeCells>");}
+            if(report||summary){
+                String last=""+(char)('A'+columns.size()-1);
+                if(report) sheet.append("<autoFilter ref=\"A2:").append(last).append(data.size()+2).append("\"/>");
+                sheet.append("<mergeCells count=\"1\"><mergeCell ref=\"A1:").append(last).append("1\"/></mergeCells>");
+            }
             put(zip,"xl/worksheets/sheet1.xml",sheet.append("</worksheet>").toString());zip.finish();return bytes.toByteArray();
         }catch(IOException failure){throw SystemFailure.WORKBOOK_GENERATION_FAILED.fault(failure);}
+    }
+    /** 按字段设置汇总列宽，会议选项改变列位置时正文仍保持足够的阅读宽度。 */
+    private static int meetingSummaryWidth(String column) {
+        return switch (column.split("\\|", 2)[0]) {
+            case "employeeNo", "name" -> 16;
+            case "departmentName", "department", "assignee", "dueAt" -> 22;
+            case "report", "plan", "meetingDecision" -> 64;
+            default -> 28;
+        };
+    }
+
+    /** 列宽采用 Excel 数字字符宽度单位。 */
+    private static void appendMeetingSummaryColumns(StringBuilder sheet, List<Integer> widths) {
+        sheet.append("<cols>");
+        for (int i = 0; i < widths.size(); i++) {
+            sheet.append("<col min=\"").append(i + 1).append("\" max=\"").append(i + 1)
+                    .append("\" width=\"").append(widths.get(i)).append("\" style=\"1\" customWidth=\"1\"/>");
+        }
+        sheet.append("</cols>");
+    }
+
+    /** 按最占空间的单元格预留行高，给中文换行和打印预览中不同的字体度量留出余量。 */
+    private static int meetingSummaryHeight(List<String> values, List<Integer> widths) {
+        int longest = 1;
+        for (int i = 0; i < values.size(); i++) {
+            int available = widths.get(i) - 5;
+            int lines = values.get(i).lines().mapToInt(line -> {
+                int units = line.codePoints().map(c -> c == '\t' ? 4 : c >= 0x2E80 ? 2 : 1).sum();
+                return Math.max(1, (units + available - 1) / available);
+            }).sum();
+            longest = Math.max(longest, lines);
+        }
+        // Excel 每行最多 409 点；达到上限时仍保留单元格的完整文字。
+        return Math.min(409, longest * 17 + (longest > 1 ? 23 : 6));
     }
     /** 会议模板将可填写列设为 Excel 内置文本格式。 */
     private static final String MEETING_STYLES = """
@@ -184,13 +234,33 @@ public final class ImportWorkbook {
     /** 报表使用可读中文字体、换行正文与高对比表头，不改变已有填报模板样式。 */
     private static final String MEETING_REPORT_STYLES="""
             <styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
-              <fonts count="2"><font><sz val="11"/><name val="Microsoft YaHei"/></font><font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Microsoft YaHei"/></font></fonts>
-              <fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF274C77"/><bgColor indexed="64"/></patternFill></fill></fills>
-              <borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>
+              <fonts count="3">
+                <font><sz val="11"/><name val="Microsoft YaHei"/></font>
+                <font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Microsoft YaHei"/></font>
+                <font><b/><sz val="16"/><color rgb="FFFFFFFF"/><name val="Microsoft YaHei"/></font>
+              </fonts>
+              <fills count="6">
+                <fill><patternFill patternType="none"/></fill>
+                <fill><patternFill patternType="gray125"/></fill>
+                <fill><patternFill patternType="solid"><fgColor rgb="FF274C77"/><bgColor indexed="64"/></patternFill></fill>
+                <fill><patternFill patternType="solid"><fgColor rgb="FFF0F7F6"/><bgColor indexed="64"/></patternFill></fill>
+                <fill><patternFill patternType="solid"><fgColor rgb="FF123E46"/><bgColor indexed="64"/></patternFill></fill>
+                <fill><patternFill patternType="solid"><fgColor rgb="FF25666B"/><bgColor indexed="64"/></patternFill></fill>
+              </fills>
+              <borders count="2">
+                <border><left/><right/><top/><bottom/><diagonal/></border>
+                <border><left/><right style="thin"><color rgb="FFDCE9E8"/></right><top/><bottom style="thin"><color rgb="FFDCE9E8"/></bottom><diagonal/></border>
+              </borders>
               <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
-              <cellXfs count="3"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
-              <xf numFmtId="49" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment vertical="top" wrapText="1"/></xf>
-              <xf numFmtId="49" fontId="1" fillId="2" borderId="0" xfId="0" applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf></cellXfs>
+              <cellXfs count="7">
+                <xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
+                <xf numFmtId="49" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment vertical="top" wrapText="1"/></xf>
+                <xf numFmtId="49" fontId="1" fillId="2" borderId="0" xfId="0" applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf>
+                <xf numFmtId="49" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1" applyAlignment="1"><alignment vertical="top" wrapText="1"/></xf>
+                <xf numFmtId="49" fontId="0" fillId="3" borderId="1" xfId="0" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="top" wrapText="1"/></xf>
+                <xf numFmtId="49" fontId="2" fillId="4" borderId="0" xfId="0" applyFont="1" applyFill="1" applyAlignment="1"><alignment horizontal="left" vertical="center" indent="1"/></xf>
+                <xf numFmtId="49" fontId="1" fillId="5" borderId="0" xfId="0" applyFont="1" applyFill="1" applyAlignment="1"><alignment horizontal="left" vertical="center" wrapText="1"/></xf>
+              </cellXfs>
               <cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>
             </styleSheet>
             """;
