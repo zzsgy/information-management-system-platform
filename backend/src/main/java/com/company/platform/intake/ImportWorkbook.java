@@ -133,6 +133,9 @@ public final class ImportWorkbook {
         try(var bytes=new ByteArrayOutputStream();var zip=new ZipOutputStream(bytes)){
             boolean report=type.equals("MEETING_STATUS"),meeting=type.equals("MEETING")||report;
             String stylesType=meeting?"<Override PartName=\"/xl/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml\"/>":"";
+            var pictures = new MeetingPictures();
+            boolean hasPictures = meeting && data.stream().anyMatch(row -> row.values().stream().anyMatch(MeetingPictures.Cell.class::isInstance));
+            if (hasPictures) stylesType += MeetingPictures.CONTENT_TYPES;
             put(zip,"[Content_Types].xml","<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/><Override PartName=\"/xl/worksheets/sheet1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/>"+stylesType+"</Types>");
             put(zip,"_rels/.rels","<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>");
             put(zip,"xl/workbook.xml","<workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><sheets><sheet name=\""+sheetName+"\" sheetId=\"1\" r:id=\"rId1\"/></sheets></workbook>");
@@ -166,12 +169,20 @@ public final class ImportWorkbook {
             else appendRow(sheet,headerRow,displayHeaders(type,columns));
             for(int i=0;i<data.size();i++){
                 Map<String,Object> row=data.get(i);
-                var values=columns.stream().map(h->Objects.toString(row.get(h.split("\\|")[0]),"")).toList();
+                var values = new ArrayList<String>();
+                int pictureHeight = 0;
+                for (int col = 0; col < columns.size(); col++) {
+                    Object cell = row.get(columns.get(col).split("\\|", 2)[0]);
+                    if (cell instanceof MeetingPictures.Cell images) {
+                        pictureHeight = Math.max(pictureHeight, pictures.add(zip, i + headerRow, col, images));
+                        values.add("");
+                    } else values.add(Objects.toString(cell, ""));
+                }
                 StringBuilder line=report||summary?new StringBuilder():sheet;
                 appendRow(line,i+headerRow+1,values);
                 if(report)sheet.append(line.toString().replace("<c ","<c s=\"1\" "));
                 if(summary){
-                    int height=meetingSummaryHeight(values,summaryWidths);
+                    int height=Math.max(pictureHeight, meetingSummaryHeight(values,summaryWidths));
                     sheet.append(line.toString().replace("<row ","<row ht=\""+height+"\" customHeight=\"1\" ")
                             .replace("<c ",i%2==0?"<c s=\"3\" ":"<c s=\"4\" "));
                 }
@@ -182,6 +193,7 @@ public final class ImportWorkbook {
                 if(report) sheet.append("<autoFilter ref=\"A2:").append(last).append(data.size()+2).append("\"/>");
                 sheet.append("<mergeCells count=\"1\"><mergeCell ref=\"A1:").append(last).append("1\"/></mergeCells>");
             }
+            if (hasPictures) pictures.finish(zip, sheet);
             put(zip,"xl/worksheets/sheet1.xml",sheet.append("</worksheet>").toString());zip.finish();return bytes.toByteArray();
         }catch(IOException failure){throw SystemFailure.WORKBOOK_GENERATION_FAILED.fault(failure);}
     }
@@ -190,6 +202,7 @@ public final class ImportWorkbook {
         return switch (column.split("\\|", 2)[0]) {
             case "employeeNo", "name" -> 16;
             case "departmentName", "department", "assignee", "dueAt" -> 22;
+            case "reportImages", "planImages" -> 48;
             case "report", "plan", "meetingDecision" -> 64;
             default -> 28;
         };

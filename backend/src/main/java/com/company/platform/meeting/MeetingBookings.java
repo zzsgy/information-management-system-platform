@@ -756,7 +756,7 @@ public class MeetingBookings {
         Map<String,Object> payload;
         if (markdown) {
             String source = Inputs.text(body, "markdown", 8000);
-            // Excel 使用无图片的文字副本，纪要底稿读取原 Markdown 和图片引用。
+            // 文字预览保留占位，会议纪要和 Excel 导出从 Markdown 还原图片引用。
             String text = source.replaceAll("!\\[[^\\]\\r\\n]*\\]\\((?:inline|feedback)-image/[0-9a-f-]{36}[^)\\r\\n]*\\)", "[图片]");
             payload = Sql.map("markdown", source, "text", text);
         } else if (narrative) {

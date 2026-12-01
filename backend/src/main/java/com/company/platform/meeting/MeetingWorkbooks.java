@@ -2,6 +2,7 @@ package com.company.platform.meeting;
 
 import com.company.platform.*;
 import com.company.platform.intake.ImportWorkbook;
+import com.company.platform.intake.MeetingPictures;
 import com.company.platform.intake.MeetingReportWorkbook;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -56,8 +57,14 @@ public class MeetingWorkbooks {
             columns.addAll(List.of("conclusion|会议结论", "assignee|责任人", "dueAt|截止时间"));
         }
         columns.add("meetingDecision|会议决议");
-        return ImportWorkbook.meetingWorkbook("会议汇总", Objects.toString(meeting.get("subject")), columns,
-                exportRows(id, meeting, materials));
+        var rows = exportRows(id, meeting, materials);
+        for (String field : List.of("report", "plan")) {
+            if (rows.stream().anyMatch(row -> row.containsKey(field + "Images"))) {
+                String label = field.equals("report") ? "上周工作内容" : "本周工作计划";
+                columns.add(columns.indexOf(field + "|" + label) + 1, field + "Images|" + label + "图片");
+            }
+        }
+        return ImportWorkbook.meetingWorkbook("会议汇总", Objects.toString(meeting.get("subject")), columns, rows);
     }
 
     /** 按一位填报人归档。新增邀请与材料写入一起提交，预检只返回待确认变化。 */
@@ -241,7 +248,7 @@ public class MeetingWorkbooks {
             switch (material.get("kind").toString()) {
                 case "REPORT", "WEEKLY_PLAN" -> {
                     var line = employeeRows.computeIfAbsent(author.get("employeeNo"), key -> new LinkedHashMap<>(author));
-                    line.put("REPORT".equals(material.get("kind")) ? "report" : "plan", value(payload, "text"));
+                    exportNarrative(line, material, payload);
                 }
                 case "TOPICS" -> { }
                 case "COORDINATION" -> {
@@ -313,6 +320,35 @@ public class MeetingWorkbooks {
         if (decision != null && !decision.isBlank()) output.add(Sql.map("meetingDecision", exportText(decision)));
         return output;
     }
+
+    /** 按正文出现顺序嵌入本份材料的图片，同一张图被多次引用时共用一个图号。 */
+    private void exportNarrative(Map<String, Object> line, Map<String, Object> material, JsonNode payload) {
+        String field = "REPORT".equals(material.get("kind")) ? "report" : "plan";
+        line.put(field, value(payload, "text"));
+        var references = IMAGE_REFERENCE.matcher(value(payload, "markdown"));
+        if (!references.find()) return;
+        var available = new HashMap<String, InlineImages.Image>();
+        for (var image : db.rows("""
+                SELECT image_key, media_type, image_bytes FROM portal.meeting_material_image
+                WHERE attendee_id=? AND kind=?
+                """, material.get("attendee_id"), material.get("kind"))) {
+            available.put(image.get("image_key").toString(), new InlineImages.Image(
+                    (String) image.get("media_type"), (byte[]) image.get("image_bytes")));
+        }
+        var pictures = new LinkedHashMap<String, InlineImages.Image>();
+        var numbers = new HashMap<String, Integer>();
+        String text = references.replaceAll(match -> {
+            String key = match.group(1);
+            if (!available.containsKey(key)) return "[图片缺失]";
+            pictures.putIfAbsent(key, available.get(key));
+            return "〔图" + numbers.computeIfAbsent(key, unused -> pictures.size()) + "〕";
+        });
+        line.put(field, text);
+        if (!pictures.isEmpty()) line.put(field + "Images", new MeetingPictures.Cell(List.copyOf(pictures.values())));
+    }
+
+    private static final java.util.regex.Pattern IMAGE_REFERENCE = java.util.regex.Pattern.compile(
+            "!\\[[^\\]\\r\\n]*\\]\\((?:inline|feedback)-image/([0-9a-f-]{36})[^)\\r\\n]*\\)");
 
     /** 同一人多项协调按相同序号展示。空字段跳过其文字，后续事项保留原序号。 */
     private static void appendCoordinationColumns(Map<String, Object> row, List<Map<String, Object>> items) {
