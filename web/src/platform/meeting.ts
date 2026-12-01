@@ -118,6 +118,8 @@ export interface MeetingDetail extends MeetingSummary {
   attendees: MeetingAttendee[];
   minutes: {
     materialsText: string | null;
+    /** Markdown 汇总引用已提交的原图，旧纪要沿用原有正文。 */
+    materialsMarkdown?: string | null;
     materialTables?: MeetingMaterial[];
     summaryTypes?: MaterialKind[];
     notes?: string | null;

@@ -11,6 +11,8 @@ const props = defineProps<{
   imageBase?: string;
   imageKeys?: string[];
   numbered?: boolean;
+  /** 纪要只允许引用当前详情已授权的原材料图片。 */
+  imageReferences?: ReadonlyMap<string, string>;
 }>();
 
 /** 预览本地图片，已上传的图片从正文对应的鉴权地址读取。 */
@@ -27,6 +29,7 @@ const rendered = computed(() =>
       );
     },
     props.numbered,
+    props.imageReferences,
   ),
 );
 </script>

@@ -15,11 +15,13 @@ const renderImage = markdown.renderer.rules.image!;
 /** 只渲染当前消息的内联截图，外部图片降级为替代文本。 */
 markdown.renderer.rules.image = (tokens, index, options, context, renderer) => {
   const token = tokens[index]!;
-  const id = imageReference.exec(String(token.attrGet("src") ?? ""))?.[1];
+  const source = String(token.attrGet("src") ?? "");
+  const id = imageReference.exec(source)?.[1];
   const imageUrl = context?.imageUrl as
     | ((id: string) => string | undefined)
     | undefined;
-  const url = id && imageUrl?.(id);
+  const references = context?.imageReferences as ReadonlyMap<string, string> | undefined;
+  const url = (id && imageUrl?.(id)) || references?.get(source);
   if (!url) return markdown.utils.escapeHtml(token.content);
   token.attrSet("src", url);
   token.attrSet("loading", "lazy");
@@ -31,9 +33,11 @@ export function renderMarkdownWithImages(
   value: string,
   imageUrl: (id: string) => string | undefined,
   numbered = false,
+  imageReferences?: ReadonlyMap<string, string>,
 ) {
   return markdown.render(numbered ? normalizeMarkdownNumbering(value) : value, {
     imageUrl,
+    imageReferences,
   });
 }
 

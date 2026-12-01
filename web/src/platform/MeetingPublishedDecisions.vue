@@ -56,6 +56,7 @@ async function save() {
         label="会议决议"
         :rows="4"
         :limit="4100000"
+        tables
         :disabled="busy"
       />
       <p v-if="error" class="form-error" role="alert">{{ error }}</p>
@@ -71,7 +72,7 @@ async function save() {
         <button type="submit" class="primary" :disabled="busy">保存决议</button>
       </div>
     </form>
-    <RichTextView v-else-if="value" :value="value" />
+    <RichTextView v-else-if="value" :value="value" tables />
     <p v-else>暂无会议决议。</p>
   </section>
 </template>

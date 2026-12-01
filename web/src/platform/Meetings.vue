@@ -9,6 +9,7 @@ import MeetingEditor from "./MeetingEditor.vue";
 import MeetingMaterialSummary from "./MeetingMaterialSummary.vue";
 import MeetingMaterialForm from "./MeetingMaterialForm.vue";
 import MeetingNarrativeView from "./MeetingNarrativeView.vue";
+import MeetingMinutesMaterial from "./MeetingMinutesMaterial.vue";
 import MeetingMinutes from "./MeetingMinutes.vue";
 import MeetingLiveDecision from "./MeetingLiveDecision.vue";
 import MeetingPublishedDecisions from "./MeetingPublishedDecisions.vue";
@@ -1070,7 +1071,7 @@ function replyLabel(reply?: string) {
           />
           <section v-else-if="detail.liveDecisions && !detail.minutes?.publishedAt" class="flow-dialog-section">
             <h3>会议决议</h3>
-            <RichTextView class="meeting-text" :value="detail.liveDecisions" />
+            <RichTextView class="meeting-text" :value="detail.liveDecisions" tables />
           </section>
           <MeetingMinutes
             v-if="detail.canWriteMinutes && options"
@@ -1101,10 +1102,8 @@ function replyLabel(reply?: string) {
                 : undefined"
               @saved="reloadDetail"
             />
-            <template v-if="detail.minutes.materialsText">
-              <h3>会前材料汇总</h3>
-              <RichTextView class="meeting-text" :value="detail.minutes.materialsText" />
-            </template>
+            <MeetingMinutesMaterial :meeting="detail" :legacy="detail.minutes.materialsText"
+              :markdown="detail.minutes.materialsMarkdown" />
             <template v-if="detail.minutes.notes">
               <h3>会议记录</h3>
               <RichTextView class="meeting-text" :value="detail.minutes.notes" />
@@ -1118,7 +1117,7 @@ function replyLabel(reply?: string) {
               @saved="reloadDetail" />
             <template v-else-if="detail.minutes.decisions">
               <h3>会议决议</h3>
-              <RichTextView class="meeting-text" :value="detail.minutes.decisions" />
+              <RichTextView class="meeting-text" :value="detail.minutes.decisions" tables />
             </template>
             <template v-if="detail.minutes.items?.length">
               <h3>拟分派事项</h3>

@@ -756,7 +756,7 @@ public class MeetingBookings {
         Map<String,Object> payload;
         if (markdown) {
             String source = Inputs.text(body, "markdown", 8000);
-            // 现有 Excel 导出和纪要底稿保留文字，图片在会议材料内按权限查看。
+            // Excel 使用无图片的文字副本，纪要底稿读取原 Markdown 和图片引用。
             String text = source.replaceAll("!\\[[^\\]\\r\\n]*\\]\\((?:inline|feedback)-image/[0-9a-f-]{36}[^)\\r\\n]*\\)", "[图片]");
             payload = Sql.map("markdown", source, "text", text);
         } else if (narrative) {
@@ -996,7 +996,10 @@ public class MeetingBookings {
                     ? draftDecisions(row, saved.get("decisions") == null ? row.get("live_decisions") : saved.get("decisions")) : saved.get("decisions"),
                     "publishedAt", row.get("minutes_published_at"), "reportsShared", reportsShared);
             // 旧纪要没有汇报开关，保留已发布的摘要；新纪要的汇报正文和摘要统一受控。
-            if (full || (legacy && (reportsShared || !shared.has("REPORT")))) result.put("materialsText", saved.get("materialsText"));
+            if (full || (legacy && (reportsShared || !shared.has("REPORT")))) {
+                result.put("materialsText", saved.get("materialsText"));
+                if (saved.containsKey("materialsMarkdown")) result.put("materialsMarkdown", saved.get("materialsMarkdown"));
+            }
             var tables = Crypto.JSON.valueToTree(saved.containsKey("materialTables") ? saved.get("materialTables") : minuteTables(meeting));
             var combined = (tools.jackson.databind.node.ArrayNode) tables;
             addedCoordinationTables(row).forEach(table -> combined.add((JsonNode) Crypto.JSON.valueToTree(table)));
@@ -1049,9 +1052,10 @@ public class MeetingBookings {
         }
         if (!"AWAITING_MINUTES".equals(row.get("state"))) return null;
         var sections = new ArrayList<String>();
+        var markdownSections = new ArrayList<String>();
         for (var person : attendees) {
             var materials = db.rows("""
-                    SELECT kind,payload->>'text' AS text,payload->'author'->>'department' AS department,
+                    SELECT kind,payload->>'text' AS text,payload->>'markdown' AS markdown,payload->'author'->>'department' AS department,
                            payload->>'weeklyWorkbook' AS weekly_workbook FROM portal.meeting_material
                     WHERE attendee_id=? AND kind IN ('REPORT','WEEKLY_PLAN') ORDER BY kind
                     """, person.get("id"));
@@ -1061,13 +1065,25 @@ public class MeetingBookings {
                     .map(item -> item.get("department")).findFirst().orElse(null);
             lines.add((department == null ? "" : department + " · ") + person.get("name") + "（" + person.get("employee_no") + "）");
             if (person.get("report") != null) lines.add("汇报 " + FormattedText.preview((String) person.get("report")));
-            for (var material : materials)
-                lines.add(("REPORT".equals(material.get("kind")) ? "工作汇报 " : "本周计划 ") + material.get("text"));
+            var markdownLines = new ArrayList<>(lines);
+            for (var material : materials) {
+                String label = "REPORT".equals(material.get("kind")) ? "工作汇报" : "本周计划";
+                lines.add(label + " " + material.get("text"));
+                String markdown = Objects.toString(material.get("markdown"), "");
+                // 相同图片标识可以由不同员工使用，纪要引用需要同时绑定原材料归属和类型。
+                String reference = "meeting-material-image/" + person.get("id") + "/" + material.get("kind") + "/";
+                String body = markdown.isEmpty() ? Objects.toString(material.get("text"), "")
+                        : markdown.replaceAll("(!\\[[^\\]\\r\\n]*\\]\\()(?:inline|feedback)-image/([0-9a-f-]{36})(?=[)\\s])",
+                                "$1" + reference + "$2");
+                markdownLines.add(label + "\n\n" + body);
+            }
             sections.add(String.join("\n", lines));
+            markdownSections.add(String.join("\n\n", markdownLines));
         }
         var tables = new ArrayList<>(minuteTables(meeting));
         tables.addAll(addedCoordinationTables(row));
-        return Sql.map("materialsText", String.join("\n\n", sections), "decisions", draftDecisions(row, row.get("live_decisions")), "notes", row.get("live_notes"),
+        return Sql.map("materialsText", String.join("\n\n", sections), "materialsMarkdown", String.join("\n\n", markdownSections),
+                "decisions", draftDecisions(row, row.get("live_decisions")), "notes", row.get("live_notes"),
                 "publishedAt", null, "items", List.of(), "summaryTypes", summaryTypes(row, Crypto.JSON.valueToTree(tables)), "materialTables", tables);
     }
 

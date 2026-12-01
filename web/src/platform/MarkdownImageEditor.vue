@@ -17,14 +17,18 @@ const props = defineProps<{
   numbered?: boolean;
   imageBase?: string;
   imageKeys?: string[];
+  /** 纪要汇总可引用原材料，但不在摘要里重新上传附件。 */
+  referencesOnly?: boolean;
+  imageReferences?: ReadonlyMap<string, string>;
+  initialPreview?: boolean;
 }>();
 const content = defineModel<string>({ required: true });
-const images = defineModel<MarkdownImageDraft[]>("images", { required: true });
-const preparing = defineModel<boolean>("preparing", { required: true });
+const images = defineModel<MarkdownImageDraft[]>("images", { default: () => [] });
+const preparing = defineModel<boolean>("preparing", { default: false });
 const editorId = useId();
 const editor = ref<HTMLTextAreaElement>();
 const chooser = ref<HTMLInputElement>();
-const previewing = ref(false);
+const previewing = ref(props.initialPreview ?? false);
 const autoNumbering = ref(true);
 const error = ref("");
 const maxImages = 3;
@@ -102,6 +106,7 @@ async function addImages(files: File[]) {
 }
 
 function paste(event: ClipboardEvent) {
+  if (props.referencesOnly) return;
   const files = Array.from(event.clipboardData?.files ?? []).filter((file) =>
     file.type.startsWith("image/"),
   );
@@ -186,6 +191,7 @@ function numberList(event: KeyboardEvent) {
           自动编号
         </button>
         <button
+          v-if="!referencesOnly"
           type="button"
           class="text-button markdown-add-image"
           :disabled="disabled || preparing"
@@ -197,6 +203,7 @@ function numberList(event: KeyboardEvent) {
           {{ numbered ? "添加图片" : "添加截图" }}
         </button>
         <input
+          v-if="!referencesOnly"
           ref="chooser"
           type="file"
           accept="image/png,image/jpeg"
@@ -226,12 +233,14 @@ function numberList(event: KeyboardEvent) {
           :image-base="imageBase"
           :image-keys="imageKeys"
           :numbered="numbered"
+          :image-references="imageReferences"
         />
         <p v-else class="muted">还没有内容可预览。</p>
       </div>
     </div>
     <p :id="editorId + '-help'" class="muted markdown-image-editor-help">
-      支持 Markdown 和直接粘贴图片，最多 3 张 PNG 或 JPEG，每张不超过 2 MB。
+      <template v-if="referencesOnly">支持 Markdown。切换到预览可查看会前材料的原图。</template>
+      <template v-else>支持 Markdown 和直接粘贴图片，最多 3 张 PNG 或 JPEG，每张不超过 2 MB。</template>
       <template v-if="numbered"
         >回车续号，Tab 增加一级，Shift+Tab 返回上一级。</template
       >

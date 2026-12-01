@@ -2,6 +2,8 @@
 import { computed, reactive, ref, watch } from "vue";
 import { api } from "./api";
 import RichTextEditor from "./RichTextEditor.vue";
+import MeetingMinutesMaterial from "./MeetingMinutesMaterial.vue";
+import { richMarkup } from "./formattedText";
 import MeetingTrackersPicker from "./MeetingTrackersPicker.vue";
 import {
   meetingDateInput,
@@ -16,8 +18,14 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{ saved: [published: boolean] }>();
 const draft = props.meeting.minutes;
+/** 历史富文本继续用原格式编辑，旧纯文本可直接作为 Markdown 输入。 */
+function initialMarkdown(value: MeetingDetail["minutes"]) {
+  const text = value?.materialsText ?? "";
+  return value?.materialsMarkdown ?? (richMarkup(text) === undefined ? text : undefined);
+}
 const minutes = reactive({
   materialsText: draft?.materialsText ?? "",
+  materialsMarkdown: initialMarkdown(draft),
   notes: draft?.notes ?? draft?.summary ?? "",
   decisions: draft?.decisions ?? "",
   noteReaderIds: draft?.noteReaderIds ?? [],
@@ -27,6 +35,9 @@ const minutes = reactive({
 /** 补录后刷新自动生成的材料内容，发起人已经编辑的正文继续保留。 */
 watch(() => props.meeting.minutes?.materialsText, (content, previous) => {
   if (minutes.materialsText === (previous ?? "")) minutes.materialsText = content ?? "";
+});
+watch(() => initialMarkdown(props.meeting.minutes), (value, previous) => {
+  if (minutes.materialsMarkdown === previous) minutes.materialsMarkdown = value;
 });
 watch(() => props.meeting.minutes?.decisions, (value, previous) => {
   if (minutes.decisions === (previous ?? "")) minutes.decisions = value ?? "";
@@ -112,8 +123,11 @@ async function save(submit: boolean) {
 <template>
   <form class="meeting-section minutes-panel" @submit.prevent="save(publish)">
     <h2>会议纪要底稿</h2>
-    <RichTextEditor v-model="minutes.materialsText" label="会前材料汇总" :rows="7" :limit="4100000" />
-    <RichTextEditor v-model="minutes.decisions" label="会议决议" :rows="3" :limit="4100000"
+    <MeetingMinutesMaterial :meeting="meeting" :legacy="minutes.materialsText"
+      :markdown="minutes.materialsMarkdown" editable
+      @update:legacy="minutes.materialsText = $event ?? ''"
+      @update:markdown="minutes.materialsMarkdown = $event ?? undefined" />
+    <RichTextEditor v-model="minutes.decisions" label="会议决议" :rows="3" :limit="4100000" tables
       :required="publish && !meeting.coordinationResults?.length" />
     <fieldset v-if="meeting.shareAll == null" class="meeting-fieldset">
       <legend>发布后的共享范围</legend>

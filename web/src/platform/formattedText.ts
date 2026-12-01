@@ -2,9 +2,10 @@
 const header = "IMS-RICH-1\n";
 const formatTags = new Set(["B", "STRONG", "I", "EM", "U", "UL", "OL"]);
 const allowed = new Set([...formatTags, "P", "DIV", "BR", "LI"]);
+const tableTags = new Set(["TABLE", "THEAD", "TBODY", "TFOOT", "TR", "TH", "TD"]);
 
 /** 从惰性模板重建基础格式，既不复制属性，也不加载外部资源。 */
-export function reportMarkup(html: string) {
+export function reportMarkup(html: string, tables = false) {
   const source = document.createElement("template");
   source.innerHTML = html;
   const result = document.createElement("div");
@@ -13,7 +14,7 @@ export function reportMarkup(html: string) {
       parent.append(document.createTextNode(node.textContent ?? ""));
     } else if (node instanceof Element) {
       if (["SCRIPT", "STYLE", "TEMPLATE"].includes(node.tagName)) return;
-      const target = allowed.has(node.tagName)
+      const target = (allowed.has(node.tagName) || (tables && tableTags.has(node.tagName)))
         ? document.createElement(node.tagName)
         : parent;
       if (target !== parent) parent.append(target);
@@ -28,9 +29,9 @@ function htmlStart(value: string) {
   return value.startsWith(header) ? value.indexOf("\n", header.length) + 1 : 0;
 }
 
-export function richMarkup(value: string): string | undefined {
+export function richMarkup(value: string, tables = false): string | undefined {
   const start = htmlStart(value);
-  return start ? reportMarkup(value.slice(start)) : undefined;
+  return start ? reportMarkup(value.slice(start), tables) : undefined;
 }
 
 export function plainPreview(value: string): string {
@@ -39,10 +40,10 @@ export function plainPreview(value: string): string {
 }
 
 /** 有实际格式才使用富文本封装，普通输入和旧客户端共用原字段契约。 */
-export function formattedText(text: string, html: string) {
+export function formattedText(text: string, html: string, tables = false) {
   if (!text.trim()) return "";
-  const markup = reportMarkup(html);
-  if (!/<(?:b|strong|i|em|u|ul|ol)>/i.test(markup)) return text;
+  const markup = reportMarkup(html, tables);
+  if (!/<(?:b|strong|i|em|u|ul|ol|table)>/i.test(markup)) return text;
   const preview = text.trim().replace(/\s+/g, " ").slice(0, 120);
   return header + preview + "\n" + markup;
 }

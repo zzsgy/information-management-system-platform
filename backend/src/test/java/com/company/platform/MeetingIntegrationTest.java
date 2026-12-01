@@ -944,6 +944,34 @@ class MeetingIntegrationTest {
         bookings.materials(employee, id, request(), Map.of("kind", "REPORT", "markdown", "已移除图片"));
         assertEquals(404, assertThrows(ApiFault.class,
                 () -> bookings.materialImage(organizer, id, attendeeId, "REPORT", image)).status);
+
+        // 结会时从原材料生成正文，同一上传标识在两种材料里也能找到各自的图片。
+        for (String kind : List.of("REPORT", "WEEKLY_PLAN"))
+            bookings.materials(employee, id, request(), Map.of("kind", kind, "markdown", markdown, "images", List.of(upload)));
+        bookings.start(organizer, id, request());
+        bookings.end(organizer, id, request());
+        var completed = bookings.detail(organizer, id);
+        var draft = (Map<?, ?>) completed.get("minutes");
+        String summary = draft.get("materialsMarkdown").toString();
+        for (String kind : List.of("REPORT", "WEEKLY_PLAN"))
+            assertTrue(summary.contains("![图片](meeting-material-image/" + attendeeId + "/" + kind + "/" + image + ")"));
+        assertFalse(summary.contains("inline-image/"));
+        int version = ((Number) completed.get("rowVersion")).intValue();
+        String decision = "IMS-RICH-1\n按期办理\n<table><tbody><tr><td>按期办理</td></tr></tbody></table>";
+        followUp.saveMinutes(organizer, id, request(), version,
+                Map.of("materialsMarkdown", summary, "decisions", decision, "publish", false));
+        assertEquals(summary, ((Map<?, ?>) bookings.detail(organizer, id).get("minutes")).get("materialsMarkdown"));
+        followUp.saveMinutes(organizer, id, request(), version + 1,
+                Map.of("materialsMarkdown", summary, "decisions", decision, "publish", true));
+        var published = (Map<?, ?>) bookings.detail(otherInvitee, id).get("minutes");
+        assertEquals(summary, published.get("materialsMarkdown"));
+        assertEquals(decision, published.get("decisions"));
+        assertArrayEquals(png.toByteArray(), bookings.materialImage(otherInvitee, id, attendeeId, "WEEKLY_PLAN", image).bytes());
+        db.update("UPDATE portal.meeting_booking SET share_all=false WHERE id=?", id);
+        var unshared = (Map<?, ?>) bookings.detail(otherInvitee, id).get("minutes");
+        assertFalse(unshared.containsKey("materialsMarkdown"));
+        assertEquals(404, assertThrows(ApiFault.class,
+                () -> bookings.materialImage(otherInvitee, id, attendeeId, "REPORT", image)).status);
     }
 
     @Test

@@ -37,7 +37,7 @@ public class MeetingFollowUp {
     /** 发起人结束会议后编辑底稿；发布须填写决议，未开启跟踪时随发布办结。 */
     @Transactional
     public void saveMinutes(Actor actor, UUID id, UUID request, int version, Map<String, Object> body) {
-        Inputs.only(body, "materialsText", "decisions", "notes", "noteReaderIds", "shareReports", "shareTopics", "shareCoordination", "items", "coordinationTrackers", "publish");
+        Inputs.only(body, "materialsText", "materialsMarkdown", "decisions", "notes", "noteReaderIds", "shareReports", "shareTopics", "shareCoordination", "items", "coordinationTrackers", "publish");
         String materials = MeetingBookings.optional(body, "materialsText", 4_100_000);
         boolean publish = MeetingBookings.flag(body, "publish", false);
         String decisions = MeetingBookings.optional(body, "decisions", 4_100_000);
@@ -77,6 +77,9 @@ public class MeetingFollowUp {
         var draft = Sql.map("materialsText", materials, "decisions", decisions, "notes", notes,
                 "items", publish ? List.of() : items.stream().map(item -> Sql.map("content", item.content(),
                         "trackers", bookings.trackerOptions(item.assignees()), "dueAt", item.due().toString())).toList());
+        // 区分旧纪要与主动清空的新 Markdown 汇总，避免已删除的内容重新出现。
+        if (body.containsKey("materialsMarkdown"))
+            draft.put("materialsMarkdown", Objects.toString(MeetingBookings.optional(body, "materialsMarkdown", 4_100_000), ""));
         if (!publish) draft.put("coordinationTrackers", extra.entrySet().stream()
                 .map(entry -> Sql.map("key", entry.getKey(), "trackers", bookings.trackerOptions(entry.getValue()))).toList());
         if (meeting.get("share_all") == null) addLegacySharing(id, body, draft);

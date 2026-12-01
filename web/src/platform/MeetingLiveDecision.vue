@@ -68,7 +68,7 @@ defineExpose({ flush });
 
 <template>
   <section class="flow-dialog-section">
-    <RichTextEditor v-model="decisions" label="会议决议" :rows="7" :limit="4100000"
+    <RichTextEditor v-model="decisions" label="会议决议" :rows="7" :limit="4100000" tables
       :disabled="disabled" @update:model-value="scheduleSave" />
     <p v-if="error" role="alert" class="form-error">
       {{ error }}
