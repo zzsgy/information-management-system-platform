@@ -306,8 +306,8 @@ button:disabled {
   padding-top: 28px;
   padding-bottom: 28px;
 }
-/* 两种导航共用首页宽度；在侧栏模式下，页边距按剩余工作区计算。 */
-.platform-shell.workspace-home {
+/* 顶部卡片首页居中显示，固定侧栏下的首页沿导航边缘对齐。 */
+.platform-shell.workspace-home:not(.with-workspace-sidebar) {
   --workspace-width: clamp(1280px, 70vw, 1536px);
   --page-gutter: max(clamp(14px, 2.5vw, 36px), calc((100% - var(--workspace-width)) / 2));
 }
@@ -808,14 +808,12 @@ html,
 @media (min-width: 761px) {
   .platform-shell.with-workspace-sidebar {
     --workspace-rail: clamp(170px, 13vw, 222px);
+    --page-gutter: clamp(14px, 1.1vw, 22px);
     display: flex;
     flex-direction: column;
     min-width: 0;
     min-height: 100dvh;
     padding-inline-start: var(--workspace-rail);
-  }
-  .platform-shell.with-workspace-sidebar:not(.workspace-home) {
-    --page-gutter: clamp(14px, 1.1vw, 22px);
   }
 
   .platform-shell.with-workspace-sidebar > .topbar {

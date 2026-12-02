@@ -51,6 +51,7 @@ defineProps<{
       <div
         v-if="activeModule === item.code && groups.length"
         class="workspace-subnav"
+        :class="{ 'management-subnav': item.code === 'management' }"
         :aria-label="item.name + '子模块'"
       >
         <section v-for="group in groups" :key="group.name">
@@ -60,8 +61,10 @@ defineProps<{
             :key="child.code"
             :href="'#/' + child.code"
             :aria-current="child.code === activeRoute ? 'page' : undefined"
-            >{{ child.name }}</a
           >
+            {{ child.name }}
+            <Icon v-if="group.name" name="chevron" :size="14" />
+          </a>
         </section>
       </div>
     </template>
@@ -153,12 +156,6 @@ defineProps<{
   border-left: 1px solid var(--line);
 }
 
-.workspace-subnav h2 {
-  color: var(--text-secondary);
-  font-size: 11px;
-  margin: 8px 6px 4px;
-}
-
 .workspace-subnav a {
   display: block;
   padding: 6px;
@@ -179,6 +176,56 @@ defineProps<{
   outline-offset: 2px;
 }
 
+/* 分组标题用短线分层，可进入的页面用箭头标识。 */
+.management-subnav {
+  display: grid;
+  gap: 12px;
+  margin: 4px 0 6px 9px;
+  padding: 0;
+  border: 0;
+}
+
+.management-subnav h2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 8px 4px;
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.5;
+  font-weight: 700;
+}
+
+.management-subnav h2::after {
+  content: "";
+  flex: 1;
+  border-top: 1px solid var(--line);
+}
+
+.management-subnav a {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-height: 36px;
+  padding: 6px 8px 6px 14px;
+  border-radius: 6px;
+  font-size: 15px;
+  line-height: 1.45;
+  font-weight: 500;
+  text-decoration: none;
+}
+
+.management-subnav a .p-icon {
+  flex: none;
+  color: var(--text-secondary);
+}
+
+.management-subnav a[aria-current="page"] {
+  box-shadow: inset 3px 0 var(--brand);
+  font-weight: 650;
+}
+
 @media (max-width: 760px) {
   .workspace-sidebar {
     margin: 12px var(--page-gutter) 0;
@@ -196,6 +243,14 @@ defineProps<{
     display: flex;
     flex-wrap: wrap;
     gap: 8px;
+  }
+
+  .management-subnav {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr));
+    align-items: start;
+    gap: 12px;
+    margin-inline: 0;
   }
 }
 </style>
