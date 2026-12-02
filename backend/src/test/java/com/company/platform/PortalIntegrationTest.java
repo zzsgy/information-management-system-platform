@@ -28,7 +28,7 @@ import static org.junit.jupiter.api.Assertions.*;
 @SpringBootTest(classes=PlatformApplication.class,webEnvironment=SpringBootTest.WebEnvironment.RANDOM_PORT,properties={"spring.config.name=platform","server.address=127.0.0.1","server.ssl.enabled=false","platform.messaging.schedule-enabled=false","platform.notifications.schedule-enabled=false","platform.file-worker.enabled=false","platform.scan-intake.worker-enabled=false","platform.borrow-lifecycle.enabled=false"})
 class PortalIntegrationTest {
     /** 在创建Spring上下文前限制新库端口，避免误接现有预览或业务库。 */
-    @DynamicPropertySource static void guard(DynamicPropertyRegistry registry){String url=System.getenv("IMS_PLATFORM_DB_URL");if(url==null||!url.matches("jdbc:postgresql://127\\.0\\.0\\.1:(55462|55448)/ims_platform_dev_[0-9]+"))throw new IllegalStateException("仅允许首页专项隔离库");}
+    @DynamicPropertySource static void guard(DynamicPropertyRegistry registry){String url=System.getenv("IMS_PLATFORM_DB_URL");if(url==null||!url.matches("jdbc:postgresql://127\\.0\\.0\\.1:(55462|55448|55514)/ims_platform_dev_[0-9]+"))throw new IllegalStateException("仅允许首页专项隔离库");}
     @Autowired Sql db;@Autowired IdentityService identity;@Autowired PortalContent content;@Autowired PortalWork work;@Autowired Commands commands;@Autowired WorkflowEngine workflow;@Autowired PlatformTransactionManager manager;
     /** 每例独立员工与部门，测试不覆盖已有记录。 */
     private Actor admin,employee,other,editor;private UUID department,otherDepartment;private final Map<UUID,String> passwords=new HashMap<>();
@@ -238,6 +238,51 @@ class PortalIntegrationTest {
         assertEquals(true,rows.getFirst().get("viewed"));
         assertEquals(false,rows.get(1).get("viewed"));
         assertFalse(rows.getFirst().containsKey("body"));
+    }
+
+    /** 按版签收保留旧名单及时刻，旧页面不能为新正文签收。 */
+    @Test void publisherChoosesSignatureRoundAndHistoricalRosterSurvivesTransfers() {
+        var body=announcementBody();
+        body.put("category","制度通知");
+        body.put("requireSignature",true);
+        var published=create(body);
+        UUID id=(UUID)published.get("id");
+        assertEquals(true,content.announcement(employee,id,false).get("signatureRequired"));
+        assertEquals(content.announcement(editor,id,true).get("signatureRequired"),published.get("signatureRequired"));
+        content.confirmAnnouncementRead(employee,id,1);
+        var first=content.announcementReadership(editor,id,Map.of("version","1","status","READ"),true);
+        assertEquals(1L,first.get("readCount"));
+        body.put("body","修订说明");
+        body.put("requireSignature",false);
+        save(context(editor,"PORTAL_ANNOUNCEMENT",id,"SAVE_ANNOUNCEMENT",1),id,body);
+        assertEquals(true,content.announcement(employee,id,false).get("viewed"));
+        body.put("requireSignature",true);
+        save(context(editor,"PORTAL_ANNOUNCEMENT",id,"SAVE_ANNOUNCEMENT",2),id,body);
+        assertEquals(false,content.announcement(employee,id,false).get("viewed"));
+        status(409,()->content.confirmAnnouncementRead(employee,id,2));
+        content.confirmAnnouncementRead(employee,id,3);
+        db.update("UPDATE iam.user_account SET department_id=? WHERE id=?",otherDepartment,employee.userId());
+        assertEquals(items(first),items(content.announcementReadership(editor,id,Map.of("version","1","status","READ"),true)));
+        var latest=content.announcementReadership(editor,id,Map.of("status","READ"),true);
+        assertEquals(3,latest.get("version"));
+        assertEquals(3,items(latest).getFirst().get("confirmedVersion"));
+        var newcomer=employee(department,null);
+        assertEquals(false,content.announcement(newcomer,id,false).get("signatureRequired"));
+        content.confirmAnnouncementRead(newcomer,id,3);
+        assertEquals(latest,content.announcementReadership(editor,id,Map.of("status","READ"),true));
+        status(404,()->content.announcementReadership(other,id,Map.of("version","1"),false));
+        body.put("category","公司动态");
+        body.put("requireSignature",false);
+        save(context(editor,"PORTAL_ANNOUNCEMENT",id,"SAVE_ANNOUNCEMENT",3),id,body);
+        assertEquals(false,content.announcement(editor,id,false).get("signatureRequired"));
+        assertEquals(true,content.announcement(newcomer,id,false).get("viewed"));
+        content.confirmAnnouncementRead(editor,id,4);
+        assertEquals(0,content.announcementReadership(editor,id,Map.of("status","READ"),true).get("version"));
+        assertEquals(items(latest),items(content.announcementReadership(editor,id,Map.of("version","3","status","READ"),true)));
+        body.put("category","制度通知");
+        save(context(editor,"PORTAL_ANNOUNCEMENT",id,"SAVE_ANNOUNCEMENT",4),id,body);
+        assertEquals(0,content.announcement(editor,id,false).get("ackVersion"));
+        assertEquals(true,content.announcement(editor,id,false).get("hasSignatureHistory"));
     }
 
     /** 统计与员工列表共用首次确认记录，人员范围在筛选、分页和计数前生效。 */

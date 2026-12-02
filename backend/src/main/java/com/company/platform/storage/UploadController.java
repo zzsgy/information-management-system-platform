@@ -16,6 +16,11 @@ public class UploadController {
     /** 创建上传会话；需要本人会话、领域上传授权和实时写保护。 */
     @PostMapping("/storage/upload-sessions") @ResponseStatus(HttpStatus.CREATED)
     public Map<String,Object> create(@RequestBody Map<String,Object> body,HttpServletRequest request) { return ok(uploads.create(actor(request),body,operation(request),id(request)),request); }
+    /** 公盘待办仅返回当前员工仍可续办的上传记录。 */
+    @GetMapping("/drive/uploads/pending")
+    public Map<String,Object> pending(@RequestParam(defaultValue="1") String page,HttpServletRequest request) {
+        return ok(uploads.drivePending(actor(request),Inputs.integer(page,1,1,100000)),request);
+    }
     /** 读取本人会话和已收分片序号；不能读取内部路径或原件。 */
     @GetMapping("/storage/upload-sessions/{uploadId}")
     public Map<String,Object> get(@PathVariable String uploadId,HttpServletRequest request) { return ok(uploads.get(actor(request),Inputs.uuid(uploadId)),request); }

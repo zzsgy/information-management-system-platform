@@ -27,7 +27,8 @@ public class Commands {
     @SuppressWarnings("unchecked")
     public Map<String,Object> run(Context ctx,Map<String,Object> body,String type,UUID target,String action,
             Runnable authorize,Supplier<Map<String,Object>> mutation,Function<UUID,Map<String,Object>> replay) {
-        db.rows("SELECT pg_advisory_xact_lock(61427002)");
+        // 公告已经锁定操作人、公告行及引用的部门；各部门的批量导入不应阻塞无关公告发布。
+        if (!"PORTAL_ANNOUNCEMENT".equals(type)) db.rows("SELECT pg_advisory_xact_lock(61427002)");
         identity.lockActor(ctx.actor()); authorize.run();
         String key=ctx.route()+":"+ctx.operation();
         String digest=Crypto.hash(Crypto.json(Sql.map("body",body,"expectedVersion",ctx.version())));

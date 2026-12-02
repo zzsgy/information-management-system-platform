@@ -106,6 +106,18 @@ async function execute(id) {
   );
   assert.equal(restoredConfig.IMS_PLATFORM_OPERATIONS_ENABLED, "false");
   assert.equal(restoredConfig.IMS_PLATFORM_SCAN_WORKER_ENABLED, "false");
+  assert.ok(Object.keys(restoredConfig).every(key=>key.startsWith("IMS_PLATFORM_")),"恢复配置可交给平台启动脚本");
+  assert.equal(restoredConfig.IMS_PLATFORM_BIND_ADDRESS,"127.0.0.1");
+  const restoredRoot=path.join(context.config.IMS_OPS_RUN_ROOT,ids.restore);
+  if(manifest.directories.scanKeys){
+    assert.equal(restoredConfig.IMS_PLATFORM_SCAN_KEY_DIRECTORY,path.join(restoredRoot,"scanKeys"));
+    assert.ok(fs.statSync(restoredConfig.IMS_PLATFORM_SCAN_KEY_DIRECTORY).isDirectory());
+  }
+  const tls=manifest.privateFiles?.find(file=>file.key==="IMS_PLATFORM_TLS_KEYSTORE");
+  if(tls){
+    assert.ok(maintenance.inside(restoredRoot,restoredConfig.IMS_PLATFORM_TLS_KEYSTORE));
+    assert.equal(maintenance.sha(restoredConfig.IMS_PLATFORM_TLS_KEYSTORE),tls.sha256);
+  }
   assert.equal(
     restoredConfig.IMS_PLATFORM_ACCOUNT_MESSAGES_SCHEDULE_ENABLED,
     "false",

@@ -1,5 +1,5 @@
 ﻿# 两个版本短时共用数据库，只在旧版可继续读写的情况下执行新迁移。
-function Get-Migrations($Archive) {
+function Get-Migrations($Archive,[string]$SourceDirectory) {
     $migrations = @{}
     $sha = [Security.Cryptography.SHA256]::Create()
     try {
@@ -8,15 +8,53 @@ function Get-Migrations($Archive) {
             try {
                 # 同一 SQL 在 Windows 检出和 Git 源包中可能使用不同换行。
                 $sql = $reader.ReadToEnd().Replace("`r`n","`n").Replace("`r","`n")
+                if ($SourceDirectory) {
+                    $sourceFile = Join-Path $SourceDirectory $entry.Name
+                    if (![IO.File]::Exists($sourceFile) -or $sql -cne [IO.File]::ReadAllText($sourceFile).Replace("`r`n","`n").Replace("`r","`n")) {
+                        throw "候选 JAR 数据库迁移与验收提交不符：$($entry.Name)"
+                    }
+                }
                 $migrations[$entry.FullName] = [Convert]::ToBase64String($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($sql)))
             } finally { $reader.Dispose() }
         }
     } finally { $sha.Dispose() }
+    if ($SourceDirectory -and $migrations.Count -ne @(Get-ChildItem -LiteralPath $SourceDirectory -Filter 'V*__*.sql' -File).Count) {
+        throw '候选 JAR 数据库迁移集合与验收提交不符。'
+    }
     return $migrations
 }
 
-function Stage-PlatformRelease([string]$Current,[string]$Artifact,[string]$Revision,[string]$ExpectedHash) {
+function Confirm-PlatformBuild([string]$Artifact,[string]$Revision,[string]$ExpectedHash,[string]$AcceptanceReceipt) {
+    # 旧宿主入口只会调用仓内的 Stage-PlatformRelease，构建凭据应在它切换应用前生成。
+    $updateDir = Split-Path $slotRoot
+    $gate = Join-Path $PSScriptRoot 'Test-ReleaseAcceptance.ps1'
+    $receipt = if ($AcceptanceReceipt) { (Get-Item -LiteralPath $AcceptanceReceipt).FullName } else { Join-Path $updateDir "acceptance\$Revision.json" }
+    if (!(Test-Path -LiteralPath $receipt)) {
+        & pwsh.exe -NoProfile -File $gate -Receipt $receipt | Out-Host
+        if ($LASTEXITCODE -ne 0) { throw '发布专项验收失败。可从验收机提供相同提交的凭据。' }
+    }
+    $verified = & $gate -Receipt $receipt -VerifyOnly
+    if ($verified.revision -cne $Revision) { throw '构建提交与验收凭据不符。' }
+    $jarHash = (Get-FileHash -LiteralPath $Artifact -Algorithm SHA256).Hash
+    if ($jarHash -ne $ExpectedHash) { throw '候选 JAR 与构建时的 SHA-256 不符。' }
     Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $archive = [IO.Compression.ZipFile]::OpenRead($Artifact)
+    try {
+        $web = $archive.GetEntry('BOOT-INF/classes/static/platform.html')
+        if (!$web -or $web.Length -eq 0) { throw '候选 JAR 缺少平台网页入口。' }
+        $stream = $web.Open()
+        try { $webHash = (Get-FileHash -InputStream $stream -Algorithm SHA256).Hash } finally { $stream.Dispose() }
+        # 相同最大版本号也可能来自旧构建，逐一核对实际打包的迁移内容。
+        $null = Get-Migrations $archive (Join-Path $PSScriptRoot '../../backend/src/main/resources/db/platform')
+    } finally { $archive.Dispose() }
+    $verified | Add-Member -NotePropertyName jarSha256 -NotePropertyValue $jarHash
+    $verified | Add-Member -NotePropertyName webEntrySha256 -NotePropertyValue $webHash
+    $verified | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $updateDir "platform-built-$Revision.json") -Encoding UTF8
+    return $verified
+}
+
+function Stage-PlatformRelease([string]$Current,[string]$Artifact,[string]$Revision,[string]$ExpectedHash,[string]$AcceptanceReceipt) {
+    $verified = Confirm-PlatformBuild $Artifact $Revision $ExpectedHash $AcceptanceReceipt
     $old = [IO.Compression.ZipFile]::OpenRead($Current)
     try {
         $new = [IO.Compression.ZipFile]::OpenRead($Artifact)
@@ -58,6 +96,7 @@ function Stage-PlatformRelease([string]$Current,[string]$Artifact,[string]$Revis
         if (Test-Path -LiteralPath $target) { [IO.File]::Replace("$target.new",$target,"$target.previous") } else { [IO.File]::Move("$target.new",$target) }
     }
     if ((Get-FileHash -LiteralPath $target).Hash -ne $ExpectedHash) { throw '同版本已有不同构建产物，请核对后重试。' }
+    return $verified
 }
 
 function Install-PlatformGateway([string]$Revision) {

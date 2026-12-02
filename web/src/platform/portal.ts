@@ -12,6 +12,11 @@ export interface Announcement {
   publisherDepartment: string | null;
   publishedAt: string | null;
   rowVersion: number;
+  /** 最近一次明确要求制度签收的发布版本，0 为普通阅读确认。 */
+  ackVersion?: number;
+  /** 发布后新进入范围的员工仍可阅读，仅冻结名单内的员工签收。 */
+  signatureRequired?: boolean;
+  hasSignatureHistory?: boolean;
   /** 按首次创建者识别，代为发布或编辑不改变归属。 */
   isCreator: boolean;
   /** 阅读状态沿用历史记录，新记录由员工在详情弹窗中确认。 */
@@ -26,7 +31,7 @@ export interface Announcement {
 }
 /** 已对员工开放的公告可以追溯阅读情况，包括到期或撤下的公告。 */
 export function hasReadership(item: Announcement) {
-  return !!item.publishedAt && item.state !== "DRAFT" && Date.parse(item.validFrom) <= Date.now();
+  return !!item.ackVersion || !!item.hasSignatureHistory || (!!item.publishedAt && item.state !== "DRAFT" && Date.parse(item.validFrom) <= Date.now());
 }
 /** 管理中心和工作台共用网站分组名称。 */
 export const siteCategories = {

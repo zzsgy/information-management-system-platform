@@ -37,6 +37,33 @@ async function verify(page: Page) {
   await dialog.getByRole("button", { name: "确认并继续" }).click();
 }
 
+test("制度修订由发布人选择重新签收，并能切换历史批次", async ({ page }) => {
+  await signIn(page);
+  await page.goto("/platform.html#/portal-admin");
+  await page.getByRole("button", { name: "新建公告" }).click();
+  await page.locator("form.portal-form").getByLabel("公告标题", { exact: true }).fill("签收验收 " + Date.now());
+  await page.getByLabel(/^分类/).selectOption("制度通知");
+  await page.getByLabel(/^状态/).selectOption("PUBLISHED");
+  await page.getByLabel("正文", { exact: true }).fill("第一版制度");
+  const signature = page.getByRole("checkbox", { name: /要求员工签收本版/ });
+  await expect(signature).not.toBeChecked();
+  await signature.check();
+  await page.getByRole("button", { name: "保存公告" }).click();
+  await verify(page);
+  await page.getByRole("button", { name: "编辑公告" }).click();
+  await expect(signature).not.toBeChecked();
+  await page.getByLabel("正文", { exact: true }).fill("第二版制度");
+  await signature.check();
+  await page.getByRole("button", { name: "保存公告" }).click();
+  await verify(page);
+  await page.getByRole("button", { name: "阅读统计" }).click();
+  const batch = page.getByLabel("签收批次");
+  await expect(batch).toHaveValue("2");
+  await batch.selectOption("1");
+  await expect(batch).toHaveValue("1");
+  await expect(page.getByText("名单和部门按本次发起签收时留存。")).toBeVisible();
+});
+
 test("人员与部门真实创建、角色分配、权限查看及审计查询", async ({ page }) => {
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));

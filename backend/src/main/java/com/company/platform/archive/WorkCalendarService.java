@@ -22,6 +22,12 @@ public class WorkCalendarService {
     public int current() {
         return NATIONAL_CALENDAR;
     }
+
+    /** 以最长借期三十天为提前量，提示管理员补入下一年度的正式通知。 */
+    public static Map<String,Object> coverage(LocalDate today) {
+        int year = NationalWorkdays.lastYear();
+        return Sql.map("throughYear",year,"needsUpdate",today.plusDays(30).getYear()>year);
+    }
     /** 校验固定期限规则；本轮电子阅读支持工作日或自然日，默认三工作日，最多30自然日。 */
     public Map<String,Object> period(Object input) {
         if(!(input instanceof Map<?,?> raw)) throw ApiFault.invalid("请指定借阅期限");

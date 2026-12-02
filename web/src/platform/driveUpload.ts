@@ -8,14 +8,13 @@ export async function uploadDrive(
   purpose: "DRIVE_FILE" | "DRIVE_VERSION",
   progress: (label: string, value: number | null) => void,
   signal: AbortSignal,
+  existingId?: string,
 ) {
   const extension = file.name.split(".").at(-1)?.toLowerCase();
   if (
     file.size < 1 ||
     file.size > 5 * 1024 ** 3 ||
-    !driveAccept
-      .split(",")
-      .includes("." + extension)
+    !driveAccept.split(",").includes("." + extension)
   )
     throw Error("请选择允许格式的文件，单件上限为5 GB。");
   const hash = await new Promise<string>((resolve, reject) => {
@@ -51,25 +50,43 @@ export async function uploadDrive(
     };
     worker.postMessage(file);
   });
-  const session = await api<{ uploadId: string; partSize: number }>(
-    "/storage/upload-sessions",
-    {
-      method: "POST",
-      signal,
-      headers: { "X-Operation-Id": crypto.randomUUID() },
-      body: JSON.stringify({
-        module: "DRIVE",
-        purpose,
-        businessContextId: context,
-        originalName: file.name,
-        expectedSize: file.size,
-        expectedSha256: hash,
-        expectedMediaType: "application/octet-stream",
-      }),
-    },
-  );
+  type Upload = {
+    uploadId: string;
+    partSize: number;
+    receivedParts: number[];
+    expectedSha256: string;
+    state: string;
+    jobId?: string;
+  };
+  const session = existingId
+    ? await api<Upload>(`/storage/upload-sessions/${existingId}`, { signal })
+    : await api<Upload>("/storage/upload-sessions", {
+        method: "POST",
+        signal,
+        headers: { "X-Operation-Id": crypto.randomUUID() },
+        body: JSON.stringify({
+          module: "DRIVE",
+          purpose,
+          businessContextId: context,
+          originalName: file.name,
+          expectedSize: file.size,
+          expectedSha256: hash,
+          expectedMediaType: "application/octet-stream",
+        }),
+      });
+  if (existingId && session.expectedSha256 !== hash)
+    throw Error("所选文件与原上传的摘要不同，请选择同一份原件。");
+  if (session.state === "COMPLETE") return session.uploadId;
+  if (session.state === "CHECK_PENDING" && session.jobId) {
+    await waitDriveUpload(session.jobId, progress, signal, file.name);
+    return session.uploadId;
+  }
+  if (session.state !== "OPEN")
+    throw Error("该上传已结束，请刷新我的待处理上传。");
+  const accepted = new Set(session.receivedParts);
   const count = Math.ceil(file.size / session.partSize);
   for (let part = 1; part <= count; part++) {
+    if (accepted.has(part)) continue;
     const offset = (part - 1) * session.partSize,
       blob = file.slice(offset, offset + session.partSize),
       digest = await crypto.subtle.digest("SHA-256", await blob.arrayBuffer());
@@ -92,10 +109,21 @@ export async function uploadDrive(
     {
       method: "POST",
       signal,
-      headers: { "X-Operation-Id": crypto.randomUUID() },
+      headers: { "X-Operation-Id": session.uploadId },
       body: JSON.stringify({ partCount: count, finalSha256: hash }),
     },
   );
+  await waitDriveUpload(task.jobId, progress, signal, file.name);
+  return session.uploadId;
+}
+/** 页面离开或等待到期后，仍可在本人的待处理列表继续同一后台任务。 */
+export async function waitDriveUpload(
+  jobId: string,
+  progress: (label: string, value: number | null) => void,
+  signal: AbortSignal,
+  name: string,
+) {
+  const extension = name.split(".").at(-1)?.toLowerCase();
   // 100%只代表分片传输完成；合并和检测没有可用的百分比。
   progress("文件已上传，等待处理", null);
   for (let attempt = 0; attempt < 360; attempt++) {
@@ -106,22 +134,31 @@ export async function uploadDrive(
       errorCode: string;
       errorMessage?: string;
       requestId?: string;
-    }>(`/jobs/${task.jobId}`, { signal }, false);
-    if (job.state === "SUCCEEDED") return session.uploadId;
-    if (job.errorCode && !["FAILED", "CANCELLED", "UNKNOWN"].includes(job.state)) {
-      progress(new ApiError(job.errorCode,
-        `${job.errorMessage || "文件处理服务尚未就绪"}；文件已接收，恢复后继续处理。任务编号：${task.jobId}`,
-        job.requestId).message, null);
+    }>(`/jobs/${jobId}`, { signal }, false);
+    if (job.state === "SUCCEEDED") return;
+    if (
+      job.errorCode &&
+      !["FAILED", "CANCELLED", "UNKNOWN"].includes(job.state)
+    ) {
+      progress(
+        new ApiError(
+          job.errorCode,
+          `${job.errorMessage || "文件处理服务尚未就绪"}；文件已接收，恢复后继续处理。任务编号：${jobId}`,
+          job.requestId,
+        ).message,
+        null,
+      );
       await new Promise((resolve) => setTimeout(resolve, 2000));
       continue;
     }
     if (["FAILED", "CANCELLED", "UNKNOWN"].includes(job.state)) {
-      const message = job.errorCode === "MEDIA_TYPE_NOT_ALLOWED" && extension === "docx"
-        ? `无法将「${file.name}」读取为标准 Word 文档。请用 Word 或 WPS 打开原件，另存为未加密的 .docx 后重试。`
-        : job.errorMessage || "文件检测未完成，请联系 IT 管理员核查任务";
+      const message =
+        job.errorCode === "MEDIA_TYPE_NOT_ALLOWED" && extension === "docx"
+          ? `无法将「${name}」读取为标准 Word 文档。请用 Word 或 WPS 打开原件，另存为未加密的 .docx 后重试。`
+          : job.errorMessage || "文件检测未完成，请联系 IT 管理员核查任务";
       throw new ApiError(
         job.errorCode || "FILE_PROCESSING_FAILED",
-        `${message}\n任务编号：${task.jobId}`,
+        `${message}\n任务编号：${jobId}`,
         job.requestId,
       );
     }
@@ -138,5 +175,5 @@ export async function uploadDrive(
     );
     await new Promise((resolve) => setTimeout(resolve, 2000));
   }
-  throw Error("文件仍在处理中，请稍后查询处理结果。");
+  throw Error(`文件仍在处理中，可从“我的待处理上传”继续。任务编号：${jobId}`);
 }

@@ -90,16 +90,25 @@ public class PhysicalLoans implements WorkflowBusiness {
     @Transactional
     public Map<String,Object> requestReturn(Commands.Context context,UUID loan,Map<String,Object> body){
         Inputs.only(body,"actualQuantity","condition","note");int quantity=Inputs.integer(body.get("actualQuantity"),0,0,1);Inputs.text(body,"condition",2000);if(body.get("note")!=null)Inputs.text(body,"note",2000);
-        return commands.run(context,body,"PHYSICAL_LOAN",loan,"REQUEST_PHYSICAL_RETURN",false,()->{if(!context.actor().userId().equals(db.required("SELECT borrower_id FROM archive.physical_loan WHERE id=?",loan).get("borrower_id")))throw ApiFault.hidden();},()->{
+        var source=db.required("""
+            SELECT l.borrower_id,b.department_id,d.id AS departure_id FROM archive.physical_loan l
+            JOIN archive.box b ON b.id=l.box_id LEFT JOIN iam.employee_departure d ON d.user_id=l.borrower_id WHERE l.id=?
+            """,loan);
+        UUID borrower=(UUID)source.get("borrower_id"), departure=(UUID)source.get("departure_id");
+        boolean delegated=!context.actor().userId().equals(borrower);
+        return commands.run(context,body,"PHYSICAL_LOAN",loan,"REQUEST_PHYSICAL_RETURN",false,()->{
+            if(delegated && (departure==null || !canRecordDeparture(context.actor(),(UUID)source.get("department_id")))) throw ApiFault.hidden();
+        },()->{
             var row=lockedLoan(loan);version(context,row);if(!"IN_USE".equals(row.get("state")))throw ApiFault.conflict("原件已归还");if(db.count("SELECT count(*) FROM archive.physical_return WHERE loan_id=? AND state='PENDING'",loan)>0)throw ApiFault.conflict("已有归还申请等待实际复核");
-            boolean currentFlow=row.get("reserved_at")!=null;
+            boolean currentFlow=row.get("reserved_at")!=null||delegated;
             boolean uncollected=row.get("actual_delivery_at")==null&&row.get("pickup_at")==null;
             if(currentFlow&&uncollected&&quantity!=0)throw ApiFault.invalid("未取件时归还数量应填0");
-            UUID id=UUID.randomUUID();db.update("INSERT INTO archive.physical_return(id,loan_id,reported_quantity,condition,note) VALUES(?,?,?,?,?)",id,loan,quantity,body.get("condition"),body.get("note"));db.update("UPDATE archive.physical_loan SET row_version=row_version+1 WHERE id=?",loan);items.event((UUID)row.get("physical_item_id"),loan,context.actor(),"RETURN_REQUESTED",Sql.map("returnRequestId",id,"reportedQuantity",quantity));
+            UUID id=UUID.randomUUID();db.update("INSERT INTO archive.physical_return(id,loan_id,reported_quantity,condition,note,departure_id,recorded_by) VALUES(?,?,?,?,?,?,?)",id,loan,quantity,body.get("condition"),body.get("note"),delegated?departure:null,delegated?context.actor().userId():null);db.update("UPDATE archive.physical_loan SET row_version=row_version+1 WHERE id=?",loan);items.event((UUID)row.get("physical_item_id"),loan,context.actor(),"RETURN_REQUESTED",Sql.map("returnRequestId",id,"reportedQuantity",quantity));
             if(currentFlow){
                 var request=db.required("""
-                    SELECT q.owner_department_id,q.batch_id,b.applicant_department_id,b.parent_max_classification,plan.members
+                    SELECT q.owner_department_id,q.batch_id,b.applicant_department_id,b.parent_max_classification,plan.members,route.applicant_role
                     FROM archive.borrow_request q JOIN archive.borrow_batch b ON b.id=q.batch_id
+                    JOIN workflow.route_snapshot route ON route.id=q.route_snapshot_id
                     JOIN archive.paper_request_item plan ON plan.request_id=q.id
                     WHERE q.id=? AND plan.physical_item_id=?
                     """,row.get("request_id"),row.get("physical_item_id"));
@@ -108,21 +117,33 @@ public class PhysicalLoans implements WorkflowBusiness {
                 var snapshot=Sql.map("form","PAPER","loanId",loan,"departmentId",owner,"applicantDepartmentId",applicantDepartment,
                     "purpose",body.get("condition"),"uncollected",uncollected,"items",members,
                     "highestClassification",request.get("parent_max_classification"));
-                UUID flow=workflow.create(context.actor(),"PHYSICAL_RETURN",id,(UUID)request.get("batch_id"),
-                    request.get("parent_max_classification").toString(),0,snapshot,FixedBorrowRoute.managerFirst(applicantDepartment,owner,false));
+                var route=FixedBorrowRoute.managerFirst(applicantDepartment,owner,false);
+                UUID batch=(UUID)request.get("batch_id");
+                String classification=(String)request.get("parent_max_classification");
+                UUID flow;
+                if(delegated){
+                    snapshot.put("departureId",departure);
+                    snapshot.put("recordedBy",context.actor().userId());
+                    flow=workflow.createDepartureReturn(borrower,applicantDepartment,(String)request.get("applicant_role"),
+                            id,batch,classification,snapshot,route);
+                }else flow=workflow.create(context.actor(),"PHYSICAL_RETURN",id,batch,classification,0,snapshot,route);
                 db.update("UPDATE archive.physical_return SET workflow_instance_id=? WHERE id=?",flow,id);
                 return Sql.map("id",id,"loanId",loan,"state","PENDING_APPROVAL","occupancyReleased",false);
             }
             for(var person:db.rows("SELECT DISTINCT a.user_id FROM iam.user_role a JOIN iam.role r ON r.id=a.role_id WHERE a.module='ARCHIVE' AND a.role_code='SUPER_ADMIN' AND a.state='ACTIVE' AND r.status='ACTIVE' AND iam.archive_access_enabled(a.user_id) AND a.valid_from<=CURRENT_TIMESTAMP AND (a.valid_until IS NULL OR a.valid_until>CURRENT_TIMESTAMP)"))notice(row,(UUID)person.get("user_id"),"RETURN_REQUESTED");return Sql.map("id",id,"loanId",loan,"state","PENDING_REVIEW","occupancyReleased",false);
         },id->returnView(context.actor(),id));
     }
+    /** 离职归还代报仅限原件所属部门的现任档案员，跟进通知本身不授予此权。 */
+    private boolean canRecordDeparture(Actor actor,UUID department){
+        return actor.actions().contains("ARCHIVE.PHYSICAL_MANAGE") && authority.role(actor,"DEPARTMENT_ARCHIVIST",department);
+    }
     /** 新流程由所属部门档案员登记，再由另一个档案超管实收；旧流程保留直接复核。 */
     @Transactional public Map<String,Object> review(Commands.Context context,UUID loan,Map<String,Object> body){
         Inputs.only(body,"returnRequestId","result","actualReceivedAt","actualQuantity","condition","allAttachmentsConfirmed","intactConfirmed");UUID returnId=Inputs.uuid(body.get("returnRequestId"));String result=Inputs.choice(body.get("result"),"CONFIRM","EXCEPTION");int quantity=Inputs.integer(body.get("actualQuantity"),-1,0,1);Inputs.text(body,"condition",2000);
         Instant actual=Instant.parse(Inputs.text(body,"actualReceivedAt",64));if(actual.isAfter(time.now()))throw ApiFault.invalid("实际收到时间不能晚于服务端当前时间");
-        var pre=db.required("SELECT l.borrower_id,l.reserved_at,b.department_id FROM archive.physical_loan l JOIN archive.box b ON b.id=l.box_id WHERE l.id=?",loan);
+        var pre=db.required("SELECT l.borrower_id,l.reserved_at,b.department_id,r.departure_id FROM archive.physical_loan l JOIN archive.box b ON b.id=l.box_id JOIN archive.physical_return r ON r.loan_id=l.id WHERE l.id=? AND r.id=?",loan,returnId);
         lockPeople(context.actor(),(UUID)pre.get("borrower_id"));
-        boolean currentFlow=pre.get("reserved_at")!=null;
+        boolean currentFlow=pre.get("reserved_at")!=null||pre.get("departure_id")!=null;
         boolean archivist=currentFlow&&context.actor().actions().contains("ARCHIVE.PHYSICAL_MANAGE")&&
             authority.role(context.actor(),"DEPARTMENT_ARCHIVIST",(UUID)pre.get("department_id"));
         boolean superAdmin=context.actor().actions().contains("ARCHIVE.PHYSICAL_REVIEW")&&authority.role(context.actor(),"SUPER_ADMIN",null);
@@ -201,7 +222,7 @@ public class PhysicalLoans implements WorkflowBusiness {
         }
         // 初借用途、部门及原件题名均取自原申请；安全题名不会被当前档案完整题名替换。
         var context=db.required("""
-            SELECT batch.purpose,batch.submitted_at,u.name AS borrower_name,u.employee_no AS borrower_employee_no,
+            SELECT batch.purpose,batch.submitted_at,u.name AS borrower_name,u.employee_no AS borrower_employee_no,u.status='DEPARTED' AS departed,
                    d.name AS borrower_department_name,handler.name AS delivered_by_name,plan.label,
                    CASE WHEN ?='BOX' THEN ARRAY(SELECT member->>'label' FROM jsonb_array_elements(plan.members) WITH ORDINALITY AS m(member,position) ORDER BY position)
                         ELSE ARRAY[]::text[] END AS member_labels
@@ -212,23 +233,26 @@ public class PhysicalLoans implements WorkflowBusiness {
             WHERE q.id=?
             """,row.get("object_type"),row.get("delivered_by"),row.get("physical_item_id"),row.get("request_id"));
         var returns=db.rows("""
-            SELECT r.*,u.name AS reviewed_by_name,w.state AS approval_state
+            SELECT r.*,u.name AS reviewed_by_name,recorder.name AS recorded_by_name,w.state AS approval_state
             FROM archive.physical_return r LEFT JOIN iam.user_account u ON u.id=r.reviewed_by
+            LEFT JOIN iam.user_account recorder ON recorder.id=r.recorded_by
             LEFT JOIN workflow.instance w ON w.id=r.workflow_instance_id WHERE r.loan_id=?
             ORDER BY r.submitted_at DESC,r.id LIMIT 50
             """,loan);
         var pending=returns.stream().filter(value->"PENDING".equals(value.get("state"))).findFirst().orElse(null);
-        boolean currentFlow=row.get("reserved_at")!=null,inUse="IN_USE".equals(row.get("state"));
+        boolean currentFlow=row.get("reserved_at")!=null||(pending!=null&&pending.get("departure_id")!=null),inUse="IN_USE".equals(row.get("state"));
         boolean approved=pending!=null&&"APPROVED".equals(pending.get("approval_state"));
         Object registered=pending==null?null:pending.get("registered_by");
         var projection=Sql.view(row,"id,request_id,current_request_id,physical_item_id,borrower_id,barcode,object_type,actual_delivery_at,reserved_at,pickup_at,due_at,actual_quantity,condition,state,returned_at,row_version,overdue");
         projection.putAll(Sql.view(context,"label,member_labels,purpose,submitted_at,borrower_name,borrower_employee_no,borrower_department_name,delivered_by_name"));
-        projection.put("canRequestReturn",borrower&&inUse&&pending==null);
+        boolean delegated=Boolean.TRUE.equals(context.get("departed"))&&archivist;
+        projection.put("departureReturn",delegated);
+        projection.put("canRequestReturn",(borrower||delegated)&&inUse&&pending==null);
         projection.put("canRegisterReturn",!borrower&&archivist&&approved&&registered==null);
         projection.put("canReview",!borrower&&superAdmin&&pending!=null&&(!currentFlow||approved&&registered!=null&&!registered.equals(actor.userId())));
         projection.put("canRenew",borrower&&actor.actions().contains("ARCHIVE.PHYSICAL_BORROW")&&inUse&&pending==null);
         return Sql.map("loan",projection,"returns",returns.stream().map(value->{
-            var result=Sql.view(value,"id,reported_quantity,condition,note,state,submitted_at,reviewed_by,actual_received_at,received_quantity,review_condition,reviewed_at,reviewed_by_name,approval_state,registered_by");
+            var result=Sql.view(value,"id,reported_quantity,condition,note,state,submitted_at,reviewed_by,actual_received_at,received_quantity,review_condition,reviewed_at,reviewed_by_name,recorded_by_name,approval_state,registered_by");
             if(value.get("registration")!=null)result.put("registration",Crypto.JSON.readValue(value.get("registration").toString(),Map.class));
             return result;
         }).toList(),"events",db.rows("SELECT id,event_type,actor_id,occurred_at FROM archive.loan_event WHERE loan_id=? ORDER BY occurred_at,id LIMIT 100",loan).stream().map(value->Sql.view(value,"id,event_type,actor_id,occurred_at")).toList());
@@ -254,7 +278,8 @@ public class PhysicalLoans implements WorkflowBusiness {
         long total=db.count("SELECT count(*)"+from,parameters.toArray());parameters.add(size);parameters.add((page-1)*size);
         var rows=db.rows("""
             SELECT q.id,q.batch_id,q.applicant_id,q.state,b.purpose,q.owner_department_id,s.id AS plan_id,
-                   s.physical_item_id,s.label,p.barcode,p.object_type,handoff.*
+                   s.physical_item_id,s.label,p.barcode,p.object_type,handoff.*,
+                   EXISTS(SELECT 1 FROM iam.employee_departure d WHERE d.user_id=q.applicant_id) AS departed
             FROM (
               SELECT q.id AS request_id,s.id AS plan_id
             """+from+"""
@@ -282,7 +307,7 @@ public class PhysicalLoans implements WorkflowBusiness {
             var prior=pending.get(row.get("id")+":"+row.get("physical_item_id"));
             if(prior!=null){result.put("pendingOperationId",prior.get("operationId"));result.put("pendingCondition",prior.get("condition"));result.put("pendingPhysicalItemIds",prior.get("physicalItemIds"));}
             Object pickupBy=row.get("pickup_by");
-            boolean canDeliver=manage&&!actor.userId().equals(row.get("applicant_id"))&&"APPROVED".equals(row.get("state"))&&!Boolean.TRUE.equals(row.get("delivered"));
+            boolean canDeliver=manage&&!Boolean.TRUE.equals(row.get("departed"))&&!actor.userId().equals(row.get("applicant_id"))&&"APPROVED".equals(row.get("state"))&&!Boolean.TRUE.equals(row.get("delivered"));
             if(row.get("reserved_at")!=null)canDeliver=canDeliver&&"IN_USE".equals(row.get("loan_state"))&&!Boolean.TRUE.equals(row.get("return_pending"))&&
                 (pickupBy==null?time.now().isBefore(Instant.parse(row.get("due_at").toString())):
                     !actor.userId().equals(pickupBy)&&("ARCHIVIST".equals(row.get("pickup_role"))?all:

@@ -24,6 +24,21 @@ public class WorkflowEngine {
             snapshot = new LinkedHashMap<>(snapshot);
             snapshot.put("itSharedBorrow", true);
         }
+        UUID department = Inputs.uuid(applicant.user().get("departmentId"));
+        String role = authority.role(applicant,"DEPARTMENT_ARCHIVIST",department) ? "ARCHIVIST" : "MEMBER";
+        return createInstance(applicant.userId(),department,role,itSharedBorrow,type,business,batch,highest,calendar,snapshot,route);
+    }
+
+    /** 离职归还沿用借阅人作为责任主体，代登记人已随归还单单独保存，两者不共用登录身份。 */
+    public UUID createDepartureReturn(UUID borrower,UUID department,String originalRole,UUID business,UUID batch,String highest,
+                                      Map<String,Object> snapshot,List<FixedBorrowRoute.Duty> route) {
+        return createInstance(borrower,department,originalRole,false,"PHYSICAL_RETURN",business,batch,highest,0,snapshot,route);
+    }
+
+    /** 按固定受理对象、申请时的部门和职责生成不可改写的路线快照。 */
+    private UUID createInstance(UUID applicantId,UUID applicantDepartment,String applicantRole,boolean itSharedBorrow,
+                                String type,UUID business,UUID batch,String highest,int calendar,
+                                Map<String,Object> snapshot,List<FixedBorrowRoute.Duty> route) {
         // 与档案员整批交接协调路线创建，防止新流程绑定刚结束的旧任职；不影响读取或文件处理。
         db.rows("SELECT pg_advisory_xact_lock(61427003)");
         String templateKey=switch(type){case "CATALOG_CHANGE"->"ARCHIVE_CATALOG_CHANGE_V1";case "REGISTRATION"->"ARCHIVE_REGISTRATION_V1";case "BORROW"->"ARCHIVE_BORROW_V1";case "ACCESS_POLICY"->"ARCHIVE_ACCESS_POLICY_V1";case "PHYSICAL_RETURN"->"ARCHIVE_PHYSICAL_RETURN_V1";default->throw SystemFailure.WORKFLOW_CONFIGURATION_INVALID.fault();};
@@ -33,13 +48,13 @@ public class WorkflowEngine {
         UUID instance=UUID.randomUUID(),routeId=UUID.randomUUID();List<Map<String,Object>> nodes=new ArrayList<>();
         for (int index = 0; index < route.size(); index++) {
             var duty = route.get(index);
-            var person = itSharedBorrow ? duties.resolve(duty, applicant.userId()) : duties.resolve(duty);
+            var person = itSharedBorrow ? duties.resolve(duty, applicantId) : duties.resolve(duty);
             nodes.add(Sql.map("id",UUID.randomUUID(),"sequence",index+1,"duty",duty.code(),"departmentId",duty.department(),"userId",person.user(),"assignmentType",person.type(),"assignmentRef",person.reference()));
         }
         if(nodes.isEmpty()) throw SystemFailure.WORKFLOW_CONFIGURATION_INVALID.fault();
         int round=(int)db.count("SELECT COALESCE(max(round_no),0)+1 FROM workflow.instance WHERE business_type=? AND business_id=?",type,business);
-        db.update("INSERT INTO workflow.instance(id,business_type,business_id,applicant_id,template_version_id,route_snapshot_id,business_snapshot,round_no) VALUES(?,?,?,?,?,?,?::jsonb,?)",instance,type,business,applicant.userId(),template.get("id"),routeId,Crypto.json(snapshot),round);
-        db.update("INSERT INTO workflow.route_snapshot(id,instance_id,batch_id,highest_classification,form,applicant_role,department_context,over_week,calendar_version,template_version,nodes_snapshot) VALUES(?,?,?,?,? ,?,?::jsonb,?,?,?,?::jsonb)",routeId,instance,batch,highest,type.equals("BORROW")?snapshot.getOrDefault("form","ELECTRONIC"):null,authority.role(applicant,"DEPARTMENT_ARCHIVIST",Inputs.uuid(applicant.user().get("departmentId")))?"ARCHIVIST":"MEMBER",Crypto.json(Sql.map("applicantDepartmentId",applicant.user().get("departmentId"),"ownerDepartmentId",snapshot.get("departmentId"))),route.stream().anyMatch(duty->duty.code().equals("SUPERVISING_LEADER")),calendar==0?null:calendar,template.get("version_no"),Crypto.json(nodes));
+        db.update("INSERT INTO workflow.instance(id,business_type,business_id,applicant_id,template_version_id,route_snapshot_id,business_snapshot,round_no) VALUES(?,?,?,?,?,?,?::jsonb,?)",instance,type,business,applicantId,template.get("id"),routeId,Crypto.json(snapshot),round);
+        db.update("INSERT INTO workflow.route_snapshot(id,instance_id,batch_id,highest_classification,form,applicant_role,department_context,over_week,calendar_version,template_version,nodes_snapshot) VALUES(?,?,?,?,? ,?,?::jsonb,?,?,?,?::jsonb)",routeId,instance,batch,highest,type.equals("BORROW")?snapshot.getOrDefault("form","ELECTRONIC"):null,applicantRole,Crypto.json(Sql.map("applicantDepartmentId",applicantDepartment,"ownerDepartmentId",snapshot.get("departmentId"))),route.stream().anyMatch(duty->duty.code().equals("SUPERVISING_LEADER")),calendar==0?null:calendar,template.get("version_no"),Crypto.json(nodes));
         for(var node:nodes) db.update("INSERT INTO workflow.step(id,instance_id,sequence_no,duty_code,department_id,assignee_id,assignment_type,assignment_ref,state,due_at) VALUES(?,?,?,?,?,?,?,?,?,CASE WHEN ? THEN CURRENT_TIMESTAMP+interval '24 hours' ELSE NULL END)",node.get("id"),instance,node.get("sequence"),node.get("duty"),node.get("departmentId"),node.get("userId"),node.get("assignmentType"),node.get("assignmentRef"),node.get("sequence").equals(1)?"PENDING":"WAITING",node.get("sequence").equals(1));
         db.update("UPDATE workflow.instance SET current_step_id=? WHERE id=?",nodes.getFirst().get("id"),instance);return instance;
     }

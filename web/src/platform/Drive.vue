@@ -9,6 +9,7 @@ import DriveManagement from "./DriveManagement.vue";
 import DateRangePreset from "./DateRangePreset.vue";
 import { recentDateRange } from "./listDates";
 import DocumentReader from "./DocumentReader.vue";
+import DrivePendingUploads from "./DrivePendingUploads.vue";
 import { driveAccept, uploadDrive } from "./driveUpload";
 import { isDrivePreviewable } from "./drivePreview";
 
@@ -67,6 +68,7 @@ const error = ref(""),
   uploadLabel = ref("");
 /** 同一组件最多一个上传，文件选择器限制浏览器摘要内存规模。 */
 const picker = ref<HTMLInputElement | null>(null);
+const pendingUploads = ref<InstanceType<typeof DrivePendingUploads>>();
 const detailId = ref(""),
   recycle = ref(false),
   fileType = ref(""),
@@ -349,7 +351,7 @@ async function upload(event: Event) {
     if (!alive) return;
     await api("/drive/documents", {
       method: "POST",
-      headers: { "X-Operation-Id": crypto.randomUUID() },
+      headers: { "X-Operation-Id": uploadId },
       body: JSON.stringify({
         folderId: folder.id,
         uploadSessionId: uploadId,
@@ -363,6 +365,7 @@ async function upload(event: Event) {
   } finally {
     busy.value = false;
     uploadLabel.value = "";
+    if (alive) void pendingUploads.value?.refresh();
   }
 }
 function closeReader() {
@@ -665,6 +668,7 @@ onUnmounted(() => {
             ></span
           ><progress :value="progress ?? undefined" max="100" />
         </div>
+        <DrivePendingUploads ref="pendingUploads" @published="load()" />
         <div class="drive-table-wrap">
           <table class="drive-table">
             <thead>
@@ -771,7 +775,7 @@ onUnmounted(() => {
     v-if="detailId"
     :key="detailId"
     :id="detailId"
-    @close="detailId = ''"
+    @close="detailId = ''; pendingUploads?.refresh()"
     @changed="load"
     @read="
       (document) => {

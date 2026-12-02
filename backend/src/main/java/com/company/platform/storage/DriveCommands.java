@@ -15,6 +15,12 @@ public class DriveCommands {
     /** 前置权限覆盖重试；期望版本只在首次执行检查，同号异参绝不再次执行。 */
     @Transactional
     public Map<String,Object> run(Commands.Context ctx,UUID document,String action,Map<String,Object> body,Function<Map<String,Object>,Map<String,Object>> mutation) {
+        return run(ctx,document,action,body,null,mutation);
+    }
+    /** 已发布的本人版本上传可在文档锁内直接重放，兼容断线后重新取得的期望版本。 */
+    @Transactional
+    public Map<String,Object> run(Commands.Context ctx,UUID document,String action,Map<String,Object> body,
+            UUID uploadedObject,Function<Map<String,Object>,Map<String,Object>> mutation) {
         identity.lockActor(ctx.actor());ctx.actor().require("DRIVE.ACCESS");protection.requireWritable("DRIVE",action);
         String key=ctx.route()+":"+ctx.operation(),digest=Crypto.hash(Crypto.json(Sql.map("body",body,"expectedVersion",ctx.version())));
         db.rows("SELECT pg_advisory_xact_lock(hashtextextended(?,0))",ctx.actor().userId()+":"+key);
@@ -22,6 +28,8 @@ public class DriveCommands {
         if(!Boolean.TRUE.equals(db.required("SELECT drive.can_document(?,?,?) AS allowed",ctx.actor().userId(),document,action).get("allowed"))) throw ApiFault.denied();
         var prior=audit.receipt(ctx.actor().userId(),key);
         if(prior!=null) {if(!Crypto.equal(digest,(String)prior.get("request_digest"))) throw ApiFault.conflict("同一操作号不能用于不同内容");return view(document);}
+        if(uploadedObject!=null&&db.count("SELECT count(*) FROM drive.document_version WHERE document_id=? AND object_id=? AND source_type='LOCAL_UPLOAD'",document,uploadedObject)>0)
+            return view(document);
         Commands.version(ctx,doc);identity.consume(ctx.actor(),ctx.reauth(),"DRIVE_DOCUMENT",document,action);
         // 最终保存未确认时不修改正式版本；旧协作结果仍可由负责人单独处置。
         if(db.count("SELECT count(*) FROM drive.edit_session WHERE document_id=? AND state IN ('OPEN','CLOSING','UNKNOWN')",document)>0) throw ApiFault.conflict("请先完成协作最终保存或处理待确认稿件");

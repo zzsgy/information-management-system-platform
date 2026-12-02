@@ -21,8 +21,9 @@ public class MeetingBookings {
     private static final String SUMMARY = "id,subject,kind,urgent,starts_at,ends_at,room_name,state";
     private static final String PEOPLE = "id,name,employee_no,department_id";
     private static final String ACTIVE_EMPLOYEE = "status='ACTIVE' AND NOT it_shared_account";
+    /** 列表和详情共用状态计算，列表仅选择摘要字段，避免读取纪要及现场笔记。 */
     private static final String VIEW = """
-            SELECT m.*, m.minutes::text AS minutes_json, COALESCE(r.name, '其他地点') AS room_name, u.name AS organizer_name,
+            SELECT %s, COALESCE(r.name, '其他地点') AS room_name,
                 CASE
                     WHEN m.cancelled_at IS NOT NULL THEN 'CANCELLED'
                     WHEN m.closed_at IS NOT NULL THEN 'CLOSED'
@@ -120,7 +121,7 @@ public class MeetingBookings {
         boolean generalManager = generalManager(actor.userId());
         long total = db.count("SELECT count(*) FROM portal.meeting_booking m WHERE " + VISIBLE,
                 actor.userId(), generalManager, actor.userId());
-        var rows = db.rows(VIEW + " WHERE " + VISIBLE + """
+        var rows = db.rows(VIEW.formatted("m.id,m.subject,m.kind,m.urgent,m.starts_at,m.ends_at") + " WHERE " + VISIBLE + """
                  ORDER BY (m.starts_at<=CURRENT_TIMESTAMP), m.starts_at DESC, m.id LIMIT ? OFFSET ?
                 """, actor.userId(), generalManager, actor.userId(), size, (page - 1) * size);
         return Sql.map("items", rows.stream().map(row -> Sql.view(row, SUMMARY)).toList(),
@@ -131,7 +132,12 @@ public class MeetingBookings {
     @Transactional(readOnly = true, isolation = org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
     public Map<String, Object> detail(Actor actor, UUID id) {
         boolean manager = generalManager(actor.userId());
-        var row = db.required(VIEW + " WHERE m.id=? AND " + VISIBLE, id, actor.userId(), manager, actor.userId());
+        var row = db.required(VIEW.formatted("""
+                m.*,m.minutes::text AS minutes_json,u.name AS organizer_name,
+                (SELECT d.employee_name FROM iam.departure_work_handover h
+                 JOIN iam.employee_departure d ON d.id=h.departure_id WHERE h.work_type='MEETING' AND h.object_id=m.id
+                 ORDER BY h.handed_at,h.departure_id LIMIT 1) AS original_organizer_name
+                """) + " WHERE m.id=? AND " + VISIBLE, id, actor.userId(), manager, actor.userId());
         boolean organizer = actor.userId().equals(row.get("organizer_id"));
         // 已通过会议可见范围检查，开启共享时扩展读取范围，办理仍按发起人和受邀身份计算。
         boolean full = organizer || ("WEEKLY".equals(row.get("kind")) && manager) || Boolean.TRUE.equals(row.get("share_all"));
@@ -141,7 +147,7 @@ public class MeetingBookings {
 
         var attendees = attendees(id);
         var result = Sql.view(row, SUMMARY
-                + ",organizer_id,organizer_name,room_id,description,collect_materials,material_types,track_follow_up,cancel_reason,row_version,actual_started_at,actual_ended_at,share_all");
+                + ",organizer_id,organizer_name,original_organizer_name,room_id,description,collect_materials,material_types,track_follow_up,cancel_reason,row_version,actual_started_at,actual_ended_at,share_all");
         result.put("canEdit", organizer && scheduled);
         result.put("canStart", organizer && scheduled);
         result.put("canEnd", organizer && "IN_PROGRESS".equals(row.get("state")));
@@ -156,8 +162,13 @@ public class MeetingBookings {
             result.put("coordinationResults", coordinationResults(row));
             result.put("addedCoordinationTables", addedCoordinationTables(row));
         }
-        var minutes = published || full ? minutes(row, attendees, full, actor.userId()) : null;
-        boolean reportsShared = legacy && published && Boolean.TRUE.equals(minutes.get("reportsShared"));
+        @SuppressWarnings("unchecked")
+        Map<String,Object> savedMinutes = (published || full) && row.get("minutes_json") != null
+                ? Crypto.JSON.readValue(row.get("minutes_json").toString(),Map.class) : null;
+        boolean reportsShared = legacy && published && savedMinutes != null
+                && Crypto.JSON.valueToTree(savedMinutes.get("sharedSummaries")).path("REPORT").asBoolean();
+        var materials = visibleMaterials(id,actor.userId(),full,reportsShared);
+        var minutes = published || full ? minutes(row, attendees, full, actor.userId(),savedMinutes,materials) : null;
         result.put("attendees", attendees.stream().filter(person -> full || !Boolean.TRUE.equals(person.get("material_only"))).map(person -> {
             boolean ownOrFull = full || actor.userId().equals(person.get("user_id"));
             boolean materialOnly = Boolean.TRUE.equals(person.get("material_only"));
@@ -181,12 +192,7 @@ public class MeetingBookings {
                 }
             }
             if (ownOrFull || reportsShared) {
-                visible.put("materials", db.rows("""
-                        SELECT kind,payload::text AS payload,submitted_at FROM portal.meeting_material
-                        WHERE attendee_id=? AND (? OR kind='REPORT')
-                        """, person.get("id"), ownOrFull).stream().map(m -> Sql.map("kind",m.get("kind"),
-                        "data",Crypto.JSON.readTree(m.get("payload").toString()),"submittedAt",m.get("submitted_at"),
-                        "attendeeId", person.get("id"))).toList());
+                visible.put("materials", materials.getOrDefault(person.get("id"), List.of()));
             }
             return visible;
         }).toList());
@@ -983,12 +989,28 @@ public class MeetingBookings {
                 "attendeeId",row.get("attendee_id"))).toList();
     }
 
-    /** 可编辑材料底稿按员工顺序汇总，在已保存草稿存在时使用草稿。 */
-    Map<String, Object> minutes(Map<String, Object> row, List<Map<String, Object>> attendees, boolean full, UUID viewer) {
+    /** 一次查询本次详情有权查看的材料。旧版汇报共享只能开放普通参会人的 REPORT。 */
+    private Map<UUID,List<Map<String,Object>>> visibleMaterials(UUID meeting,UUID viewer,boolean full,boolean reportsShared) {
+        var grouped = new HashMap<UUID,List<Map<String,Object>>>();
+        for (var row : db.rows("""
+                SELECT a.id,x.kind,x.payload::text AS payload,x.submitted_at
+                FROM portal.meeting_attendee a JOIN portal.meeting_material x ON a.id=x.attendee_id
+                WHERE a.meeting_id=? AND a.removed_at IS NULL
+                  AND (? OR (NOT a.material_only AND (a.user_id=? OR (? AND x.kind='REPORT'))))
+                ORDER BY a.id,x.kind
+                """,meeting,full,viewer,reportsShared)) {
+            UUID id=(UUID)row.get("id");
+            grouped.computeIfAbsent(id,unused->new ArrayList<>()).add(Sql.map("kind",row.get("kind"),
+                    "data",Crypto.JSON.readTree(row.get("payload").toString()),"submittedAt",row.get("submitted_at"),"attendeeId",id));
+        }
+        return grouped;
+    }
+
+    /** 纪要底稿复用详情已读取的材料；保留草稿时沿用原文和原共享范围。 */
+    private Map<String, Object> minutes(Map<String, Object> row, List<Map<String, Object>> attendees, boolean full,
+            UUID viewer,Map<String,Object> saved, Map<UUID,List<Map<String,Object>>> byAttendee) {
         UUID meeting = (UUID) row.get("id");
-        if (row.get("minutes_json") != null) {
-            @SuppressWarnings("unchecked")
-            Map<String, Object> saved = Crypto.JSON.readValue((String) row.get("minutes_json"), Map.class);
+        if (saved != null) {
             var shared = Crypto.JSON.valueToTree(saved.get("sharedSummaries"));
             boolean legacy = row.get("share_all") == null;
             boolean reportsShared = legacy && shared.path("REPORT").asBoolean();
@@ -1054,25 +1076,26 @@ public class MeetingBookings {
         var sections = new ArrayList<String>();
         var markdownSections = new ArrayList<String>();
         for (var person : attendees) {
-            var materials = db.rows("""
-                    SELECT kind,payload->>'text' AS text,payload->>'markdown' AS markdown,payload->'author'->>'department' AS department,
-                           payload->>'weeklyWorkbook' AS weekly_workbook FROM portal.meeting_material
-                    WHERE attendee_id=? AND kind IN ('REPORT','WEEKLY_PLAN') ORDER BY kind
-                    """, person.get("id"));
+            var materials = byAttendee.getOrDefault(person.get("id"), List.of()).stream()
+                    .filter(item -> Set.of("REPORT","WEEKLY_PLAN").contains(item.get("kind"))).toList();
             if (person.get("report") == null && materials.isEmpty()) continue;
             var lines = new ArrayList<String>();
-            var department = materials.stream().filter(item -> "true".equals(item.get("weekly_workbook")))
-                    .map(item -> item.get("department")).findFirst().orElse(null);
+            var department = materials.stream().map(item -> (JsonNode)item.get("data"))
+                    .filter(data -> data.path("weeklyWorkbook").asBoolean())
+                    .map(data -> data.path("author").path("department").asString("")).filter(name -> !name.isEmpty())
+                    .findFirst().orElse(null);
             lines.add((department == null ? "" : department + " · ") + person.get("name") + "（" + person.get("employee_no") + "）");
             if (person.get("report") != null) lines.add("汇报 " + FormattedText.preview((String) person.get("report")));
             var markdownLines = new ArrayList<>(lines);
             for (var material : materials) {
                 String label = "REPORT".equals(material.get("kind")) ? "工作汇报" : "本周计划";
-                lines.add(label + " " + material.get("text"));
-                String markdown = Objects.toString(material.get("markdown"), "");
+                JsonNode data = (JsonNode)material.get("data");
+                String text = data.path("text").asString("");
+                lines.add(label + " " + text);
+                String markdown = data.path("markdown").asString("");
                 // 相同图片标识可以由不同员工使用，纪要引用需要同时绑定原材料归属和类型。
                 String reference = "meeting-material-image/" + person.get("id") + "/" + material.get("kind") + "/";
-                String body = markdown.isEmpty() ? Objects.toString(material.get("text"), "")
+                String body = markdown.isEmpty() ? text
                         : markdown.replaceAll("(!\\[[^\\]\\r\\n]*\\]\\()(?:inline|feedback)-image/([0-9a-f-]{36})(?=[)\\s])",
                                 "$1" + reference + "$2");
                 markdownLines.add(label + "\n\n" + body);

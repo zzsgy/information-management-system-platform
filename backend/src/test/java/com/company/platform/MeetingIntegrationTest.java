@@ -1578,6 +1578,20 @@ class MeetingIntegrationTest {
         return tasks.getFirst();
     }
 
+    /** 必填汇报和邀请使用同一办理资格；拒绝后取消待办，重新接受后恢复。 */
+    @Test void declinedAttendeeHasNoMaterialTaskUntilAcceptingAgain() {
+        var body = meeting(roomA,Instant.now().plusSeconds(3600),employee);
+        body.put("materialTypes",List.of("REPORT"));
+        UUID id = bookings.create(organizer,request(),body);
+        bookings.reply(employee,id,request(),Map.of("decision","DECLINED","reason","时间冲突"));
+        assertFalse(hasPending(employee,id));
+        assertEquals(false,bookings.detail(employee,id).get("canSubmitMaterials"));
+        bookings.reply(employee,id,request(),Map.of("decision","ACCEPTED"));
+        assertTrue(hasPending(employee,id));
+        bookings.materials(employee,id,request(),Map.of("kind","REPORT","text","已完成汇报"));
+        assertFalse(hasPending(employee,id));
+    }
+
     private boolean hasPending(Actor actor, UUID id) {
         String entry = "#/meetings?id=" + id;
         return values(portal.tasks(actor, Map.of("category", "HANDLING")), "items").stream()

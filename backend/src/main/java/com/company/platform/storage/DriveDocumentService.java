@@ -32,6 +32,9 @@ public class DriveDocumentService {
                 Map<?,?> saved=Crypto.JSON.readValue((String)receipt.get("operation_result"),Map.class);return detail(actor,Inputs.uuid(saved.get("objectId")));
             }
             var current=cleanUpload(actor,folder,upload); if(!current.get("id").equals(object.get("id"))) throw ApiFault.conflict("上传对象发生变化");
+            // 同一完整上传只能产生一个正式首版，兼容旧客户端和跨页重试使用不同操作号。
+            var published=db.one("SELECT document_id FROM drive.document_version WHERE object_id=? AND source_type='LOCAL_UPLOAD' ORDER BY version_no LIMIT 1",object.get("id"));
+            if(published!=null)return detail(actor,(UUID)published.get("document_id"));
             var target=db.required("SELECT * FROM drive.folder WHERE id=? FOR SHARE",folder);
             if(target.get("department_id")==null) throw ApiFault.denied(); // 公司共享根不能产生无发布部门的内容。
             UUID document=UUID.randomUUID(),version=UUID.randomUUID();String nameKey=Normalizer.normalize(name,Normalizer.Form.NFKC).toLowerCase(Locale.ROOT);

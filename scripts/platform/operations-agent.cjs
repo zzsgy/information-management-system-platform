@@ -45,14 +45,14 @@ async function main(argv) {
   for(const source of Object.values(roots.roots))assert.ok(!maintenance.inside(source,root)&&!maintenance.inside(root,source));
   // 配置和程序校验通过才报心跳；没有待执行任务时不停止应用。
   heartbeat("READY");
-  const pending=maintenance.sql(ctx,"SELECT count(*) FROM ops.maintenance_run WHERE kind IN ('BACKUP','RESTORE_VERIFY') AND state='WAITING_WINDOW'");
-  if(Number(pending)===0)return {state:"IDLE"};
+  const runId=runner.nextInWindow(ctx);
+  if(!runId)return {state:"IDLE"};
   const working=path.join(path.dirname(bootstrap),"ims-agent-private");if(!fs.existsSync(working))maintenance.privateDirectory(working);
   effective=path.join(working,crypto.randomUUID()+".json");fs.writeFileSync(effective,JSON.stringify(config),{flag:"wx",mode:0o600});
-  // 目录继承私有ACL，命令行和日志均不包含数据库密码。
+  // 停服务前以数据库上海时钟重新判断，绑定这一笔任务，避免领取窗口外的其他请求。
   stopped=true;service(name,"Stop");
   assert.equal(await maintenance.listening(config.IMS_PLATFORM_PORT),false,"服务已停止但应用端口仍有其他进程，拒绝备份");
-  return await runner.main(["--config",effective]);
+  return await runner.main(["--config",effective,"--run",runId]);
  }catch(failure){
   heartbeat("NOT_READY","MAINTENANCE_AGENT_FAILED");
   const logs=path.join(path.dirname(bootstrap),"ims-agent-private");if(!fs.existsSync(logs))maintenance.privateDirectory(logs);

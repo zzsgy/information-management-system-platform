@@ -104,8 +104,8 @@ public final class QuarantineFiles {
     }
     /** 仅在对应新建数据库事务回滚时删除该次生成的唯一键，不扫描或清理历史文件。 */
     public void rollbackNew(String key) { try { Files.deleteIfExists(path(first,key)); Files.deleteIfExists(path(second,key)); } catch(Exception ignored) { /* 保留无引用孤儿等待受控清理，不影响旧数据。 */ } }
-    /** 仅供派生缓存库使用：实例核验后删除明确键，两侧均不存在才确认清理成功。 */
-    public boolean purgeDerived(String key) {bind();try {Files.deleteIfExists(path(first,key));Files.deleteIfExists(path(second,key));return !Files.exists(path(first,key),LinkOption.NOFOLLOW_LINKS)&&!Files.exists(path(second,key),LinkOption.NOFOLLOW_LINKS);}catch(IOException failure){return false;}}
+    /** 仅清理业务层已核对的导出缓存或公盘暂存分片；两侧均不存在才确认成功。 */
+    public boolean purgeTemporary(String key) {bind();try {Files.deleteIfExists(path(first,key));Files.deleteIfExists(path(second,key));return !Files.exists(path(first,key),LinkOption.NOFOLLOW_LINKS)&&!Files.exists(path(second,key),LinkOption.NOFOLLOW_LINKS);}catch(IOException failure){return false;}}
     /** 存储键只接受服务端生成的标准 UUID，用户文件名永不进入路径。 */
     private Path path(Path root,String key) { if(!UUID.fromString(key).toString().equals(key)) throw SystemFailure.STORAGE_INTEGRITY_FAILED.fault(); return root.resolve(key); }
     /** 完整写入当前块，防止 FileChannel 的短写被误认为成功。 */

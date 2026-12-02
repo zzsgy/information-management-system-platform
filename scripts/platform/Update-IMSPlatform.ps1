@@ -10,7 +10,8 @@
 #>
 [CmdletBinding(DefaultParameterSetName='Deploy')]
 param([Parameter(ParameterSetName='Check')][switch]$CheckOnly,
-      [Parameter(ParameterSetName='Build')][switch]$BuildOnly)
+      [Parameter(ParameterSetName='Build')][switch]$BuildOnly,
+      [Parameter(ParameterSetName='Deploy')][Parameter(ParameterSetName='Build')][string]$AcceptanceReceipt)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $server = '192.168.20.222'
@@ -151,8 +152,12 @@ try {
     & (Join-Path $source 'scripts/platform/build.ps1')
     $artifact = Join-Path $source 'backend/target-platform/archive-service-0.1.0.jar'
     $hash = (Get-FileHash -LiteralPath $artifact).Hash
-    if ($BuildOnly) { Write-Host "构建验收通过：$revision；应用 SHA256：$hash。"; return }
     . (Join-Path $source 'scripts/platform/blue-green.ps1')
+    if ($BuildOnly) {
+        $verified = Confirm-PlatformBuild $artifact $revision $hash $AcceptanceReceipt
+        Write-Host "构建验收通过：$revision；应用 SHA256：$hash。"
+        return
+    }
     $dir = [IO.Directory]::CreateDirectory($slotRoot)
     # 仅管理员及服务账号可选择将由 LocalSystem 启动的版本。
     $acl = [Security.AccessControl.DirectorySecurity]::new()
@@ -162,7 +167,7 @@ try {
         $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($principal,'FullControl','ContainerInherit,ObjectInherit','None','Allow'))
     }
     Set-Acl -LiteralPath $dir.FullName -AclObject $acl
-    Stage-PlatformRelease $live $artifact $revision $hash
+    $verified = Stage-PlatformRelease $live $artifact $revision $hash $AcceptanceReceipt
     if ((Split-Path $live) -eq $slotRoot) {
         $gateway = Join-Path $slotRoot 'blue-green.cjs'
         $gatewaySource = Join-Path $source 'scripts/platform/blue-green.cjs'
@@ -183,6 +188,6 @@ try {
         }
     }
     else { Install-PlatformGateway $revision }
-    @{revision=$revision;sha256=$hash;previous=$live} | ConvertTo-Json | Set-Content -LiteralPath $receipt
+    @{revision=$revision;sha256=$hash;previous=$live;acceptance=$verified} | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $receipt -Encoding UTF8
     Write-Host "部署成功：$revision；上一版应用：$live"
 } finally { $lock.Dispose() }

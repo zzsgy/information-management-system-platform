@@ -318,6 +318,8 @@ onUnmounted(() => {
                 }"
                 >{{ labels[receipt.state] || receipt.state }}</span
               >
+              <small v-if="receipt.resultCode === 'OFFICE_RECEIVE_INTERRUPTED'">接收中断，等待编辑服务重送或由负责人核对。</small>
+              <small v-if="receipt.resultCode === 'OFFICE_RECOVERED_FOR_REVIEW'">重送的候选已保存，请核对后决定是否发布。</small>
               <small
                 v-if="receipt.resolvedByName && receipt.resolvedAt"
                 class="record-sub muted"

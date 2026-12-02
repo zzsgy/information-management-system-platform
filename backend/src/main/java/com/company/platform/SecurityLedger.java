@@ -54,6 +54,8 @@ public class SecurityLedger {
     public String bucket(String value) { if (secret==null) throw SystemFailure.SECURITY_LEDGER_UNAVAILABLE.fault(); return Crypto.hmac(secret,value); }
     /** 每次鉴权核验最新水位；数据库较旧或账本损坏时保持拒绝。 */
     public synchronized void check(UUID user, int version) { access(null); if (versions.getOrDefault(user,0)>version) throw SystemFailure.SECURITY_VERSION_REVOKED.fault(); }
+    /** 恢复站点使用同一摘要链和锚点重放结果，取得当前实例的目录水位。 */
+    public synchronized int catalogEpoch() { access(null); return versions.getOrDefault(instance,0); }
     /** 先持久化收紧事实再提交业务；业务回滚导致账本领先时保守拒绝该主体。 */
     public synchronized void restrict(UUID user, int version, String action, UUID operation) {
         access(Sql.map("subjectId",user.toString(),"authorizationVersion",version,"action",action,"operationId",operation.toString(),"occurredAt",Instant.now().toString()));

@@ -22,7 +22,7 @@ interface Run {
   requestId?: string;
   rowVersion: number;
   sourceBackupId: string | null;
-  summary?: Record<string, unknown>;
+  summary?: Record<string, unknown> & { timingsMs?: Record<string, number> };
 }
 interface Backup {
   id: string;
@@ -43,7 +43,7 @@ interface Overview {
   protection: { ready: boolean; mode: string; message?: string; errorCode?: string };
   maintenanceAgent?: {seen_at: string; state: string; error_code: string | null} | null;
   office: { enabled: boolean; state: string };
-  storage: { objects: number; bytes: number };
+  storage: { objects: number; bytes: number; drive_staging_replica_bytes: number; oldest_file_wait_seconds: number | null };
   latestCheck: { summary: string; finished_at: string } | null;
   latestBackup: { verified_at: string } | null;
   backupPlan: Plan;
@@ -176,6 +176,12 @@ const modes: Record<string, string> = {
   ARCHIVE_READ_ONLY: "档案只读",
   ALL_READ_ONLY: "全局只读",
   RECOVERY_LOCKED: "恢复锁定",
+};
+/** 完整备份的各阶段由执行器以毫秒计量；旧任务没有分段数据。 */
+const timingLabels: Record<string,string> = {
+  preparation: "准备与锁定", databaseDump: "数据库导出及摘要", objectVerification: "双份原件核验",
+  recordVerification: "逐表核验", fileCopy: "复制文件", fileVerification: "文件清单核验",
+  configuration: "配置与清单整理", total: "备份总耗时",
 };
 let generation = 0,
   alive = true,
@@ -352,8 +358,10 @@ onUnmounted(() => {
       <span>原件与历史源</span><strong>{{ summary.storage.objects }} 份</strong
       ><small
         >{{ (summary.storage.bytes / 1048576).toFixed(1) }} MiB ·
-        两份独立摘要核验</small
-      >
+        两份独立摘要核验 · 公盘待回收及在传分片（双份登记）{{ (summary.storage.drive_staging_replica_bytes / 1048576).toFixed(1) }} MiB</small
+      ><small>文件任务最久等待 · {{ summary.storage.oldest_file_wait_seconds == null ? "无等待" :
+        summary.storage.oldest_file_wait_seconds < 60 ? summary.storage.oldest_file_wait_seconds + " 秒" :
+        Math.floor(summary.storage.oldest_file_wait_seconds / 60) + " 分钟" }}</small>
     </article>
     <article class="panel">
       <span>最近独立备份</span
@@ -401,7 +409,7 @@ onUnmounted(() => {
       </button>
     </form>
     <p class="ops-note">
-      备份和恢复等待停机维护窗口，由独立执行器运行；恢复仅写入全新隔离库和目录，技术核验通过后仍需业务复核。
+      手工备份和恢复会排入维护窗口。执行器只在上海时间 {{ summary?.backupPlan.hourShanghai }} 点起的一小时内停站，已开始的任务会执行到完成。错过窗口的每日备份不在工作时段补跑。
     </p>
     <div v-if="report" class="ops-checks">
       <span
@@ -609,6 +617,11 @@ onUnmounted(() => {
     <p v-if="detail.kind === 'RESTORE_VERIFY' && detail.state === 'SUCCEEDED'">
       技术恢复核验通过，原入口未切换；请继续核对业务内容、附件对应和权限。
     </p>
+    <p v-if="detail.summary?.timingsMs">
+      <span v-for="(time,phase) in detail.summary.timingsMs" :key="phase">
+        {{ timingLabels[phase] || phase }} {{ (time / 1000).toFixed(2) }} 秒　
+      </span>
+    </p>
     <p v-if="detail.summary">
       {{ detail.summary.recordDigestsMatched ? "逐表摘要一致。" : ""
       }}{{ detail.summary.fileDigestsMatched ? "文件摘要一致。" : ""
@@ -650,7 +663,7 @@ onUnmounted(() => {
           <option :value="true">每天排队</option>
         </select></label
       ><label
-        >上海时间（小时）<input
+        >停机窗口开始小时（上海时间）<input
           v-model.number="plan.hourShanghai"
           type="number"
           min="0"

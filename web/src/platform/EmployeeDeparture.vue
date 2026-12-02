@@ -2,6 +2,8 @@
 import { computed, inject, onMounted, ref } from "vue";
 import { api, dateTime, mutate, query } from "./api";
 import EmptyState from "./EmptyState.vue";
+import MeetingPeoplePicker from "./MeetingPeoplePicker.vue";
+import type { MeetingPerson } from "./meeting";
 
 /** 具名员工候选及服务端返回的当前行版本。 */
 interface Candidate { id: string; name: string; employeeNo: string; departmentName: string; status: string }
@@ -19,6 +21,8 @@ interface Archive extends ArchiveSummary {
   impact: Record<string, number>;
   /** 同一笔借阅的每位审批人对应一条跟进记录。 */
   paperFollowupCount: number;
+  remainingWork: { openMeetings: number; assignedTodos: number };
+  handovers: { workType: "MEETING" | "TODO_CREATOR" | "TODO_ASSIGNEE"; successorName: string; employeeNo: string; count: number }[];
   recordCounts: { recordType: string; count: number }[];
 }
 interface ArchiveItem {
@@ -45,16 +49,20 @@ const recordType = ref("");
 const recordNext = ref(false);
 const reason = ref("");
 const confirmed = ref(false);
+/** 指定给未结会议和分派待办的在职个人接手人。 */
+const successor = ref<MeetingPerson | null>(null);
+const needsSuccessor = computed(() => !!(preview.value?.impact.openMeetings || preview.value?.impact.assignedTodos));
 const busy = ref(false);
 const error = ref("");
 const pendingHandover = computed(() => preview.value &&
-  (preview.value.impact.pendingApprovals || preview.value.impact.outstandingLoans || preview.value.impact.openTodos));
+  (preview.value.impact.pendingApprovals || preview.value.impact.outstandingLoans || preview.value.impact.openTodos || preview.value.impact.reservedLoans));
 
 const impactLabels: Record<string, string> = {
   roles: "角色任职", personalPermissions: "个人权限", archiveGrants: "档案授权",
   driveGrants: "公盘授权", duties: "部门及公司职责", pendingApprovals: "待接手的审批节点",
-  outstandingLoans: "未归还的纸质档案", openTodos: "未办结的个人待办",
+  outstandingLoans: "未归还的纸质档案", openTodos: "未办结的个人待办", reservedLoans: "已批准未取件", openMeetings: "待交接会议", assignedTodos: "待交接分派事项",
 };
+const handoverLabels = { MEETING: "会议", TODO_CREATOR: "待办确认", TODO_ASSIGNEE: "待办执行" };
 const recordLabels: Record<string, string> = {
   AUDIT: "操作记录", INTERACTION: "界面操作", ROLE: "角色任职", PERSONAL_PERMISSION: "个人权限",
   DEPARTMENT_DUTY: "部门审批职责", COMPANY_DUTY: "公司审批职责", TRANSFER: "转岗记录",
@@ -134,6 +142,7 @@ async function selectUser(person: Candidate) {
   receipt.value = null;
   reason.value = "";
   confirmed.value = false;
+  successor.value = null;
   try {
     preview.value = await api<Preview>(`/admin/users/${person.id}/departure-preview`);
   } catch (failure) {
@@ -163,6 +172,7 @@ async function loadRecords(id: string, page = 1) {
 }
 
 function openArchive(id: string) {
+  successor.value = null;
   receipt.value = null;
   archiveItems.value = [];
   recordType.value = "";
@@ -172,7 +182,7 @@ function openArchive(id: string) {
 /** 关键操作复用本人密码确认、目标绑定、版本与幂等操作号。 */
 async function depart() {
   const item = preview.value;
-  if (!item || !reason.value.trim() || !confirmed.value) return;
+  if (!item || !reason.value.trim() || !confirmed.value || (needsSuccessor.value && !successor.value)) return;
   busy.value = true;
   error.value = "";
   try {
@@ -181,13 +191,35 @@ async function depart() {
     });
     if (!password) return;
     const result = await mutate<Archive>(
-      `/admin/users/${item.user.id}/departure`, "POST", { reason: reason.value.trim() },
+      `/admin/users/${item.user.id}/departure`, "POST", { reason: reason.value.trim(), successorId: successor.value?.id },
       item.user.id, "USER", "EMPLOYEE_DEPARTURE", password, item.user.rowVersion,
     );
     candidates.value = candidates.value.filter((row) => row.id !== item.user.id);
     preview.value = null;
     receipt.value = result;
     inform("离职已生效，账号访问已撤销，历史档案已保存");
+  } catch (failure) {
+    error.value = (failure as Error).message;
+  } finally {
+    busy.value = false;
+  }
+}
+
+/** 在历史离职档案补办升级前遗留的责任交接。 */
+async function transferRemaining() {
+  const archive = receipt.value, person = successor.value;
+  if (!archive || !person) return;
+  busy.value = true;
+  error.value = "";
+  try {
+    const password = await askPassword(`将 ${archive.employeeName} 的未结工作移交给 ${person.name}`, {
+      heading: "确认工作交接", confirmLabel: "确认交接", danger: false,
+    });
+    if (!password) return;
+    receipt.value = await mutate<Archive>(`/admin/employee-departures/${archive.id}/handovers`, "POST",
+      { successorId: person.id }, archive.id, "EMPLOYEE_DEPARTURE", "TRANSFER_DEPARTURE_WORK", password);
+    successor.value = null;
+    inform("未结工作已交接");
   } catch (failure) {
     error.value = (failure as Error).message;
   } finally {
@@ -272,14 +304,18 @@ onMounted(() => void loadList());
           <dl class="impact-grid">
             <div v-for="(label, key) in impactLabels" :key="key"><dt>{{ label }}</dt><dd>{{ preview.impact[key] ?? 0 }}</dd></div>
           </dl>
-          <p v-if="pendingHandover" class="departure-note">请安排接手待办和审批。已取件且未归还的纸质档案将在确认离职时通知原审批人员跟进。</p>
+          <p v-if="pendingHandover" class="departure-note">已取件的原件会通知原审批人跟进。已批准未取件的占用和未归还原件均由所属部门档案员登记，实收复核后解除占用。</p>
+          <div v-if="needsSuccessor">
+            <MeetingPeoplePicker :departments="[]" :excluded="[preview.user.id]" label="选择工作接手人" @select="successor = $event" />
+            <p v-if="successor">{{ successor.name }} · {{ successor.employeeNo }}</p>
+          </div>
           <label for="departure-reason">离职事由</label>
           <textarea id="departure-reason" v-model="reason" :disabled="busy" maxlength="1000" rows="3" required />
           <label class="departure-check">
             <input v-model="confirmed" type="checkbox" :disabled="busy" />
             <span>我已核对员工身份及未完事项，确认立即办理离职。</span>
           </label>
-          <button type="submit" class="secondary danger" :disabled="busy || !reason.trim() || !confirmed">确认离职</button>
+          <button type="submit" class="secondary danger" :disabled="busy || !reason.trim() || !confirmed || (needsSuccessor && !successor)">确认离职</button>
         </form>
         <div v-else-if="receipt" class="departure-result" role="status">
           <h3>{{ receipt.employeeName }} 已办理离职</h3>
@@ -295,6 +331,15 @@ onMounted(() => void loadList());
           <h3>{{ receipt.employeeName }} · {{ receipt.employeeNo }}</h3>
           <p class="muted">{{ receipt.departmentName }} · {{ dateTime(receipt.departedAt) }}</p>
           <p class="departure-reason">{{ receipt.reason }}</p>
+          <p v-for="group in receipt.handovers" :key="group.workType + group.employeeNo">
+            {{ group.successorName }}（{{ group.employeeNo }}）已接手 {{ group.count }} 项{{ handoverLabels[group.workType] }}。
+          </p>
+          <div v-if="receipt.remainingWork.openMeetings || receipt.remainingWork.assignedTodos">
+            <p>仍待交接会议 {{ receipt.remainingWork.openMeetings }} 场、分派待办 {{ receipt.remainingWork.assignedTodos }} 项。</p>
+            <MeetingPeoplePicker :departments="[]" label="选择工作接手人" @select="successor = $event" />
+            <p v-if="successor">{{ successor.name }} · {{ successor.employeeNo }}</p>
+            <button class="secondary" type="button" :disabled="busy || !successor" @click="transferRemaining">补办工作交接</button>
+          </div>
           <p v-if="receipt.impact.outstandingLoans" class="muted">离职时生成归还跟进待办 {{ receipt.paperFollowupCount }} 条。</p>
           <dl class="impact-grid">
             <div v-for="(label, key) in impactLabels" :key="key"><dt>{{ label }}</dt><dd>{{ receipt.impact[key] ?? 0 }}</dd></div>

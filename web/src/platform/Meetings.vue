@@ -823,6 +823,10 @@ function replyLabel(reply?: string) {
               </div>
               <div>
                 <dt>发起人</dt>
+                <dd>{{ detail.originalOrganizerName || detail.organizerName }}</dd>
+              </div>
+              <div v-if="detail.originalOrganizerName">
+                <dt>当前负责人</dt>
                 <dd>{{ detail.organizerName }}</dd>
               </div>
               <div v-if="detail.actualStartedAt">
