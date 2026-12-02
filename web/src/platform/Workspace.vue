@@ -13,6 +13,7 @@ import PortalTasks from "./PortalTasks.vue";
 import WorkspaceRoomSchedule from "./WorkspaceRoomSchedule.vue";
 import biolinkLogo from "./assets/biolink-logo.png";
 import dingtalkIcon from "./assets/dingtalk-site-icon.png";
+import { siteIconForHost } from "./siteIcons";
 const AnnouncementReader = defineAsyncComponent(() => import("./AnnouncementReader.vue"));
 const props = defineProps<{
   applications: { code: string; name: string; icon: string }[];
@@ -34,34 +35,46 @@ function markRead(id: string) {
   if (row) row.viewed = true;
 }
 onDeactivated(() => { readerId.value = ""; });
-/** 按已配置的网站域名匹配内置标识。 */
-const siteShortcuts = computed(() =>
-  sites.value
-    .filter((site) => site.category === "QUICK_LINK")
-    .map((site) => {
-      const host = new URL(site.url).hostname.replace(/^www\./, "");
-      return {
-        ...site,
-        icon:
-          host === "biolink.city"
-            ? biolinkLogo
-            : host === "dingtalk.com"
-              ? dingtalkIcon
-              : null,
-        showBrandMark: host === "biolink.city",
-      };
-    }),
-);
-/** 三个分组独立展示，空分组也保留入口。 */
+/** 按域名匹配本机品牌标识；其他站点的首字图标按域名取色，调整排序时仍可辨认。 */
+const iconAccents = ["var(--brand)", "var(--success)", "var(--warning)", "var(--danger)"];
+const siteEntries = computed(() => sites.value.map(site => {
+  let host = "";
+  try {
+    host = new URL(site.url).hostname.replace(/^www\./, "");
+  } catch {
+    // 浏览器无法解析的历史地址仍显示首字图标，其他站点继续正常渲染。
+  }
+  let colorIndex = 0;
+  for (const char of host) colorIndex += char.charCodeAt(0);
+  const brandIcon = host === "biolink.city" ? biolinkLogo : host === "dingtalk.com" ? dingtalkIcon : undefined;
+  return {
+    ...site,
+    icon: site.category === "QUICK_LINK" ? brandIcon : brandIcon ?? siteIconForHost(host),
+    showBrandMark: host === "biolink.city",
+    initial: Array.from(site.name.trim())[0],
+    accent: iconAccents[colorIndex % iconAccents.length],
+  };
+}));
+const siteShortcuts = computed(() => siteEntries.value.filter(site => site.category === "QUICK_LINK"));
+/** 分组按固定顺序显示。首次优先展示有内容的分组，员工可随时查看空组。 */
+const officeCategories = ["COMMON_SITE", "ONLINE_TOOL", "SOFTWARE_DOWNLOAD"] as const;
+const chosenCategory = ref<(typeof officeCategories)[number]>();
 const officeSiteGroups = computed(() =>
-  (["COMMON_SITE", "ONLINE_TOOL", "SOFTWARE_DOWNLOAD"] as const)
-    .map((category) => ({
-      category,
-      name: siteCategories[category],
-      icon: { COMMON_SITE: "globe", ONLINE_TOOL: "grid", SOFTWARE_DOWNLOAD: "download" }[category],
-      sites: sites.value.filter((site) => site.category === category),
-    })),
+  officeCategories.map((category) => ({
+    category,
+    name: siteCategories[category],
+    sites: siteEntries.value.filter((site) => site.category === category),
+  })),
 );
+const activeCategory = computed(() =>
+  chosenCategory.value ?? officeSiteGroups.value.find(group => group.sites.length)?.category ?? officeCategories[0],
+);
+/** 键盘切换时把焦点移到新页签，左右方向键在首尾间循环。 */
+function focusOfficeTab(index: number) {
+  const category = officeCategories[(index + officeCategories.length) % officeCategories.length];
+  chosenCategory.value = category;
+  document.getElementById("workspace-tab-" + category)?.focus();
+}
 /** 工作台会被缓存，重新进入时按北京时间更新日期和问候。 */
 const today = ref(new Date());
 const calendarFormat = new Intl.DateTimeFormat("zh-CN", {
@@ -237,7 +250,7 @@ onDeactivated(() => window.removeEventListener("announcement-confirmed", confirm
                   >
                     <img :src="site.icon" alt="" />
                   </span>
-                  <span v-else>{{ Array.from(site.name.trim())[0] }}</span>
+                  <span v-else>{{ site.initial }}</span>
                 </span>
                 <strong>{{ site.name }}</strong>
               </a>
@@ -249,23 +262,55 @@ onDeactivated(() => window.removeEventListener("announcement-confirmed", confirm
             class="office-sites"
             aria-label="网站分组"
           >
-            <div class="office-site-groups">
-              <details v-for="group in officeSiteGroups" :key="group.category">
-                <summary>
-                  <Icon :name="group.icon" :size="16" />
-                  <span>{{ group.name }}</span>
-                  <Icon class="office-site-chevron" name="chevron" :size="13" />
-                </summary>
-                <ul v-if="group.sites.length">
+            <div class="office-site-tabs" role="tablist" aria-label="网站分组">
+              <button
+                v-for="(group, index) in officeSiteGroups"
+                :key="group.category"
+                :id="'workspace-tab-' + group.category"
+                role="tab"
+                type="button"
+                :aria-selected="activeCategory === group.category"
+                :aria-controls="'workspace-sites-' + group.category"
+                :tabindex="activeCategory === group.category ? 0 : -1"
+                @click="chosenCategory = group.category"
+                @keydown.left.prevent="focusOfficeTab(index - 1)"
+                @keydown.right.prevent="focusOfficeTab(index + 1)"
+                @keydown.home.prevent="focusOfficeTab(0)"
+                @keydown.end.prevent="focusOfficeTab(officeCategories.length - 1)"
+              >
+                {{ group.name }}
+              </button>
+            </div>
+            <div class="office-site-panels">
+              <div
+                v-for="group in officeSiteGroups"
+                :key="group.category"
+                v-show="activeCategory === group.category"
+                class="office-site-panel"
+                role="tabpanel"
+                :id="'workspace-sites-' + group.category"
+                :aria-labelledby="'workspace-tab-' + group.category"
+                :tabindex="group.sites.length ? undefined : 0"
+              >
+                <ul v-if="group.sites.length" class="office-site-links">
                   <li v-for="site in group.sites" :key="site.id">
-                    <a :href="site.url" target="_blank" rel="noopener noreferrer">
-                      <span>{{ site.name }}</span>
-                      <Icon name="external" :size="13" />
+                    <a :href="site.url" :title="site.name" target="_blank" rel="noopener noreferrer">
+                      <span
+                        class="office-site-icon"
+                        aria-hidden="true"
+                        :style="{ '--site-accent': site.accent }"
+                      >
+                        <span v-if="site.icon" :class="{ 'office-brand-mark': site.showBrandMark }">
+                          <img :src="site.icon" alt="" loading="lazy" />
+                        </span>
+                        <span v-else>{{ site.initial }}</span>
+                      </span>
+                      <span class="office-site-name">{{ site.name }}</span>
                     </a>
                   </li>
                 </ul>
                 <p v-else class="site-group-empty">暂无{{ group.name }}</p>
-              </details>
+              </div>
             </div>
           </section>
         </div>
@@ -535,10 +580,6 @@ onDeactivated(() => window.removeEventListener("announcement-confirmed", confirm
     margin-top: 9px;
     padding-top: 7px;
   }
-  .shortcut-panel .office-sites summary {
-    min-height: 36px;
-    padding-block: 4px;
-  }
 }
 @media (min-width: 1000px) and (620px <= height < 720px) {
   .workspace .welcome {
@@ -611,20 +652,6 @@ onDeactivated(() => window.removeEventListener("announcement-confirmed", confirm
   padding: 0;
   list-style: none;
 }
-.office-sites summary {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 8px;
-  min-height: max(44px, 2.75rem);
-  padding: 6px 9px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-control);
-  color: var(--ink);
-  font-size: 0.92rem;
-  line-height: 1.4;
-  overflow-wrap: anywhere;
-}
 .portal-site {
   display: grid;
   justify-items: center;
@@ -646,12 +673,7 @@ onDeactivated(() => window.removeEventListener("announcement-confirmed", confirm
   box-shadow: var(--shadow-panel);
 }
 .portal-site:hover { color: var(--brand-hover); }
-.office-sites summary:hover {
-  background: var(--surface-muted);
-  border-color: var(--brand);
-  color: var(--brand);
-}
-.shortcut-panel :is(a, summary):focus-visible {
+.shortcut-panel :is(a, button, [role="tabpanel"]):focus-visible {
   outline: 2px solid var(--brand);
   outline-offset: 2px;
 }
@@ -681,73 +703,99 @@ onDeactivated(() => window.removeEventListener("announcement-confirmed", confirm
   width: 1.44rem;
   overflow: hidden;
 }
-.office-site-chevron {
-  color: var(--text-secondary);
-}
 .office-sites {
   margin-top: 14px;
   padding-top: 12px;
   border-top: 1px solid var(--line);
 }
-.site-group-empty {
-  margin: 8px 10px;
-  color: var(--text-secondary);
-  font-size: 0.86rem;
-}
-.office-site-groups {
+.office-site-tabs {
   display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  align-items: start;
-  gap: 8px;
-}
-@container shortcuts (min-width: 48rem) {
-  .office-site-groups {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-}
-.office-sites summary {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 3px;
+  padding: 3px;
+  border-radius: 9px;
   background: var(--surface-muted);
-  cursor: pointer;
 }
-.office-sites summary > .p-icon:first-child {
-  color: var(--brand);
+.office-site-tabs button {
+  min-width: 0;
+  min-height: 32px;
+  padding: 5px 2px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-secondary);
+  line-height: 1.4;
+  font-size: .92rem;
 }
-.office-sites summary::-webkit-details-marker {
-  display: none;
+.office-site-tabs button:hover {
+  color: var(--brand-hover);
 }
-.office-sites details[open] .office-site-chevron {
-  transform: rotate(90deg);
+.office-site-tabs button[aria-selected="true"] {
+  background: var(--surface);
+  color: var(--brand-hover);
+  font-weight: 650;
+  box-shadow: 0 1px 3px color-mix(in srgb, var(--ink) 14%, transparent);
 }
-.office-sites ul {
+/* 短列表自然收紧，超出可视高度时只滚动当前分组。 */
+.office-site-panels {
+  margin-top: 7px;
+}
+.office-site-panel {
+  min-inline-size: 0;
+  max-block-size: clamp(7.8rem, 16dvh, 10rem);
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  scrollbar-gutter: stable;
+}
+.office-site-links {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 6px;
-  margin: 6px 0 0;
-  padding: 0;
+  align-content: start;
+  gap: 2px 12px;
+  margin: 0;
+  padding: 3px;
   list-style: none;
 }
-.office-sites a {
+.office-site-links a {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  min-height: 36px;
-  height: 100%;
-  padding: 6px 9px;
-  border: 1px solid var(--line);
+  gap: 9px;
+  min-height: 35px;
+  padding: 5px 7px;
   border-radius: var(--radius-control);
-  background: var(--surface);
   color: var(--ink);
-  font-size: 13px;
-  overflow-wrap: anywhere;
+  font-size: .94rem;
+  line-height: 1.45;
 }
-.office-sites a .p-icon {
-  flex-shrink: 0;
-  color: var(--text-secondary);
-}
-.office-sites a:hover {
-  border-color: var(--brand);
+.office-site-links a:is(:hover, :focus-visible) {
   background: var(--brand-soft);
   color: var(--brand-hover);
+}
+.office-site-icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 1.5rem;
+  height: 1.5rem;
+  border-radius: 5px;
+  color: color-mix(in srgb, var(--site-accent) 82%, var(--ink));
+  background: color-mix(in srgb, var(--site-accent) 12%, var(--surface));
+  font-size: .84rem;
+  font-weight: 650;
+}
+.office-site-icon:has(img) { background: transparent; }
+.office-site-icon img { display: block; width: 1.38rem; height: 1.38rem; object-fit: contain; }
+.office-brand-mark { width: 1.1rem; overflow: hidden; }
+.office-brand-mark img { width: auto; max-width: none; }
+.office-site-name { overflow-wrap: anywhere; }
+.site-group-empty {
+  margin: 0;
+  padding: 12px 10px;
+  color: var(--text-secondary);
+  font-size: .92rem;
+}
+@container shortcuts (max-width: 23rem) {
+  .office-site-links { gap: 2px; }
+  .office-site-links a { gap: 6px; padding-inline: 4px; }
 }
 </style>

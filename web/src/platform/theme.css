@@ -306,16 +306,18 @@ button:disabled {
   padding-top: 28px;
   padding-bottom: 28px;
 }
-/* 顶部卡片工作台在宽屏上居中，应用入口和下方两列沿用同一内容边界。 */
-.platform-shell.workspace-home:not(.with-workspace-sidebar) > .page-container {
-  max-width: 1440px;
-  margin-inline: auto;
-  padding-inline: clamp(14px, 2.5vw, 36px);
+/* 顶栏、工作区和页脚共用页边距；常用桌面宽度下逐步展开，超宽屏限制阅读跨度。 */
+.platform-shell.workspace-home:not(.with-workspace-sidebar) {
+  --page-gutter: max(clamp(14px, 2.5vw, 36px), calc(8vw - 80px), calc((100% - 1840px) / 2));
 }
-@media (min-width: 1440px) {
-  .platform-shell.workspace-home:not(.with-workspace-sidebar) {
-    --page-gutter: calc((100% - 1440px) / 2 + 36px);
-  }
+.platform-shell.workspace-home:not(.with-workspace-sidebar) :is(.welcome, .portal-home-grid .portal-panel) {
+  border-color: color-mix(in srgb, var(--line) 66%, var(--surface));
+  box-shadow: 0 2px 10px color-mix(in srgb, var(--ink) 4%, transparent);
+}
+/* 会议卡片按实际日程收口，即使同一行的网站较多也无需补齐空白。 */
+.workspace-home .portal-home-grid > .room-schedule {
+  align-self: start;
+  max-block-size: 100%;
 }
 .platform-shell .page-footer {
   padding: 16px 0 22px;
