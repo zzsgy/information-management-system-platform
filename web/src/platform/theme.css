@@ -306,8 +306,8 @@ button:disabled {
   padding-top: 28px;
   padding-bottom: 28px;
 }
-/* 顶部卡片模式的顶栏、主体和页脚沿同一中轴对齐，超宽屏适度放宽内容列。 */
-.platform-shell.workspace-home:not(.with-workspace-sidebar) {
+/* 两种导航共用首页宽度；在侧栏模式下，页边距按剩余工作区计算。 */
+.platform-shell.workspace-home {
   --workspace-width: clamp(1280px, 70vw, 1536px);
   --page-gutter: max(clamp(14px, 2.5vw, 36px), calc((100% - var(--workspace-width)) / 2));
 }
@@ -317,7 +317,7 @@ button:disabled {
     padding-block: 7px;
   }
 }
-.platform-shell.workspace-home:not(.with-workspace-sidebar) :is(.welcome, .portal-home-grid .portal-panel) {
+.platform-shell.workspace-home :is(.welcome, .portal-home-grid .portal-panel) {
   border-color: color-mix(in srgb, var(--line) 66%, var(--surface));
   box-shadow: 0 2px 10px color-mix(in srgb, var(--ink) 4%, transparent);
 }
@@ -337,8 +337,7 @@ button:disabled {
   .platform-shell.workspace-home {
     display: flex;
     flex-direction: column;
-    block-size: 100dvh;
-    min-block-size: 0;
+    min-block-size: 100dvh;
   }
   .platform-shell.workspace-home > :is(.topbar, .service-health, .page-footer) {
     flex: none;
@@ -354,18 +353,10 @@ button:disabled {
     display: flex;
     flex: 1;
     min-block-size: 0;
-    padding-block: clamp(10px, 1.7dvh, 20px);
+    padding-block: clamp(16px, 3.2dvh, 30px) clamp(16px, 2.2dvh, 24px);
   }
   .platform-shell.workspace-home > .page-footer {
     padding-block: 6px 8px;
-  }
-  /* 小高度窗口和服务提示允许把页面自然撑高，首页各卡片仍有可用的操作空间。 */
-  .platform-shell.workspace-home:not(.with-workspace-sidebar) {
-    block-size: auto;
-    min-block-size: 100dvh;
-  }
-  .platform-shell.workspace-home:not(.with-workspace-sidebar) > .page-container {
-    padding-block: clamp(16px, 3.2dvh, 30px) clamp(16px, 2.2dvh, 24px);
   }
 }
 @media (min-width: 1000px) and (620px <= height < 720px) {
@@ -817,12 +808,14 @@ html,
 @media (min-width: 761px) {
   .platform-shell.with-workspace-sidebar {
     --workspace-rail: clamp(170px, 13vw, 222px);
-    --page-gutter: clamp(14px, 1.1vw, 22px);
     display: flex;
     flex-direction: column;
     min-width: 0;
     min-height: 100dvh;
     padding-inline-start: var(--workspace-rail);
+  }
+  .platform-shell.with-workspace-sidebar:not(.workspace-home) {
+    --page-gutter: clamp(14px, 1.1vw, 22px);
   }
 
   .platform-shell.with-workspace-sidebar > .topbar {
@@ -860,7 +853,7 @@ html,
     flex-direction: column;
   }
 
-  .platform-shell.with-workspace-sidebar > .page-container {
+  .platform-shell.with-workspace-sidebar:not(.workspace-home) > .page-container {
     padding-block: 16px;
   }
 
@@ -882,22 +875,6 @@ html,
     flex-shrink: 0;
   }
 
-  .workspace-with-sidebar .welcome {
-    margin-bottom: 16px;
-  }
-
-  .workspace-with-sidebar .portal-home-grid {
-    flex: 1;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 16px;
-  }
-}
-
-@media (min-width: 1200px) {
-  .workspace-with-sidebar .portal-home-grid {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr) minmax(0, 0.85fr);
-  }
-
 }
 
 @media (min-width: 761px) and (max-width: 960px) {
@@ -913,13 +890,6 @@ html,
     grid-column: 2;
   }
 
-  .workspace-with-sidebar .portal-home-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .workspace-with-sidebar .welcome {
-    flex-wrap: wrap;
-  }
 }
 
 @media (max-width: 760px) {
@@ -970,9 +940,6 @@ html,
     display: none;
   }
 
-  .workspace-with-sidebar .welcome {
-    flex-wrap: wrap;
-  }
 }
 
 @media (max-width: 580px) {

@@ -415,8 +415,8 @@ function switchFilter(value: string) {
   flex-wrap: wrap;
   gap: 10px 16px;
 }
-/* 顶部卡片模式把标题、筛选及操作放入同一行；空间不足时整组换行。 */
-.workspace:not(.workspace-with-sidebar) .task-toolbar {
+/* 首页把标题、筛选及操作放入同一行；空间不足时整组换行。 */
+.workspace .task-toolbar {
   display: flex;
   flex: none;
   flex-wrap: wrap;
@@ -427,35 +427,35 @@ function switchFilter(value: string) {
   padding-bottom: 6px;
   border-bottom: 1px solid var(--line);
 }
-.workspace:not(.workspace-with-sidebar) .task-toolbar > .portal-heading {
+.workspace .task-toolbar > .portal-heading {
   display: contents;
 }
-.workspace:not(.workspace-with-sidebar) .task-toolbar h2 {
+.workspace .task-toolbar h2 {
   margin: 0;
 }
-.workspace:not(.workspace-with-sidebar) .task-toolbar .portal-filters {
+.workspace .task-toolbar .portal-filters {
   gap: 2px;
   margin: 0;
   flex-wrap: wrap;
-  /* 标题和操作原属同一组，顶部模式的键盘焦点先经过左侧筛选。 */
+  /* 标题和操作原属同一组，键盘焦点先经过左侧筛选。 */
   reading-order: -1;
 }
-.workspace:not(.workspace-with-sidebar) .task-toolbar .portal-filters button {
+.workspace .task-toolbar .portal-filters button {
   min-height: 36px;
   padding: 5px 8px;
   border-radius: 0;
   color: var(--text-secondary);
 }
-.workspace:not(.workspace-with-sidebar) .task-toolbar .portal-filters button.selected {
+.workspace .task-toolbar .portal-filters button.selected {
   background: transparent;
   color: var(--brand-hover);
   box-shadow: inset 0 -2px var(--brand);
 }
-.workspace:not(.workspace-with-sidebar) .task-toolbar .todo-heading-actions {
+.workspace .task-toolbar .todo-heading-actions {
   order: 1;
   margin-inline-start: auto;
 }
-.workspace:not(.workspace-with-sidebar) .workspace-panel-body > .portal-list-row:first-child {
+.workspace .workspace-panel-body > .portal-list-row:first-child {
   border-top-color: transparent;
 }
 .personal-queue .portal-list-row > span:nth-last-child(2) {

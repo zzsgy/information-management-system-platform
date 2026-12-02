@@ -327,53 +327,60 @@ onDeactivated(() => window.removeEventListener("announcement-confirmed", confirm
 }
 
 .workspace .welcome {
+  --welcome-start: var(--brand-soft);
+  --welcome-end: color-mix(in srgb, var(--brand) 16%, var(--surface));
   display: flex;
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 18px;
-  padding: clamp(17px, 2.3vw, 32px);
-  margin: 0 0 16px;
+  min-height: clamp(78px, 11.2dvh, 112px);
+  padding: clamp(13px, 2dvh, 20px) clamp(16px, 2.1vw, 29px);
+  margin: 0 0 clamp(14px, 2.4dvh, 22px);
   border: 1px solid var(--line);
   border-radius: 16px;
-  background: linear-gradient(105deg, var(--brand-soft), var(--surface) 78%);
+  background: linear-gradient(100deg, var(--welcome-start), var(--welcome-end));
+}
+:root:is([data-theme="blue"], [data-theme="teal"], [data-theme="watercolor"]) .workspace .welcome {
+  --welcome-start: color-mix(in srgb, #b7e4f9 40%, var(--brand-soft));
+  --welcome-end: color-mix(in srgb, #69e8cf 32%, var(--surface));
 }
 .workspace-headline {
   display: flex;
   align-items: center;
-  gap: clamp(14px, 1.6vw, 24px);
+  gap: clamp(12px, 1.1vw, 18px);
   min-width: 0;
 }
 .calendar-leaf {
   display: grid;
   flex: none;
-  min-width: 4.6rem;
+  min-width: clamp(58px, 4.7vw, 80px);
+  padding-block: 6px;
   overflow: hidden;
-  border: 1px solid color-mix(in srgb, var(--brand) 24%, var(--line));
-  border-radius: 10px;
-  background: var(--surface);
+  border: 1px solid transparent;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--surface) 89%, transparent);
   text-align: center;
   font-variant-numeric: tabular-nums;
 }
 .calendar-leaf span {
-  padding: 2px 6px;
-  color: var(--brand-contrast);
-  background: var(--brand);
+  color: var(--brand-hover);
   font-size: .8rem;
   font-weight: 600;
 }
 .calendar-leaf strong {
-  padding: 2px 6px 5px;
   color: var(--ink);
-  font-size: 2.05rem;
+  font-size: 1.72rem;
   line-height: 1.2;
 }
+.greeting-copy { display: flex; flex-direction: column; }
 .greeting-meta {
+  order: 1;
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 4px 12px;
-  margin-bottom: 4px;
+  margin: 3px 0 0;
   color: var(--text-secondary);
   font-size: .9rem;
 }
@@ -384,7 +391,7 @@ onDeactivated(() => window.removeEventListener("announcement-confirmed", confirm
 .workspace .welcome h1 {
   margin: 0;
   color: var(--ink);
-  font-size: clamp(1.6rem, 2.2vw, 2.3rem);
+  font-size: clamp(1.45rem, 1.32vw, 1.8rem);
   line-height: 1.35;
   overflow-wrap: anywhere;
 }
@@ -392,9 +399,9 @@ onDeactivated(() => window.removeEventListener("announcement-confirmed", confirm
   display: inline-flex;
   gap: 3px;
   padding: 3px;
-  border: 1px solid var(--line);
+  border: 1px solid transparent;
   border-radius: 10px;
-  background: var(--surface-muted);
+  background: color-mix(in srgb, var(--surface) 52%, transparent);
 }
 .workspace-layout-picker button {
   display: inline-flex;
@@ -456,7 +463,7 @@ onDeactivated(() => window.removeEventListener("announcement-confirmed", confirm
   color: var(--app-accent);
   background: color-mix(in srgb, var(--app-accent) 10%, var(--surface));
 }
-:root[data-theme="aurora"] .workspace-with-cards .application-card .application-icon {
+:root[data-theme="aurora"] .workspace .application-card .application-icon {
   color: color-mix(in srgb, var(--app-accent) 63%, var(--ink));
   background: color-mix(in srgb, var(--app-accent) 17%, var(--surface));
 }
@@ -500,17 +507,6 @@ onDeactivated(() => window.removeEventListener("announcement-confirmed", confirm
   }
   .workspace .welcome {
     gap: 12px;
-    margin-bottom: 10px;
-    padding: clamp(8px, 1.5dvh, 18px) clamp(14px, 2vw, 24px);
-  }
-  .calendar-leaf {
-    min-width: 3.55rem;
-  }
-  .calendar-leaf strong {
-    font-size: 1.62rem;
-  }
-  .workspace .welcome h1 {
-    font-size: clamp(1.45rem, 2vw, 2.05rem);
   }
   .workspace .portal-home-grid {
     flex: 1;
@@ -586,19 +582,6 @@ onDeactivated(() => window.removeEventListener("announcement-confirmed", confirm
   }
 }
 @media (min-width: 1000px) and (620px <= height < 720px) {
-  .workspace .welcome {
-    padding-block: 6px;
-    margin-bottom: 8px;
-  }
-  .calendar-leaf {
-    min-width: 3.2rem;
-  }
-  .calendar-leaf strong {
-    font-size: 1.35rem;
-  }
-  .workspace .welcome h1 {
-    font-size: 1.55rem;
-  }
   .workspace .portal-home-grid :deep(.empty-state-content) {
     padding-block: 4px;
   }
@@ -618,7 +601,7 @@ onDeactivated(() => window.removeEventListener("announcement-confirmed", confirm
   .workspace .portal-home-grid { grid-template-columns: minmax(0, 1fr); }
 }
 @container workspace (max-width: 34rem) {
-  .workspace .welcome { flex-direction: row; gap: 13px; padding: 15px; }
+  .workspace .welcome { gap: 13px; }
   .workspace .portal-applications { gap: 10px; }
   .portal-applications .application-card { gap: 7px; padding: 10px 12px; }
   .portal-applications .application-icon { width: 2.25rem; border-radius: 10px; }
@@ -626,47 +609,12 @@ onDeactivated(() => window.removeEventListener("announcement-confirmed", confirm
   .portal-applications .application-copy h2 { font-size: 1rem; }
 }
 
-/* 卡片首页的日期、问候与布局切换在同一横幅内；窄屏可自然换行。 */
-.workspace-with-cards .welcome {
-  --welcome-start: var(--brand-soft);
-  --welcome-end: color-mix(in srgb, var(--brand) 16%, var(--surface));
-  min-height: clamp(78px, 11.2dvh, 112px);
-  margin-bottom: clamp(14px, 2.4dvh, 22px);
-  padding: clamp(13px, 2dvh, 20px) clamp(16px, 2.1vw, 29px);
-  background: linear-gradient(100deg, var(--welcome-start), var(--welcome-end));
-}
-:root:is([data-theme="blue"], [data-theme="teal"], [data-theme="watercolor"]) .workspace-with-cards .welcome {
-  --welcome-start: color-mix(in srgb, #b7e4f9 40%, var(--brand-soft));
-  --welcome-end: color-mix(in srgb, #69e8cf 32%, var(--surface));
-}
-.workspace-with-cards .workspace-headline { gap: clamp(12px, 1.1vw, 18px); }
-.workspace-with-cards .calendar-leaf {
-  min-width: clamp(58px, 4.7vw, 80px);
-  padding-block: 6px;
-  border-color: transparent;
-  border-radius: 12px;
-  background: color-mix(in srgb, var(--surface) 89%, transparent);
-}
-.workspace-with-cards .calendar-leaf span {
-  padding: 0;
-  color: var(--brand-hover);
-  background: transparent;
-}
-.workspace-with-cards .calendar-leaf strong { padding: 0; font-size: 1.72rem; }
-.workspace-with-cards .greeting-copy { display: flex; flex-direction: column; }
-.workspace-with-cards .welcome h1 { font-size: clamp(1.45rem, 1.32vw, 1.8rem); }
-.workspace-with-cards .greeting-meta { order: 1; margin: 3px 0 0; }
-.workspace-with-cards .workspace-layout-picker {
-  border-color: transparent;
-  background: color-mix(in srgb, var(--surface) 52%, transparent);
-}
-
 .shortcut-panel {
   container: shortcuts / inline-size;
 }
 .portal-site-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 4.7rem), 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 10px 6px;
   margin: 0;
   padding: 0;
@@ -674,6 +622,7 @@ onDeactivated(() => window.removeEventListener("announcement-confirmed", confirm
 }
 .portal-site {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   justify-items: center;
   align-content: start;
   gap: 5px;
@@ -701,6 +650,7 @@ onDeactivated(() => window.removeEventListener("announcement-confirmed", confirm
   display: grid;
   place-items: center;
   width: clamp(42px, 3.2rem, 56px);
+  max-inline-size: 100%;
   aspect-ratio: 1;
   border: 1px solid color-mix(in srgb, currentColor 14%, transparent);
   border-radius: 12px;
@@ -780,11 +730,11 @@ onDeactivated(() => window.removeEventListener("announcement-confirmed", confirm
   display: flex;
   align-items: center;
   gap: 9px;
-  min-height: 35px;
+  min-height: 2.85rem;
   padding: 5px 7px;
   border-radius: var(--radius-control);
   color: var(--ink);
-  font-size: .94rem;
+  font-size: 1.04rem;
   line-height: 1.45;
 }
 .office-site-links a:is(:hover, :focus-visible) {
@@ -795,19 +745,19 @@ onDeactivated(() => window.removeEventListener("announcement-confirmed", confirm
   display: grid;
   flex: none;
   place-items: center;
-  width: 1.5rem;
-  height: 1.5rem;
+  width: 1.8rem;
+  height: 1.8rem;
   border-radius: 5px;
   color: color-mix(in srgb, var(--site-accent) 82%, var(--ink));
   background: color-mix(in srgb, var(--site-accent) 12%, var(--surface));
-  font-size: .84rem;
+  font-size: .98rem;
   font-weight: 650;
 }
 .office-site-icon:has(img) { background: transparent; }
-.office-site-icon img { display: block; width: 1.38rem; height: 1.38rem; object-fit: contain; }
-.office-brand-mark { width: 1.1rem; overflow: hidden; }
+.office-site-icon img { display: block; width: 1.65rem; height: 1.65rem; object-fit: contain; }
+.office-brand-mark { width: 1.3rem; overflow: hidden; }
 .office-brand-mark img { width: auto; max-width: none; }
-.office-site-name { overflow-wrap: anywhere; }
+.office-site-name { min-inline-size: 0; overflow-wrap: anywhere; }
 .site-group-empty {
   margin: 0;
   padding: 12px 10px;
@@ -821,7 +771,7 @@ onDeactivated(() => window.removeEventListener("announcement-confirmed", confirm
 
 /* 桌面待办占左侧整行，日程和公告在其下并排，快捷入口独占右栏。 */
 @container workspace (min-width: 960px) {
-  .workspace-with-cards .portal-home-grid {
+  .workspace .portal-home-grid {
     flex: none;
     block-size: clamp(430px, 59dvh, 650px);
     grid-template-areas:
@@ -831,15 +781,15 @@ onDeactivated(() => window.removeEventListener("announcement-confirmed", confirm
     grid-template-rows: minmax(0, 3fr) minmax(0, 2fr);
     gap: clamp(14px, 1.2vw, 22px);
   }
-  .workspace-with-cards .workspace-tasks {
+  .workspace .workspace-tasks {
     grid-area: tasks;
     min-block-size: 0;
     grid-template-rows: minmax(0, 1fr);
   }
-  .workspace-with-cards .workspace-news { grid-area: news; }
-  .workspace-with-cards .portal-home-grid :deep(.room-schedule) { grid-area: rooms; align-self: stretch; }
-  .workspace-with-cards .shortcut-panel { grid-area: shortcuts; }
-  .workspace-with-cards .portal-home-grid :deep(.portal-panel) {
+  .workspace .workspace-news { grid-area: news; }
+  .workspace .portal-home-grid :deep(.room-schedule) { grid-area: rooms; align-self: stretch; }
+  .workspace .shortcut-panel { grid-area: shortcuts; }
+  .workspace .portal-home-grid :deep(.portal-panel) {
     display: flex;
     flex-direction: column;
     min-width: 0;
@@ -847,34 +797,33 @@ onDeactivated(() => window.removeEventListener("announcement-confirmed", confirm
     padding: clamp(14px, 1.25vw, 22px);
     border-radius: 15px;
   }
-  .workspace-with-cards .portal-home-grid :deep(.workspace-panel-body) {
+  .workspace .portal-home-grid :deep(.workspace-panel-body) {
     min-block-size: 0;
     overflow: auto;
   }
-  .workspace-with-cards .shortcut-panel > .workspace-panel-body {
+  .workspace .shortcut-panel > .workspace-panel-body {
     display: flex;
     flex: 1;
     flex-direction: column;
   }
-  .workspace-with-cards .shortcut-panel .portal-site-grid {
+  .workspace .shortcut-panel .portal-site-grid {
     flex: none;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: clamp(8px, 1.4dvh, 16px) 8px;
     max-block-size: clamp(10rem, 22dvh, 15rem);
     padding: 5px;
     margin-block: 8px;
     overflow-y: auto;
   }
-  .workspace-with-cards .portal-site { gap: 7px; }
-  .workspace-with-cards .portal-site-icon { width: clamp(2.85rem, 5.4dvh, 3.7rem); }
-  .workspace-with-cards .office-sites,
-  .workspace-with-cards .office-site-panels {
+  .workspace .portal-site { gap: 7px; }
+  .workspace .portal-site-icon { width: clamp(2.85rem, 5.4dvh, 3.7rem); }
+  .workspace .office-sites,
+  .workspace .office-site-panels {
     display: flex;
     flex: 1;
     flex-direction: column;
     min-block-size: 0;
   }
-  .workspace-with-cards .office-site-tabs { flex: none; }
-  .workspace-with-cards .office-site-panel { min-block-size: 0; max-block-size: none; }
+  .workspace .office-site-tabs { flex: none; }
+  .workspace .office-site-panel { min-block-size: 0; max-block-size: none; }
 }
 </style>

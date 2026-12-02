@@ -93,6 +93,12 @@ onUnmounted(() => {
   box-shadow: 0 6px 20px color-mix(in srgb, var(--ink) 13%, transparent);
 }
 .search-options legend { float: left; width: 100%; padding: 2px 6px 5px; color: var(--text-secondary); font-size: 12px; }
-.search-options label { clear: both; display: flex; align-items: center; gap: 9px; padding: 7px 6px; color: var(--ink); cursor: pointer; }
-.search-options label:hover { background: var(--brand-soft); border-radius: 5px; }
+/* 范围选项使用整行标签，让复选框和文字横向对齐，并共享点击区域。 */
+.search-options label {
+  clear: both; display: flex; flex-direction: row; align-items: center; gap: 9px;
+  min-height: 36px; padding: 7px 6px; border-radius: 5px; color: var(--ink); cursor: pointer;
+}
+.search-options label:hover,
+.search-options label:has(input:focus-visible) { background: var(--brand-soft); }
+.search-options input:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
 </style>
