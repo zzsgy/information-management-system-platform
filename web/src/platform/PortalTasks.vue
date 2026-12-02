@@ -184,49 +184,51 @@ function switchFilter(value: string) {
 </script>
 <template>
   <section class="panel portal-panel personal-queue">
-    <div class="portal-heading">
-      <component :is="compact ? 'h2' : 'h1'">{{ inbox ? "我的消息" : "我的待办" }}</component>
-      <div class="todo-heading-actions">
-        <button v-if="!inbox" class="secondary" @click="editor = {}">
-          新建待办
-        </button>
-        <TodoDesktopSettings v-if="!inbox" />
+    <div class="task-toolbar">
+      <div class="portal-heading">
+        <component :is="compact ? 'h2' : 'h1'">{{ inbox ? "我的消息" : "我的待办" }}</component>
+        <div class="todo-heading-actions">
+          <button v-if="!inbox" class="secondary" @click="editor = {}">
+            新建待办
+          </button>
+          <TodoDesktopSettings v-if="!inbox" />
+          <button
+            v-if="canAssign"
+            class="primary"
+            @click="editor = { assign: true }"
+          >
+            分派任务
+          </button>
+        </div>
+      </div>
+      <div class="portal-filters">
         <button
-          v-if="canAssign"
-          class="primary"
-          @click="editor = { assign: true }"
+          v-for="option in inbox
+            ? [
+                ['', '全部'],
+                ['true', '未读'],
+              ]
+            : [
+                ['', '全部'],
+                ['APPROVAL', '待审批'],
+                ['HANDLING', '待办理'],
+                ...(!compact
+                  ? [
+                      ['PERSONAL', '个人待办'],
+                      ['ASSIGNED', '分派任务'],
+                      ['COMPLETED', '已办与关闭'],
+                    ]
+                  : []),
+              ]"
+          :key="option[0]"
+          class="text-button"
+          :class="{ selected: filter === option[0] }"
+          :aria-pressed="filter === option[0]"
+          @click="switchFilter(option[0]!)"
         >
-          分派任务
+          {{ option[1] }}
         </button>
       </div>
-    </div>
-    <div class="portal-filters">
-      <button
-        v-for="option in inbox
-          ? [
-              ['', '全部'],
-              ['true', '未读'],
-            ]
-          : [
-              ['', '全部'],
-              ['APPROVAL', '待审批'],
-              ['HANDLING', '待办理'],
-              ...(!compact
-                ? [
-                    ['PERSONAL', '个人待办'],
-                    ['ASSIGNED', '分派任务'],
-                    ['COMPLETED', '已办与关闭'],
-                  ]
-                : []),
-            ]"
-        :key="option[0]"
-        class="text-button"
-        :class="{ selected: filter === option[0] }"
-        :aria-pressed="filter === option[0]"
-        @click="switchFilter(option[0]!)"
-      >
-        {{ option[1] }}
-      </button>
     </div>
     <ListFilters
       :key="
@@ -406,9 +408,55 @@ function switchFilter(value: string) {
 </template>
 
 <style scoped>
-.personal-queue > .portal-heading {
+.task-toolbar {
+  display: contents;
+}
+.task-toolbar > .portal-heading {
   flex-wrap: wrap;
   gap: 10px 16px;
+}
+/* 顶部卡片模式把标题、筛选及操作放入同一行；空间不足时整组换行。 */
+.workspace:not(.workspace-with-sidebar) .task-toolbar {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  reading-flow: flex-visual;
+  gap: 5px clamp(8px, 1.1vw, 18px);
+  margin-bottom: 4px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--line);
+}
+.workspace:not(.workspace-with-sidebar) .task-toolbar > .portal-heading {
+  display: contents;
+}
+.workspace:not(.workspace-with-sidebar) .task-toolbar h2 {
+  margin: 0;
+}
+.workspace:not(.workspace-with-sidebar) .task-toolbar .portal-filters {
+  gap: 2px;
+  margin: 0;
+  flex-wrap: wrap;
+  /* 标题和操作原属同一组，顶部模式的键盘焦点先经过左侧筛选。 */
+  reading-order: -1;
+}
+.workspace:not(.workspace-with-sidebar) .task-toolbar .portal-filters button {
+  min-height: 36px;
+  padding: 5px 8px;
+  border-radius: 0;
+  color: var(--text-secondary);
+}
+.workspace:not(.workspace-with-sidebar) .task-toolbar .portal-filters button.selected {
+  background: transparent;
+  color: var(--brand-hover);
+  box-shadow: inset 0 -2px var(--brand);
+}
+.workspace:not(.workspace-with-sidebar) .task-toolbar .todo-heading-actions {
+  order: 1;
+  margin-inline-start: auto;
+}
+.workspace:not(.workspace-with-sidebar) .workspace-panel-body > .portal-list-row:first-child {
+  border-top-color: transparent;
 }
 .personal-queue .portal-list-row > span:nth-last-child(2) {
   min-width: 0;

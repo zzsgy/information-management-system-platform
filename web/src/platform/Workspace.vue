@@ -130,7 +130,7 @@ onDeactivated(() => window.removeEventListener("announcement-confirmed", confirm
 <template>
   <div
     class="platform-page-content workspace"
-    :class="{ 'workspace-with-sidebar': layout === 'sidebar' }"
+    :class="layout === 'cards' ? 'workspace-with-cards' : 'workspace-with-sidebar'"
   >
     <div class="workspace-intro">
       <section class="welcome" aria-labelledby="workspace-greeting">
@@ -179,15 +179,16 @@ onDeactivated(() => window.removeEventListener("announcement-confirmed", confirm
         v-for="item in applications"
         :key="item.code"
         class="application-card"
+        :data-module="item.code"
         :href="'#/' + item.code"
       >
-        <span class="application-icon" aria-hidden="true"
-          ><Icon :name="item.icon" :size="22"
-        /></span>
         <div class="application-copy">
           <h2>{{ item.name }}</h2>
           <p v-if="descriptions[item.code]">{{ descriptions[item.code] }}</p>
         </div>
+        <span class="application-icon" aria-hidden="true"
+          ><Icon :name="item.icon" :size="22"
+        /></span>
         <span class="application-trailing" aria-hidden="true"
           ><Icon name="arrow" :size="15"
         /></span>
@@ -424,32 +425,42 @@ onDeactivated(() => window.removeEventListener("announcement-confirmed", confirm
 
 .workspace .portal-applications {
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
-  gap: clamp(10px, 1vw, 16px);
-  margin: 0 0 20px;
+  gap: clamp(12px, 1.25vw, 22px);
+  margin: 0 0 clamp(14px, 2.4dvh, 22px);
 }
 .portal-applications .application-card {
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  gap: 10px;
-  min-height: 68px;
-  padding: 10px 12px;
-  border: 1px solid var(--line);
+  --app-accent: color-mix(in srgb, #357df5 75%, var(--brand));
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: clamp(8px, 1vw, 16px);
+  min-height: clamp(68px, 9.75dvh, 98px);
+  padding: clamp(10px, 1.5dvh, 18px) clamp(14px, 1.45vw, 22px);
+  border: 1px solid color-mix(in srgb, var(--line) 53%, var(--surface));
+  border-radius: 15px;
   background: var(--surface);
-  box-shadow: none;
+  box-shadow: 0 3px 14px color-mix(in srgb, var(--ink) 4%, transparent);
 }
+/* 图标按模块而非位置配色，员工可见入口变化时仍能识别原模块。 */
+.application-card[data-module="archive"] { --app-accent: color-mix(in srgb, #00a7a1 83%, var(--brand)); }
+.application-card[data-module="meetings"] { --app-accent: color-mix(in srgb, #6964e2 78%, var(--brand)); }
+.application-card[data-module="management"] { --app-accent: color-mix(in srgb, #a258d5 82%, var(--brand)); }
+.application-card[data-module="data-intake"] { --app-accent: color-mix(in srgb, #4985a3 78%, var(--brand)); }
 .portal-applications .application-card:is(:hover, :focus-visible) {
-  background: var(--brand-soft);
-  border-color: var(--brand);
+  background: color-mix(in srgb, var(--brand-soft) 36%, var(--surface));
+  border-color: color-mix(in srgb, var(--app-accent) 54%, var(--line));
 }
 .portal-applications .application-icon {
-  width: 2.65rem;
-  height: 2.65rem;
-  border-radius: 9px;
-  color: var(--brand-hover);
-  background: var(--brand-soft);
+  width: clamp(38px, 3.05vw, 46px);
+  height: auto;
+  aspect-ratio: 1;
+  border-radius: 14px;
+  color: var(--app-accent);
+  background: color-mix(in srgb, var(--app-accent) 10%, var(--surface));
 }
-.portal-applications .application-trailing {
-  color: var(--text-secondary);
+:root[data-theme="aurora"] .workspace-with-cards .application-card .application-icon {
+  color: color-mix(in srgb, var(--app-accent) 63%, var(--ink));
+  background: color-mix(in srgb, var(--app-accent) 17%, var(--surface));
 }
+.portal-applications .application-trailing { display: none; }
 .workspace .portal-home-grid {
   flex: 0 0 auto;
   align-items: stretch;
@@ -500,13 +511,6 @@ onDeactivated(() => window.removeEventListener("announcement-confirmed", confirm
   }
   .workspace .welcome h1 {
     font-size: clamp(1.45rem, 2vw, 2.05rem);
-  }
-  .workspace .portal-applications {
-    margin-bottom: 12px;
-  }
-  .portal-applications .application-card {
-    min-height: 50px;
-    padding: 6px 10px;
   }
   .workspace .portal-home-grid {
     flex: 1;
@@ -595,23 +599,6 @@ onDeactivated(() => window.removeEventListener("announcement-confirmed", confirm
   .workspace .welcome h1 {
     font-size: 1.55rem;
   }
-  .workspace .portal-applications {
-    margin-bottom: 8px;
-  }
-  .portal-applications .application-card {
-    min-height: 38px;
-    padding-block: 4px;
-  }
-  .portal-applications .application-icon {
-    width: 1.9rem;
-    height: 1.9rem;
-  }
-  .portal-applications .application-copy h2 {
-    margin: 0;
-  }
-  .portal-applications .application-copy p {
-    display: none;
-  }
   .workspace .portal-home-grid :deep(.empty-state-content) {
     padding-block: 4px;
   }
@@ -624,21 +611,54 @@ onDeactivated(() => window.removeEventListener("announcement-confirmed", confirm
 }
 
 /* 侧栏和字号设置均会改变实际可用列宽，断点按工作台内容区判定。 */
+@container workspace (max-width: 58rem) {
+  .workspace .portal-applications { grid-template-columns: repeat(auto-fit, minmax(40%, 1fr)); }
+}
 @container workspace (max-width: 54rem) {
   .workspace .portal-home-grid { grid-template-columns: minmax(0, 1fr); }
 }
 @container workspace (max-width: 34rem) {
   .workspace .welcome { flex-direction: row; gap: 13px; padding: 15px; }
-  .workspace .portal-applications {
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
-  }
-  .portal-applications .application-card { grid-template-columns: auto minmax(0, 1fr); gap: 4px 8px; }
-  .portal-applications .application-icon { width: 2rem; height: 2rem; }
+  .workspace .portal-applications { gap: 10px; }
+  .portal-applications .application-card { gap: 7px; padding: 10px 12px; }
+  .portal-applications .application-icon { width: 2.25rem; border-radius: 10px; }
   .application-icon svg { width: 1.25rem; height: 1.25rem; }
-  .application-copy { display: contents; }
-  .portal-applications .application-copy h2 { margin: 0; font-size: 1rem; }
-  .portal-applications .application-copy p { grid-column: 1 / -1; margin: 0; }
-  .portal-applications .application-trailing { display: none; }
+  .portal-applications .application-copy h2 { font-size: 1rem; }
+}
+
+/* 卡片首页的日期、问候与布局切换在同一横幅内；窄屏可自然换行。 */
+.workspace-with-cards .welcome {
+  --welcome-start: var(--brand-soft);
+  --welcome-end: color-mix(in srgb, var(--brand) 16%, var(--surface));
+  min-height: clamp(78px, 11.2dvh, 112px);
+  margin-bottom: clamp(14px, 2.4dvh, 22px);
+  padding: clamp(13px, 2dvh, 20px) clamp(16px, 2.1vw, 29px);
+  background: linear-gradient(100deg, var(--welcome-start), var(--welcome-end));
+}
+:root:is([data-theme="blue"], [data-theme="teal"], [data-theme="watercolor"]) .workspace-with-cards .welcome {
+  --welcome-start: color-mix(in srgb, #b7e4f9 40%, var(--brand-soft));
+  --welcome-end: color-mix(in srgb, #69e8cf 32%, var(--surface));
+}
+.workspace-with-cards .workspace-headline { gap: clamp(12px, 1.1vw, 18px); }
+.workspace-with-cards .calendar-leaf {
+  min-width: clamp(58px, 4.7vw, 80px);
+  padding-block: 6px;
+  border-color: transparent;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--surface) 89%, transparent);
+}
+.workspace-with-cards .calendar-leaf span {
+  padding: 0;
+  color: var(--brand-hover);
+  background: transparent;
+}
+.workspace-with-cards .calendar-leaf strong { padding: 0; font-size: 1.72rem; }
+.workspace-with-cards .greeting-copy { display: flex; flex-direction: column; }
+.workspace-with-cards .welcome h1 { font-size: clamp(1.45rem, 1.32vw, 1.8rem); }
+.workspace-with-cards .greeting-meta { order: 1; margin: 3px 0 0; }
+.workspace-with-cards .workspace-layout-picker {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--surface) 52%, transparent);
 }
 
 .shortcut-panel {
@@ -797,5 +817,64 @@ onDeactivated(() => window.removeEventListener("announcement-confirmed", confirm
 @container shortcuts (max-width: 23rem) {
   .office-site-links { gap: 2px; }
   .office-site-links a { gap: 6px; padding-inline: 4px; }
+}
+
+/* 桌面待办占左侧整行，日程和公告在其下并排，快捷入口独占右栏。 */
+@container workspace (min-width: 960px) {
+  .workspace-with-cards .portal-home-grid {
+    flex: none;
+    block-size: clamp(430px, 59dvh, 650px);
+    grid-template-areas:
+      "tasks tasks shortcuts"
+      "rooms news  shortcuts";
+    grid-template-columns: repeat(2, minmax(0, 1fr)) minmax(0, 1.1fr);
+    grid-template-rows: minmax(0, 3fr) minmax(0, 2fr);
+    gap: clamp(14px, 1.2vw, 22px);
+  }
+  .workspace-with-cards .workspace-tasks {
+    grid-area: tasks;
+    min-block-size: 0;
+    grid-template-rows: minmax(0, 1fr);
+  }
+  .workspace-with-cards .workspace-news { grid-area: news; }
+  .workspace-with-cards .portal-home-grid :deep(.room-schedule) { grid-area: rooms; align-self: stretch; }
+  .workspace-with-cards .shortcut-panel { grid-area: shortcuts; }
+  .workspace-with-cards .portal-home-grid :deep(.portal-panel) {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    padding: clamp(14px, 1.25vw, 22px);
+    border-radius: 15px;
+  }
+  .workspace-with-cards .portal-home-grid :deep(.workspace-panel-body) {
+    min-block-size: 0;
+    overflow: auto;
+  }
+  .workspace-with-cards .shortcut-panel > .workspace-panel-body {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+  }
+  .workspace-with-cards .shortcut-panel .portal-site-grid {
+    flex: none;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: clamp(8px, 1.4dvh, 16px) 8px;
+    max-block-size: clamp(10rem, 22dvh, 15rem);
+    padding: 5px;
+    margin-block: 8px;
+    overflow-y: auto;
+  }
+  .workspace-with-cards .portal-site { gap: 7px; }
+  .workspace-with-cards .portal-site-icon { width: clamp(2.85rem, 5.4dvh, 3.7rem); }
+  .workspace-with-cards .office-sites,
+  .workspace-with-cards .office-site-panels {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-block-size: 0;
+  }
+  .workspace-with-cards .office-site-tabs { flex: none; }
+  .workspace-with-cards .office-site-panel { min-block-size: 0; max-block-size: none; }
 }
 </style>

@@ -306,9 +306,16 @@ button:disabled {
   padding-top: 28px;
   padding-bottom: 28px;
 }
-/* 顶栏、工作区和页脚共用页边距；常用桌面宽度下逐步展开，超宽屏限制阅读跨度。 */
+/* 顶部卡片模式的顶栏、主体和页脚沿同一中轴对齐，超宽屏适度放宽内容列。 */
 .platform-shell.workspace-home:not(.with-workspace-sidebar) {
-  --page-gutter: max(clamp(14px, 2.5vw, 36px), calc(8vw - 80px), calc((100% - 1840px) / 2));
+  --workspace-width: clamp(1280px, 70vw, 1536px);
+  --page-gutter: max(clamp(14px, 2.5vw, 36px), calc((100% - var(--workspace-width)) / 2));
+}
+@media (min-width: 1000px) {
+  .platform-shell.workspace-home:not(.with-workspace-sidebar) > .topbar {
+    min-height: 60px;
+    padding-block: 7px;
+  }
 }
 .platform-shell.workspace-home:not(.with-workspace-sidebar) :is(.welcome, .portal-home-grid .portal-panel) {
   border-color: color-mix(in srgb, var(--line) 66%, var(--surface));
@@ -351,6 +358,14 @@ button:disabled {
   }
   .platform-shell.workspace-home > .page-footer {
     padding-block: 6px 8px;
+  }
+  /* 小高度窗口和服务提示允许把页面自然撑高，首页各卡片仍有可用的操作空间。 */
+  .platform-shell.workspace-home:not(.with-workspace-sidebar) {
+    block-size: auto;
+    min-block-size: 100dvh;
+  }
+  .platform-shell.workspace-home:not(.with-workspace-sidebar) > .page-container {
+    padding-block: clamp(16px, 3.2dvh, 30px) clamp(16px, 2.2dvh, 24px);
   }
 }
 @media (min-width: 1000px) and (620px <= height < 720px) {
