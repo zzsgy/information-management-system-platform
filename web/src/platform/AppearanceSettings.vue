@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, nextTick, ref, watch } from "vue";
 import Icon from "../preview/PlatformIcon.vue";
 import { appearanceThemes, appearanceTheme, selectAppearance, appearanceFonts, appearanceFont, selectInterfaceFont } from "./appearance";
 /** 主题与字体共用原外观弹窗，切换页签不改变已经选中的偏好。 */
 const dialog = ref<HTMLDialogElement>();
-const section = ref<"themes" | "fonts">("themes");
+type AppearanceSection = "themes" | "fonts";
+const section = ref<AppearanceSection>("themes");
 const plainThemes = appearanceThemes.filter((theme) => !theme.background);
 const pictureThemes = appearanceThemes.filter((theme) => theme.background);
 const currentTheme = computed(() => appearanceThemes.find((theme) => theme.id === appearanceTheme.value)!);
@@ -26,6 +27,16 @@ watch(appearanceFont, async () => {
     if (generation === fontGeneration) fontLoading.value = false;
   }
 }, { immediate: true });
+/** 从指定入口打开对应页签，并从顶部展示选项。 */
+async function open(target: AppearanceSection) {
+  section.value = target;
+  await nextTick();
+  const modal = dialog.value;
+  if (!modal) return;
+  if (!modal.open) modal.showModal();
+  modal.scrollTop = 0;
+}
+defineExpose({ open });
 /** 恢复平台初始外观，仍沿用当前浏览器即时保存的交互方式。 */
 function restoreDefaults() {
   selectAppearance("blue");
@@ -34,7 +45,6 @@ function restoreDefaults() {
 </script>
 
 <template>
-  <button type="button" class="text-button" @click="dialog?.showModal()">外观</button>
   <dialog ref="dialog" class="appearance-dialog" aria-labelledby="appearance-title">
     <header>
       <div><span class="appearance-eyebrow">让工作空间更合心意</span><h2 id="appearance-title">外观设置</h2><p>主题与字体即时生效，自动记住当前浏览器的选择。</p></div>

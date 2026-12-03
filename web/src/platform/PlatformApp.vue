@@ -2,6 +2,7 @@
 import { trackInteractions } from "./interaction";
 
 import PasswordRecovery from "./PasswordRecovery.vue";
+import AccountMenu from "./AccountMenu.vue";
 import AccountProfileDialog from "./AccountProfileDialog.vue";
 import MessageService from "./MessageService.vue";
 import {
@@ -105,6 +106,8 @@ const verifyOptions = ref<PasswordPromptOptions>({});
 let verifyResolve: ((value: string | null) => void) | null = null;
 /** 个人信息弹窗集中处理本人资料、手机号和改密。 */
 const accountDialog = ref<InstanceType<typeof AccountProfileDialog> | null>(null);
+/** 姓名菜单的主题和字体入口分别打开外观弹窗的对应页签。 */
+const appearanceDialog = ref<InstanceType<typeof AppearanceSettings> | null>(null);
 /** 平台 IT 任职独立于公盘及档案模块角色。 */
 const systemAdministrator = computed(
   () =>
@@ -651,7 +654,6 @@ onUnmounted(() => {
       />
       <div class="account-actions">
         <div class="account-shortcuts">
-          <AppearanceSettings />
           <a v-if="allowedRoute !== 'home'" class="workspace-back" href="#/home">
             <Icon name="home" :size="16" aria-hidden="true" />
             返回工作台
@@ -672,14 +674,19 @@ onUnmounted(() => {
           >意见反馈</a>
         </div>
         <div class="account-session">
-          <button class="profile-button" :aria-label="'个人信息 · ' + profile.user.name" aria-haspopup="dialog" @click="accountDialog?.open()">
-            <span class="avatar" aria-hidden="true">{{ profile.user.name.slice(-1) }}</span>
-            <span>{{ profile.user.name }}</span>
-          </button>
+          <AccountMenu
+            :key="profile.user.id"
+            :name="profile.user.name"
+            :layout="workspaceLayout"
+            @profile="accountDialog?.open()"
+            @appearance="appearanceDialog?.open($event)"
+            @layout="selectWorkspaceLayout"
+          />
           <button class="text-button" @click="signOut">退出</button>
         </div>
       </div>
     </header>
+    <AppearanceSettings ref="appearanceDialog" />
     <WorkspaceSidebar
       v-if="workspaceSidebar"
       :applications="workspaceApplications"
@@ -766,7 +773,6 @@ onUnmounted(() => {
           v-if="allowedRoute === 'home'"
           :applications="workspaceApplications"
           :layout="workspaceLayout"
-          @layout="selectWorkspaceLayout"
         />
       </KeepAlive>
       <div

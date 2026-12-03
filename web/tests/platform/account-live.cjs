@@ -121,6 +121,7 @@ async function verify(p) {
     ).toBeVisible();
     const self = await get(admin, "/auth/me");
     await admin.locator(".profile-button").click();
+    await admin.getByRole("button", { name: "个人信息", exact: true }).click();
     const card = admin.getByRole("dialog", { name: "个人信息" });
     await expect(card.getByText("公司", { exact: true })).toBeVisible();
     await expect(card.getByText(self.user.companyEmail, { exact: true })).toBeVisible();

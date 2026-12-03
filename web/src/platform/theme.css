@@ -960,12 +960,6 @@ html,
     order: 1;
     flex-wrap: wrap;
   }
-  .topbar .profile-button > span:last-child {
-    display: inline-block;
-    max-width: 26vw;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
 }
 
 @media (prefers-reduced-motion: reduce) {

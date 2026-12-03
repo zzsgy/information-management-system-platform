@@ -1137,7 +1137,9 @@ tbody tr:hover {
     padding: 0;
   }
   .profile-button > span:last-child {
-    display: none;
+    max-width: 26vw;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .topbar nav {
     gap: 22px;

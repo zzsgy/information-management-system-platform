@@ -19,7 +19,6 @@ const props = defineProps<{
   applications: { code: string; name: string; icon: string }[];
   layout: "cards" | "sidebar";
 }>();
-const emit = defineEmits<{ layout: [value: "cards" | "sidebar"] }>();
 
 const announcements = ref<Announcement[]>([]),
   sites = ref<Site[]>([]),
@@ -142,28 +141,6 @@ onDeactivated(() => window.removeEventListener("announcement-confirmed", confirm
           <div class="greeting-copy">
             <div class="greeting-meta"><span>工作台</span><span>{{ calendar.year }}年 · {{ calendar.weekday }}</span></div>
             <h1 id="workspace-greeting">{{ greeting }}，{{ profile?.user.name }}。</h1>
-          </div>
-        </div>
-        <div class="workspace-controls">
-          <div
-            class="workspace-layout-picker"
-            role="group"
-            aria-label="工作台布局"
-          >
-            <button
-              type="button"
-              :aria-pressed="layout === 'cards'"
-              @click="emit('layout', 'cards')"
-            >
-              <Icon name="grid" :size="16" />顶部卡片
-            </button>
-            <button
-              type="button"
-              :aria-pressed="layout === 'sidebar'"
-              @click="emit('layout', 'sidebar')"
-            >
-              <Icon name="menu" :size="16" />左侧导航
-            </button>
           </div>
         </div>
       </section>
@@ -394,40 +371,6 @@ onDeactivated(() => window.removeEventListener("announcement-confirmed", confirm
   font-size: clamp(1.45rem, 1.32vw, 1.8rem);
   line-height: 1.35;
   overflow-wrap: anywhere;
-}
-.workspace-layout-picker {
-  display: inline-flex;
-  gap: 3px;
-  padding: 3px;
-  border: 1px solid transparent;
-  border-radius: 10px;
-  background: color-mix(in srgb, var(--surface) 52%, transparent);
-}
-.workspace-layout-picker button {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 34px;
-  padding: 6px 10px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--text-secondary);
-  font: inherit;
-  font-size: .86rem;
-  white-space: nowrap;
-  cursor: pointer;
-}
-
-.workspace-layout-picker button:hover {
-  background: var(--brand-soft);
-  color: var(--brand);
-}
-.workspace-layout-picker button[aria-pressed="true"] {
-  background: var(--surface);
-  color: var(--brand-hover);
-  box-shadow: 0 1px 4px color-mix(in srgb, var(--ink) 18%, transparent);
-  font-weight: 600;
 }
 
 .workspace .portal-applications {
