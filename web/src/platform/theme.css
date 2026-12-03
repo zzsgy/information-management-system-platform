@@ -306,16 +306,37 @@ button:disabled {
   padding-top: 28px;
   padding-bottom: 28px;
 }
-/* 顶部卡片首页居中显示，固定侧栏下的首页沿导航边缘对齐。 */
+/* 顶部卡片首页的内容居中；顶栏的品牌与账号靠近视口两侧。 */
 .platform-shell.workspace-home:not(.with-workspace-sidebar) {
-  --workspace-width: clamp(1280px, 70vw, 1536px);
-  --page-gutter: max(clamp(14px, 2.5vw, 36px), calc((100% - var(--workspace-width)) / 2));
+  --page-gutter: max(clamp(14px, 2vw, 28px), calc((100% - 1324px) / 2));
 }
-@media (min-width: 1000px) {
-  .platform-shell.workspace-home:not(.with-workspace-sidebar) > .topbar {
-    min-height: 60px;
-    padding-block: 7px;
-  }
+.workspace-home .account-menu .profile-button {
+  min-height: 36px;
+  padding: 3px 10px 3px 4px;
+  gap: 7px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface-muted);
+  color: var(--ink);
+}
+.workspace-home .profile-button > span:last-child {
+  max-inline-size: min(8em, 26vw);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.workspace-home .account-menu .profile-button:hover,
+.workspace-home .account-menu:has(:popover-open) .profile-button {
+  border-color: var(--brand);
+  border-radius: 999px;
+  background: var(--brand-soft);
+}
+.workspace-home .portal-search:focus-within {
+  border-color: var(--brand);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--brand) 15%, transparent);
+}
+.workspace-home .portal-search > input:focus {
+  box-shadow: none;
+  border-color: transparent;
 }
 .platform-shell.workspace-home :is(.welcome, .portal-home-grid .portal-panel) {
   border-color: color-mix(in srgb, var(--line) 66%, var(--surface));
@@ -332,7 +353,7 @@ button:disabled {
   color: #8996a1;
 }
 
-/* 首页使用浏览器剩余高度，顶栏、服务提示和页脚按实际内容占位。 */
+/* 首页至少填满一屏，更多卡片随页面滚动，页脚跟在最后一个板块后面。 */
 @media (min-width: 1000px) and (min-height: 620px) {
   .platform-shell.workspace-home {
     display: flex;
@@ -350,18 +371,11 @@ button:disabled {
     overflow: auto;
   }
   .platform-shell.workspace-home > .page-container {
-    display: flex;
-    flex: 1;
-    min-block-size: 0;
-    padding-block: clamp(16px, 3.2dvh, 30px) clamp(16px, 2.2dvh, 24px);
+    flex: 1 0 auto;
+    padding-block: 20px 32px;
   }
   .platform-shell.workspace-home > .page-footer {
     padding-block: 6px 8px;
-  }
-}
-@media (min-width: 1000px) and (620px <= height < 720px) {
-  .platform-shell.workspace-home > .page-footer {
-    display: none;
   }
 }
 
@@ -873,6 +887,61 @@ html,
     flex-shrink: 0;
   }
 
+}
+
+/* 宽屏首页两种导航共用一条完整的品牌顶栏；侧栏从顶栏下缘开始。 */
+@media (min-width: 961px) {
+  .platform-shell.workspace-home {
+    --home-header-height: 60px;
+  }
+
+  .platform-shell.workspace-home.with-workspace-sidebar {
+    --workspace-rail: clamp(190px, 15vw, 224px);
+    --page-gutter: clamp(16px, 2vw, 28px);
+  }
+
+  .platform-shell.workspace-home > .topbar {
+    grid-template-columns: auto minmax(220px, 470px) auto;
+    min-height: var(--home-header-height);
+    gap: clamp(12px, 1.4vw, 20px);
+    padding: 7px clamp(16px, 2vw, 28px);
+  }
+
+  .platform-shell.workspace-home > .topbar:not(:has(.portal-search)) {
+    grid-template-columns: auto 1fr;
+  }
+
+  .platform-shell.workspace-home.with-workspace-sidebar > .topbar {
+    margin-inline-start: calc(-1 * var(--workspace-rail));
+  }
+
+  .platform-shell.workspace-home.with-workspace-sidebar > .topbar:has(.portal-search) > .brand {
+    display: flex;
+  }
+
+  .platform-shell.workspace-home.with-workspace-sidebar > .topbar > .brand .company-logo {
+    display: block;
+  }
+
+  .platform-shell.workspace-home.with-workspace-sidebar > .topbar > .brand .brand-title {
+    padding-inline-start: 12px;
+    border-inline-start: 1px solid var(--line);
+  }
+
+  .platform-shell.workspace-home .account-actions {
+    grid-column: -2 / -1;
+  }
+
+  .platform-shell.workspace-home.with-workspace-sidebar > .workspace-sidebar {
+    inset-block-start: var(--home-header-height);
+    gap: 3px;
+    background: color-mix(in srgb, var(--surface) 92%, var(--brand-soft));
+    box-shadow: none;
+  }
+
+  .workspace-home .workspace-sidebar-brand {
+    display: none;
+  }
 }
 
 @media (min-width: 761px) and (max-width: 960px) {

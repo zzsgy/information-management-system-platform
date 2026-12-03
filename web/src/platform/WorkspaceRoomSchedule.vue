@@ -205,23 +205,26 @@ onDeactivated(() => {
   display: inline-flex;
   align-items: center;
   gap: 3px;
+  min-height: 29px;
+  padding: 3px 5px;
+  font-size: .88rem;
   white-space: nowrap;
 }
 .room-date {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
-  min-height: 44px;
+  min-height: 32px;
   padding: 2px 4px;
   border: 1px solid var(--line);
-  border-radius: var(--radius-control);
-  background: var(--surface-muted);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--surface-muted) 65%, var(--surface));
 }
 .room-date > button {
   display: grid;
   place-items: center;
-  width: 38px;
-  min-height: 38px;
+  width: 30px;
+  min-height: 26px;
   padding: 0;
   border: 0;
   border-radius: 6px;
@@ -243,6 +246,8 @@ onDeactivated(() => {
   gap: 2px 8px;
   padding: 3px 0;
   text-align: center;
+  font-size: .87rem;
+  font-variant-numeric: tabular-nums;
   font-weight: 600;
 }
 .room-today {
@@ -258,7 +263,9 @@ onDeactivated(() => {
   text-align: center;
 }
 .room-slots {
-  margin: 10px 0 0;
+  display: grid;
+  gap: 7px;
+  margin: 9px 0 0;
   padding: 0;
   list-style: none;
 }
@@ -271,30 +278,24 @@ onDeactivated(() => {
   --slot-tone: var(--text-secondary);
   --slot-tint: var(--surface-muted);
   display: grid;
-  grid-template-columns: clamp(6.8rem, 28cqi, 10rem) minmax(0, 1fr) auto;
+  grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
-  gap: 6px 12px;
-  padding: 10px 5px 10px 12px;
-  border-inline-start: 2px solid transparent;
-  border-bottom: 1px solid var(--line);
-}
-.room-slot:last-child {
-  border-bottom: 0;
+  gap: 4px 10px;
+  padding: 7px 9px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
 }
 .room-slot[data-state="running"] {
   --slot-tone: var(--success);
   --slot-tint: var(--success-soft);
-  border-inline-start-color: var(--success);
 }
 .room-slot[data-state="soon"] {
   --slot-tone: var(--brand);
   --slot-tint: var(--brand-soft);
-  border-inline-start-color: var(--brand);
 }
 .room-slot[data-state="booked"] {
   --slot-tone: var(--warning);
   --slot-tint: var(--warning-soft);
-  border-inline-start-color: var(--warning);
 }
 .room-slot-time,
 .room-slot-meta {
@@ -303,7 +304,7 @@ onDeactivated(() => {
 }
 .room-slot-time {
   display: flex;
-  flex-wrap: wrap;
+  white-space: nowrap;
   align-items: center;
   gap: 1px 4px;
   font-variant-numeric: tabular-nums;
@@ -314,7 +315,7 @@ onDeactivated(() => {
 .room-subject {
   display: inline-block;
   color: var(--ink);
-  font-size: 1rem;
+  font-size: .94rem;
   font-weight: 650;
   line-height: 1.4;
   overflow-wrap: anywhere;
@@ -327,7 +328,7 @@ a.room-subject:hover {
   display: flex;
   flex-wrap: wrap;
   gap: 3px 10px;
-  margin-top: 4px;
+  margin-top: 2px;
 }
 .room-slot-meta span {
   display: inline-flex;
@@ -340,8 +341,8 @@ a.room-subject:hover {
   flex-shrink: 0;
 }
 .room-slot-state {
-  padding: 3px 8px;
-  border-radius: 6px;
+  padding: 2px 8px;
+  border-radius: 99px;
   background: var(--slot-tint);
   color: var(--slot-tone);
   font-size: 0.83rem;
@@ -353,7 +354,16 @@ a.room-subject:hover {
     grid-template-columns: minmax(0, 1fr) auto;
   }
   .room-slot-time {
-    grid-column: 1 / -1;
+    grid-column: 1;
+    grid-row: 2;
+  }
+  .room-slot-copy {
+    grid-column: 1;
+    grid-row: 1;
+  }
+  .room-slot-state {
+    grid-column: 2;
+    grid-row: 1 / 3;
   }
 }
 </style>

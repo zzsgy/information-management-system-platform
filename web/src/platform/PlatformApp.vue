@@ -411,6 +411,14 @@ const workspaceApplications = computed(() => {
   return apps;
 });
 
+/** 首页在公盘、档案之后展示规划中的生产看板；真实应用仍来自当前账号的可见清单。 */
+const homeApplications = computed(() => {
+  const apps = [...workspaceApplications.value];
+  const next = apps.findIndex(item => item.code !== "drive" && item.code !== "archive");
+  apps.splice(next < 0 ? apps.length : next, 0, { code: "production-monitor", name: "生产全链路监控", icon: "chart" });
+  return apps;
+});
+
 const currentWorkspaceModule = computed(() => {
   if (allowedRoute.value === "data-intake") return "data-intake";
   if (inManagement.value) return "management";
@@ -735,7 +743,7 @@ onUnmounted(() => {
       :preferences="quotePreferences" :save-preferences="updateQuotePreferences" />
     <WorkspaceSidebar
       v-if="workspaceSidebar"
-      :applications="workspaceApplications"
+      :applications="allowedRoute === 'home' ? homeApplications : workspaceApplications"
       :active-module="currentWorkspaceModule"
       :active-route="allowedRoute"
       :groups="workspaceSubnav"
@@ -817,7 +825,7 @@ onUnmounted(() => {
       <KeepAlive :key="profile.csrfToken">
         <Workspace
           v-if="allowedRoute === 'home'"
-          :applications="workspaceApplications"
+          :applications="homeApplications"
           :layout="workspaceLayout"
           :quote-preferences="quotePreferences"
         />

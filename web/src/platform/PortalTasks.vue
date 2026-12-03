@@ -422,10 +422,8 @@ function switchFilter(value: string) {
   flex-wrap: wrap;
   align-items: center;
   reading-flow: flex-visual;
-  gap: 5px clamp(8px, 1.1vw, 18px);
-  margin-bottom: 4px;
-  padding-bottom: 6px;
-  border-bottom: 1px solid var(--line);
+  gap: 7px 10px;
+  margin: 0 0 10px;
 }
 .workspace .task-toolbar > .portal-heading {
   display: contents;
@@ -436,27 +434,83 @@ function switchFilter(value: string) {
 .workspace .task-toolbar .portal-filters {
   gap: 2px;
   margin: 0;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-muted);
   flex-wrap: wrap;
   /* 标题和操作原属同一组，键盘焦点先经过左侧筛选。 */
   reading-order: -1;
 }
 .workspace .task-toolbar .portal-filters button {
-  min-height: 36px;
-  padding: 5px 8px;
-  border-radius: 0;
+  min-height: 26px;
+  padding: 3px 8px;
+  border: none;
+  border-radius: 5px;
   color: var(--text-secondary);
+  font-size: .86rem;
+  line-height: 1.35;
 }
 .workspace .task-toolbar .portal-filters button.selected {
-  background: transparent;
+  background: var(--surface);
   color: var(--brand-hover);
-  box-shadow: inset 0 -2px var(--brand);
+  box-shadow: 0 1px 3px color-mix(in srgb, var(--ink) 12%, transparent);
 }
 .workspace .task-toolbar .todo-heading-actions {
   order: 1;
   margin-inline-start: auto;
+  gap: 5px;
 }
-.workspace .workspace-panel-body > .portal-list-row:first-child {
-  border-top-color: transparent;
+.workspace .todo-heading-actions > button,
+.workspace .todo-heading-actions > :deep(.desktop-reminder-button),
+.workspace .personal-queue .list-refresh,
+.workspace .personal-queue .todo-list-link {
+  min-height: 30px;
+  padding: 4px 9px;
+  border-radius: 7px;
+  font-size: .86rem;
+}
+.workspace .todo-heading-actions > button.secondary:first-child {
+  color: var(--brand-hover);
+  background: var(--brand-soft);
+  border-color: color-mix(in srgb, var(--brand) 45%, var(--line));
+}
+.workspace .personal-queue .portal-list-row {
+  gap: 9px;
+  padding: 8px 11px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--surface-muted) 55%, var(--surface));
+}
+.workspace .personal-queue .portal-list-row + .portal-list-row {
+  margin-block-start: 7px;
+}
+.workspace .personal-queue .portal-list-row:hover {
+  border-color: var(--brand);
+}
+.workspace .personal-queue .portal-list-row:hover strong {
+  color: var(--brand-hover);
+}
+.workspace .personal-queue .portal-list-row strong {
+  font-size: .95rem;
+  line-height: 1.4;
+}
+.workspace .personal-queue .portal-list-row small {
+  margin-block-start: 3px;
+}
+.workspace .personal-queue .workspace-panel-body:has(.empty-state-content) {
+  display: grid;
+  align-content: center;
+}
+.workspace .personal-queue :deep(.empty-state-symbol) {
+  border-radius: 50%;
+  width: 40px;
+  height: 40px;
+}
+.workspace .personal-queue .list-footer {
+  padding: 8px 0 0;
+  margin-block-start: 8px;
+  gap: 4px 10px;
 }
 .personal-queue .portal-list-row > span:nth-last-child(2) {
   min-width: 0;

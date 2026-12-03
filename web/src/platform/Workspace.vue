@@ -157,147 +157,160 @@ onDeactivated(() => window.removeEventListener("announcement-confirmed", confirm
       class="application-grid portal-applications"
       aria-label="我的应用"
     >
-      <a
+      <component
+        :is="item.code === 'production-monitor' ? 'div' : 'a'"
         v-for="item in applications"
         :key="item.code"
         class="application-card"
         :data-module="item.code"
-        :href="'#/' + item.code"
+        :href="item.code === 'production-monitor' ? undefined : '#/' + item.code"
       >
         <div class="application-copy">
           <h2>{{ item.name }}</h2>
           <p v-if="descriptions[item.code]">{{ descriptions[item.code] }}</p>
+          <p v-else-if="item.code === 'production-monitor'">待开发</p>
         </div>
         <span class="application-icon" aria-hidden="true"
           ><Icon :name="item.icon" :size="22"
         /></span>
-        <span class="application-trailing" aria-hidden="true"
-          ><Icon name="arrow" :size="15"
-        /></span>
-      </a>
+      </component>
     </nav>
     <div class="portal-home-grid">
-      <div class="workspace-tasks"><PortalTasks compact /></div>
-      <section class="panel portal-panel workspace-news">
-        <div class="portal-heading">
-          <h2>通知公告</h2>
-          <a class="text-button" href="#/announcements">查看公告与历史 ↗</a>
-        </div>
-        <div class="workspace-panel-body">
-          <a
-            v-for="item in orderedAnnouncements"
-            :key="item.id"
-            class="portal-home-notice"
-            :href="`#/announcements?id=${item.id}`"
-            @click.exact.prevent="readerId = item.id"
-            ><strong
-              ><span v-if="item.pinned" class="portal-pin">置顶</span
-              >{{ item.title }}
-              <span class="announcement-read-state" :class="{ unread: !item.viewed }">
-                {{ item.viewed ? "已读" : "未读" }}
-              </span></strong
-            ><span class="portal-meta"
-              ><span class="announcement-owner" :class="{ mine: item.isCreator }">{{ item.isCreator ? "我创建的" : "他人创建的" }}</span>
-              <span>{{ item.category }}</span
-              ><span>{{ item.publisherName }}</span
-              ><span>{{ item.publisherDepartment }}</span
-              ><time>{{ portalTime(item.publishedAt) }}</time></span
-            ></a
-          >
-          <EmptyState
-            v-if="loaded && !announcements.length"
-            icon="bell"
-            title="暂无公告"
-            hint="这里显示最近发布的 5 条公告，包括已到期公告"
-          />
-        </div>
-      </section>
-      <WorkspaceRoomSchedule />
-      <section class="panel portal-panel shortcut-panel" aria-labelledby="shortcut-title">
-        <div class="portal-heading">
-          <h2 id="shortcut-title">快捷入口</h2>
-        </div>
-        <div class="workspace-panel-body">
-          <ul v-if="siteShortcuts.length" class="portal-site-grid">
-            <li v-for="site in siteShortcuts" :key="site.id">
-              <a
-                class="portal-site"
-                :href="site.url"
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                <span class="portal-site-icon" aria-hidden="true">
-                  <span
-                    v-if="site.icon"
-                    :class="{ 'portal-site-brand-mark': site.showBrandMark }"
-                  >
-                    <img :src="site.icon" alt="" />
-                  </span>
-                  <span v-else>{{ site.initial }}</span>
-                </span>
-                <strong>{{ site.name }}</strong>
-              </a>
-            </li>
-          </ul>
-          <EmptyState v-else-if="loaded" icon="external" title="暂无快捷入口" />
-          <section
-            v-if="loaded"
-            class="office-sites"
-            aria-label="网站分组"
-          >
-            <div class="office-site-tabs" role="tablist" aria-label="网站分组">
-              <button
-                v-for="(group, index) in officeSiteGroups"
-                :key="group.category"
-                :id="'workspace-tab-' + group.category"
-                role="tab"
-                type="button"
-                :aria-selected="activeCategory === group.category"
-                :aria-controls="'workspace-sites-' + group.category"
-                :tabindex="activeCategory === group.category ? 0 : -1"
-                @click="chosenCategory = group.category"
-                @keydown.left.prevent="focusOfficeTab(index - 1)"
-                @keydown.right.prevent="focusOfficeTab(index + 1)"
-                @keydown.home.prevent="focusOfficeTab(0)"
-                @keydown.end.prevent="focusOfficeTab(officeCategories.length - 1)"
-              >
-                {{ group.name }}
-              </button>
+      <div class="workspace-column workspace-main-column">
+        <div class="workspace-tasks"><PortalTasks compact /></div>
+        <div class="workspace-split">
+          <WorkspaceRoomSchedule />
+          <section class="panel portal-panel workspace-news">
+            <div class="portal-heading">
+              <h2>通知公告</h2>
+              <a class="text-button" href="#/announcements">查看公告与历史 ↗</a>
             </div>
-            <div class="office-site-panels">
-              <div
-                v-for="group in officeSiteGroups"
-                :key="group.category"
-                v-show="activeCategory === group.category"
-                class="office-site-panel"
-                role="tabpanel"
-                :id="'workspace-sites-' + group.category"
-                :aria-labelledby="'workspace-tab-' + group.category"
-                :tabindex="group.sites.length ? undefined : 0"
+            <div class="workspace-panel-body">
+              <a
+                v-for="item in orderedAnnouncements"
+                :key="item.id"
+                class="portal-home-notice"
+                :href="`#/announcements?id=${item.id}`"
+                @click.exact.prevent="readerId = item.id"
+                ><strong
+                  ><span v-if="item.pinned" class="portal-pin">置顶</span
+                  >{{ item.title }}
+                  <span class="announcement-read-state" :class="{ unread: !item.viewed }">
+                    {{ item.viewed ? "已读" : "未读" }}
+                  </span></strong
+                ><span class="portal-meta"
+                  ><span class="announcement-owner" :class="{ mine: item.isCreator }">{{ item.isCreator ? "我创建的" : "他人创建的" }}</span>
+                  <span>{{ item.category }}</span
+                  ><span>{{ item.publisherName }}</span
+                  ><span>{{ item.publisherDepartment }}</span
+                  ><time>{{ portalTime(item.publishedAt) }}</time></span
+                ></a
               >
-                <ul v-if="group.sites.length" class="office-site-links">
-                  <li v-for="site in group.sites" :key="site.id">
-                    <a :href="site.url" :title="site.name" target="_blank" rel="noopener noreferrer">
-                      <span
-                        class="office-site-icon"
-                        aria-hidden="true"
-                        :style="{ '--site-accent': site.accent }"
-                      >
-                        <span v-if="site.icon" :class="{ 'office-brand-mark': site.showBrandMark }">
-                          <img :src="site.icon" alt="" loading="lazy" />
-                        </span>
-                        <span v-else>{{ site.initial }}</span>
-                      </span>
-                      <span class="office-site-name">{{ site.name }}</span>
-                    </a>
-                  </li>
-                </ul>
-                <p v-else class="site-group-empty">暂无{{ group.name }}</p>
-              </div>
+              <EmptyState
+                v-if="loaded && !announcements.length"
+                icon="bell"
+                title="暂无公告"
+                hint="这里显示最近发布的 5 条公告，包括已到期公告"
+              />
             </div>
           </section>
         </div>
-      </section>
+        <section class="panel portal-panel planned-panel community-panel" aria-labelledby="community-title">
+          <h2 id="community-title"><Icon name="message" :size="18" />百林社区 · 同事交流角</h2>
+          <p>待开发</p>
+        </section>
+      </div>
+      <div class="workspace-column workspace-side-column">
+        <section class="panel portal-panel shortcut-panel" aria-labelledby="shortcut-title">
+          <div class="portal-heading">
+            <h2 id="shortcut-title">快捷入口</h2>
+          </div>
+          <div class="workspace-panel-body">
+            <ul v-if="siteShortcuts.length" class="portal-site-grid">
+              <li v-for="site in siteShortcuts" :key="site.id">
+                <a
+                  class="portal-site"
+                  :href="site.url"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  <span class="portal-site-icon" aria-hidden="true">
+                    <span
+                      v-if="site.icon"
+                      :class="{ 'portal-site-brand-mark': site.showBrandMark }"
+                    >
+                      <img :src="site.icon" alt="" />
+                    </span>
+                    <span v-else>{{ site.initial }}</span>
+                  </span>
+                  <strong>{{ site.name }}</strong>
+                </a>
+              </li>
+            </ul>
+            <EmptyState v-else-if="loaded" icon="external" title="暂无快捷入口" />
+            <section
+              v-if="loaded"
+              class="office-sites"
+              aria-label="网站分组"
+            >
+              <div class="office-site-tabs" role="tablist" aria-label="网站分组">
+                <button
+                  v-for="(group, index) in officeSiteGroups"
+                  :key="group.category"
+                  :id="'workspace-tab-' + group.category"
+                  role="tab"
+                  type="button"
+                  :aria-selected="activeCategory === group.category"
+                  :aria-controls="'workspace-sites-' + group.category"
+                  :tabindex="activeCategory === group.category ? 0 : -1"
+                  @click="chosenCategory = group.category"
+                  @keydown.left.prevent="focusOfficeTab(index - 1)"
+                  @keydown.right.prevent="focusOfficeTab(index + 1)"
+                  @keydown.home.prevent="focusOfficeTab(0)"
+                  @keydown.end.prevent="focusOfficeTab(officeCategories.length - 1)"
+                >
+                  {{ group.name }}
+                </button>
+              </div>
+              <div class="office-site-panels">
+                <div
+                  v-for="group in officeSiteGroups"
+                  :key="group.category"
+                  v-show="activeCategory === group.category"
+                  class="office-site-panel"
+                  role="tabpanel"
+                  :id="'workspace-sites-' + group.category"
+                  :aria-labelledby="'workspace-tab-' + group.category"
+                  :tabindex="group.sites.length ? undefined : 0"
+                >
+                  <ul v-if="group.sites.length" class="office-site-links">
+                    <li v-for="site in group.sites" :key="site.id">
+                      <a :href="site.url" :title="site.name" target="_blank" rel="noopener noreferrer">
+                        <span
+                          class="office-site-icon"
+                          aria-hidden="true"
+                          :style="{ '--site-accent': site.accent }"
+                        >
+                          <span v-if="site.icon" :class="{ 'office-brand-mark': site.showBrandMark }">
+                            <img :src="site.icon" alt="" loading="lazy" />
+                          </span>
+                          <span v-else>{{ site.initial }}</span>
+                        </span>
+                        <span class="office-site-name">{{ site.name }}</span>
+                      </a>
+                    </li>
+                  </ul>
+                  <p v-else class="site-group-empty">暂无{{ group.name }}</p>
+                </div>
+              </div>
+            </section>
+          </div>
+        </section>
+        <section class="panel portal-panel planned-panel software-panel" aria-labelledby="software-library-title">
+          <h2 id="software-library-title"><Icon name="download" :size="18" />驱动与软件库</h2>
+          <p>待开发</p>
+        </section>
+      </div>
     </div>
     <AnnouncementReader v-if="readerId" :id="readerId" @read="markRead" @close="readerId = ''" />
   </div>
@@ -306,472 +319,193 @@ onDeactivated(() => window.removeEventListener("announcement-confirmed", confirm
 <style scoped>
 .workspace {
   container: workspace / inline-size;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
 }
-
 .workspace .welcome {
-  --welcome-start: var(--brand-soft);
-  --welcome-end: color-mix(in srgb, var(--brand) 16%, var(--surface));
   display: flex;
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  gap: 18px;
-  min-height: clamp(78px, 11.2dvh, 112px);
-  padding: clamp(13px, 2dvh, 20px) clamp(16px, 2.1vw, 29px);
-  margin: 0 0 clamp(14px, 2.4dvh, 22px);
+  gap: 12px 24px;
+  min-height: 84px;
+  margin: 0;
+  padding: 16px clamp(14px, 2vw, 24px);
   border: 1px solid var(--line);
-  border-radius: 16px;
-  background: linear-gradient(100deg, var(--welcome-start), var(--welcome-end));
+  border-radius: 14px;
+  background: linear-gradient(108deg, var(--surface), var(--brand-soft));
 }
-:root:is([data-theme="blue"], [data-theme="teal"], [data-theme="watercolor"]) .workspace .welcome {
-  --welcome-start: color-mix(in srgb, #b7e4f9 40%, var(--brand-soft));
-  --welcome-end: color-mix(in srgb, #69e8cf 32%, var(--surface));
+/* 浅蓝与青色主题沿用原欢迎栏的水绿色，首页词继续位于栏内右侧。 */
+html[data-theme="blue"] .workspace .welcome,
+html[data-theme="teal"] .workspace .welcome,
+html[data-theme="watercolor"] .workspace .welcome {
+  background: linear-gradient(108deg, color-mix(in srgb, #b7e4f9 45%, var(--brand-soft)), color-mix(in srgb, #69e8cf 32%, var(--surface)));
 }
 .workspace-headline {
   display: flex;
   align-items: center;
-  gap: clamp(12px, 1.1vw, 18px);
+  gap: 16px;
   min-width: 0;
 }
 .calendar-leaf {
-  display: grid;
   flex: none;
-  min-width: clamp(58px, 4.7vw, 80px);
-  padding-block: 6px;
-  overflow: hidden;
-  border: 1px solid transparent;
-  border-radius: 12px;
-  background: color-mix(in srgb, var(--surface) 89%, transparent);
-  text-align: center;
-  font-variant-numeric: tabular-nums;
-}
-.calendar-leaf span {
-  color: var(--brand-hover);
-  font-size: .8rem;
-  font-weight: 600;
-}
-.calendar-leaf strong {
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  width: 50px;
+  min-height: 50px;
   color: var(--ink);
-  font-size: 1.72rem;
-  line-height: 1.2;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.15;
 }
-.greeting-copy { display: flex; flex-direction: column; }
+.calendar-leaf span { color: var(--brand-hover); font-size: .78rem; font-weight: 600; }
+.calendar-leaf strong { font-size: 1.35rem; }
+.greeting-copy { min-width: 0; display: flex; flex-direction: column; }
 .greeting-meta {
   order: 1;
   display: flex;
-  align-items: center;
   flex-wrap: wrap;
-  gap: 4px 12px;
-  margin: 3px 0 0;
+  gap: 4px 10px;
+  margin-top: 3px;
   color: var(--text-secondary);
-  font-size: .9rem;
-}
-.greeting-meta span:first-child {
-  color: var(--brand);
-  font-weight: 650;
+  font-size: .85rem;
 }
 .workspace .welcome h1 {
   margin: 0;
   color: var(--ink);
-  font-size: clamp(1.45rem, 1.32vw, 1.8rem);
+  font-size: clamp(1.2rem, 1.4vw, 1.55rem);
   line-height: 1.35;
   overflow-wrap: anywhere;
 }
 
 .workspace .portal-applications {
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
-  gap: clamp(12px, 1.25vw, 22px);
-  margin: 0 0 clamp(14px, 2.4dvh, 22px);
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 11.2rem), 1fr));
+  gap: 12px;
+  max-width: none;
+  margin: 0;
 }
 .portal-applications .application-card {
-  --app-accent: color-mix(in srgb, #357df5 75%, var(--brand));
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: clamp(8px, 1vw, 16px);
-  min-height: clamp(68px, 9.75dvh, 98px);
-  padding: clamp(10px, 1.5dvh, 18px) clamp(14px, 1.45vw, 22px);
-  border: 1px solid color-mix(in srgb, var(--line) 53%, var(--surface));
-  border-radius: 15px;
-  background: var(--surface);
-  box-shadow: 0 3px 14px color-mix(in srgb, var(--ink) 4%, transparent);
-}
-/* 图标按模块而非位置配色，员工可见入口变化时仍能识别原模块。 */
-.application-card[data-module="archive"] { --app-accent: color-mix(in srgb, #00a7a1 83%, var(--brand)); }
-.application-card[data-module="meetings"] { --app-accent: color-mix(in srgb, #6964e2 78%, var(--brand)); }
-.application-card[data-module="management"] { --app-accent: color-mix(in srgb, #a258d5 82%, var(--brand)); }
-.application-card[data-module="data-intake"] { --app-accent: color-mix(in srgb, #4985a3 78%, var(--brand)); }
-.portal-applications .application-card:is(:hover, :focus-visible) {
-  background: color-mix(in srgb, var(--brand-soft) 36%, var(--surface));
-  border-color: color-mix(in srgb, var(--app-accent) 54%, var(--line));
-}
-.portal-applications .application-icon {
-  width: clamp(38px, 3.05vw, 46px);
-  height: auto;
-  aspect-ratio: 1;
-  border-radius: 14px;
-  color: var(--app-accent);
-  background: color-mix(in srgb, var(--app-accent) 10%, var(--surface));
-}
-:root[data-theme="aurora"] .workspace .application-card .application-icon {
-  color: color-mix(in srgb, var(--app-accent) 63%, var(--ink));
-  background: color-mix(in srgb, var(--app-accent) 17%, var(--surface));
-}
-.portal-applications .application-trailing { display: none; }
-.workspace .portal-home-grid {
-  flex: 0 0 auto;
-  align-items: stretch;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 16px;
-}
-.workspace-tasks {
-  display: grid;
-  min-width: 0;
-}
-.workspace .portal-home-grid :deep(.portal-panel) {
-  padding: clamp(15px, 1.4vw, 20px);
-}
-.workspace .portal-home-grid :deep(.portal-heading) {
-  min-height: 44px;
-  flex-wrap: wrap;
-  gap: 8px 12px;
-}
-.workspace .portal-home-grid :deep(.portal-heading h2) {
-  font-size: 1.13rem;
-}
-.workspace-news .portal-home-notice {
-  color: var(--ink);
-  border-color: var(--line);
-}
-.workspace-news .portal-home-notice:hover strong {
-  color: var(--brand-hover);
-}
-
-/* 桌面四块卡片共享剩余空间，标题和常用操作留在卡片边缘。 */
-@media (min-width: 1000px) and (min-height: 620px) {
-  .workspace {
-    display: flex;
-    flex: 1;
-    flex-direction: column;
-    min-block-size: 0;
-  }
-  .workspace .welcome {
-    gap: 12px;
-  }
-  .workspace .portal-home-grid {
-    flex: 1;
-    min-block-size: 0;
-    align-content: start;
-    grid-template-rows: repeat(2, minmax(0, auto));
-    gap: clamp(8px, 1.5dvh, 16px);
-  }
-  .workspace-tasks {
-    grid-template-rows: minmax(0, 1fr);
-  }
-  .workspace .portal-home-grid :deep(.portal-panel) {
-    display: flex;
-    flex-direction: column;
-    min-block-size: 0;
-    padding: clamp(9px, 1.25dvh, 16px) clamp(12px, 1.4vw, 20px);
-  }
-  .workspace .portal-home-grid :deep(.portal-heading) {
-    flex: none;
-    margin-bottom: 6px;
-    min-height: 32px;
-  }
-  .workspace .portal-home-grid :deep(.workspace-panel-body) {
-    flex: 1;
-    min-block-size: 0;
-    margin-inline: -3px;
-    padding: 2px 3px;
-    overflow: auto;
-  }
-  .workspace .portal-home-grid :deep(.empty-state-content) {
-    flex-flow: row wrap;
-    gap: 6px 9px;
-    min-height: 0;
-    padding: 8px 5px;
-  }
-  .workspace .portal-home-grid :deep(.empty-state-symbol) {
-    width: 28px;
-    height: 28px;
-    margin: 0;
-    border-radius: 7px;
-  }
-  .workspace .portal-home-grid :deep(.empty-state-symbol .p-icon) {
-    width: 17px;
-    height: 17px;
-  }
-  .workspace-tasks :deep(.portal-filters) {
-    flex: none;
-    margin-bottom: 4px;
-  }
-  .workspace-tasks :deep(.list-footer) {
-    flex: none;
-    margin-top: 2px;
-    padding: 6px 0 0;
-  }
-  .workspace-tasks :deep(.portal-list-row),
-  .workspace-news .portal-home-notice {
-    padding-block: 8px;
-  }
-  .workspace .portal-home-grid :deep(.room-date) {
-    flex: none;
-  }
-  .workspace .portal-home-grid :deep(.room-slots) {
-    margin-top: 4px;
-  }
-  .workspace .portal-home-grid :deep(.room-slots-expanded) {
-    max-height: none;
-    overflow: visible;
-    scrollbar-gutter: auto;
-  }
-  .shortcut-panel .office-sites {
-    margin-top: 9px;
-    padding-top: 7px;
-  }
-}
-@media (min-width: 1000px) and (620px <= height < 720px) {
-  .workspace .portal-home-grid :deep(.empty-state-content) {
-    padding-block: 4px;
-  }
-  .workspace .portal-home-grid :deep(.room-date) {
-    min-height: 36px;
-  }
-  .workspace .portal-home-grid :deep(.room-date > button) {
-    min-height: 30px;
-  }
-}
-
-/* 侧栏和字号设置均会改变实际可用列宽，断点按工作台内容区判定。 */
-@container workspace (max-width: 58rem) {
-  .workspace .portal-applications { grid-template-columns: repeat(auto-fit, minmax(40%, 1fr)); }
-}
-@container workspace (max-width: 54rem) {
-  .workspace .portal-home-grid { grid-template-columns: minmax(0, 1fr); }
-}
-@container workspace (max-width: 34rem) {
-  .workspace .welcome { gap: 13px; }
-  .workspace .portal-applications { gap: 10px; }
-  .portal-applications .application-card { gap: 7px; padding: 10px 12px; }
-  .portal-applications .application-icon { width: 2.25rem; border-radius: 10px; }
-  .application-icon svg { width: 1.25rem; height: 1.25rem; }
-  .portal-applications .application-copy h2 { font-size: 1rem; }
-}
-
-.shortcut-panel {
-  container: shortcuts / inline-size;
-}
-.portal-site-grid {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 10px 6px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-.portal-site {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  justify-items: center;
-  align-content: start;
-  gap: 5px;
-  padding: 3px;
-  border-radius: var(--radius-control);
-  color: var(--ink);
-  text-align: center;
-}
-.portal-site strong {
-  font-size: .89rem;
-  line-height: 1.4;
-  font-weight: 600;
-  overflow-wrap: anywhere;
-}
-.portal-site:is(:hover, :focus-visible) .portal-site-icon {
-  border-color: currentColor;
-  box-shadow: var(--shadow-panel);
-}
-.portal-site:hover { color: var(--brand-hover); }
-.shortcut-panel :is(a, button, [role="tabpanel"]):focus-visible {
-  outline: 2px solid var(--brand);
-  outline-offset: 2px;
-}
-.portal-site-icon {
-  display: grid;
-  place-items: center;
-  width: clamp(42px, 3.2rem, 56px);
-  max-inline-size: 100%;
-  aspect-ratio: 1;
-  border: 1px solid color-mix(in srgb, currentColor 14%, transparent);
-  border-radius: 12px;
-  font-size: 1.42rem;
-  font-weight: 650;
-  color: var(--shortcut-accent, var(--brand));
-  background: color-mix(in srgb, currentColor 13%, var(--surface));
-}
-/* 用主题语义色区分相邻入口；没有图标的网站显示名称首字。 */
-.portal-site-grid li:nth-child(4n + 2) { --shortcut-accent: var(--warning); }
-.portal-site-grid li:nth-child(4n + 3) { --shortcut-accent: var(--success); }
-.portal-site-grid li:nth-child(4n) { --shortcut-accent: var(--danger); }
-.portal-site-icon img {
-  display: block;
-  max-width: none;
-  height: 1.8rem;
-}
-/* 横版企业标识仅在快捷入口展示左侧图形。 */
-.portal-site-brand-mark {
-  width: 1.44rem;
-  overflow: hidden;
-}
-.office-sites {
-  margin-top: 14px;
-  padding-top: 12px;
-  border-top: 1px solid var(--line);
-}
-.office-site-tabs {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 3px;
-  padding: 3px;
-  border-radius: 9px;
-  background: var(--surface-muted);
-}
-.office-site-tabs button {
-  min-width: 0;
-  min-height: 32px;
-  padding: 5px 2px;
-  border: 0;
-  border-radius: 7px;
-  background: transparent;
-  color: var(--text-secondary);
-  line-height: 1.4;
-  font-size: .92rem;
-}
-.office-site-tabs button:hover {
-  color: var(--brand-hover);
-}
-.office-site-tabs button[aria-selected="true"] {
-  background: var(--surface);
-  color: var(--brand-hover);
-  font-weight: 650;
-  box-shadow: 0 1px 3px color-mix(in srgb, var(--ink) 14%, transparent);
-}
-/* 短列表自然收紧，超出可视高度时只滚动当前分组。 */
-.office-site-panels {
-  margin-top: 7px;
-}
-.office-site-panel {
-  min-inline-size: 0;
-  max-block-size: clamp(7.8rem, 16dvh, 10rem);
-  overflow-y: auto;
-  overscroll-behavior-y: contain;
-  scrollbar-gutter: stable;
-}
-.office-site-links {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  align-content: start;
-  gap: 2px 12px;
-  margin: 0;
-  padding: 3px;
-  list-style: none;
-}
-.office-site-links a {
+  --app-accent: var(--brand);
   display: flex;
   align-items: center;
-  gap: 9px;
-  min-height: 2.85rem;
-  padding: 5px 7px;
-  border-radius: var(--radius-control);
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  min-height: 86px;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  background: var(--surface);
+  box-shadow: var(--shadow-panel);
   color: var(--ink);
-  font-size: 1.04rem;
-  line-height: 1.45;
 }
-.office-site-links a:is(:hover, :focus-visible) {
-  background: var(--brand-soft);
-  color: var(--brand-hover);
+.portal-applications .application-card h2 { margin: 0; font-size: 1rem; line-height: 1.45; }
+.portal-applications .application-card p { display: block; margin: 4px 0 0; font-size: .82rem; line-height: 1.5; }
+.application-copy { min-width: 0; overflow-wrap: anywhere; }
+.application-card[data-module="archive"] { --app-accent: #0284c7; }
+.application-card[data-module="meetings"] { --app-accent: #7666b7; }
+.application-card[data-module="data-intake"] { --app-accent: #6366d9; }
+.application-card[data-module="management"] { --app-accent: #bd720b; }
+.application-card[data-module="production-monitor"] {
+  --app-accent: var(--success);
+  background: linear-gradient(135deg, var(--surface) 38%, color-mix(in srgb, var(--success) 7%, var(--surface)));
+  border-color: color-mix(in srgb, var(--success) 32%, var(--line));
+  transform: none;
+  cursor: default;
 }
-.office-site-icon {
+.portal-applications a:is(:hover, :focus-visible) {
+  border-color: var(--brand);
+  background: color-mix(in srgb, var(--surface) 80%, var(--brand-soft));
+}
+.portal-applications .application-icon {
   display: grid;
-  flex: none;
   place-items: center;
-  width: 1.8rem;
-  height: 1.8rem;
-  border-radius: 5px;
-  color: color-mix(in srgb, var(--site-accent) 82%, var(--ink));
-  background: color-mix(in srgb, var(--site-accent) 12%, var(--surface));
-  font-size: .98rem;
-  font-weight: 650;
-}
-.office-site-icon:has(img) { background: transparent; }
-.office-site-icon img { display: block; width: 1.65rem; height: 1.65rem; object-fit: contain; }
-.office-brand-mark { width: 1.3rem; overflow: hidden; }
-.office-brand-mark img { width: auto; max-width: none; }
-.office-site-name { min-inline-size: 0; overflow-wrap: anywhere; }
-.site-group-empty {
-  margin: 0;
-  padding: 12px 10px;
-  color: var(--text-secondary);
-  font-size: .92rem;
-}
-@container shortcuts (max-width: 23rem) {
-  .office-site-links { gap: 2px; }
-  .office-site-links a { gap: 6px; padding-inline: 4px; }
+  flex: none;
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--app-accent) 12%, var(--surface));
+  color: color-mix(in srgb, var(--app-accent) 80%, var(--ink));
 }
 
-/* 桌面待办占左侧整行，日程和公告在其下并排，快捷入口独占右栏。 */
-@container workspace (min-width: 960px) {
-  .workspace .portal-home-grid {
-    flex: none;
-    block-size: clamp(430px, 59dvh, 650px);
-    grid-template-areas:
-      "tasks tasks shortcuts"
-      "rooms news  shortcuts";
-    grid-template-columns: repeat(2, minmax(0, 1fr)) minmax(0, 1.1fr);
-    grid-template-rows: minmax(0, 3fr) minmax(0, 2fr);
-    gap: clamp(14px, 1.2vw, 22px);
-  }
-  .workspace .workspace-tasks {
-    grid-area: tasks;
-    min-block-size: 0;
-    grid-template-rows: minmax(0, 1fr);
-  }
-  .workspace .workspace-news { grid-area: news; }
-  .workspace .portal-home-grid :deep(.room-schedule) { grid-area: rooms; align-self: stretch; }
-  .workspace .shortcut-panel { grid-area: shortcuts; }
-  .workspace .portal-home-grid :deep(.portal-panel) {
-    display: flex;
-    flex-direction: column;
-    min-width: 0;
-    min-height: 0;
-    padding: clamp(14px, 1.25vw, 22px);
-    border-radius: 15px;
-  }
-  .workspace .portal-home-grid :deep(.workspace-panel-body) {
-    min-block-size: 0;
-    overflow: auto;
-  }
-  .workspace .shortcut-panel > .workspace-panel-body {
-    display: flex;
-    flex: 1;
-    flex-direction: column;
-  }
-  .workspace .shortcut-panel .portal-site-grid {
-    flex: none;
-    gap: clamp(8px, 1.4dvh, 16px) 8px;
-    max-block-size: clamp(10rem, 22dvh, 15rem);
-    padding: 5px;
-    margin-block: 8px;
-    overflow-y: auto;
-  }
-  .workspace .portal-site { gap: 7px; }
-  .workspace .portal-site-icon { width: clamp(2.85rem, 5.4dvh, 3.7rem); }
-  .workspace .office-sites,
-  .workspace .office-site-panels {
-    display: flex;
-    flex: 1;
-    flex-direction: column;
-    min-block-size: 0;
-  }
-  .workspace .office-site-tabs { flex: none; }
-  .workspace .office-site-panel { min-block-size: 0; max-block-size: none; }
+/* 两列独立排列。待办与会议可随内容增长，无需给另一列预留相同的行高。 */
+.workspace .portal-home-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 7.3fr) minmax(0, 4.7fr);
+  align-items: stretch;
+  gap: 16px;
+}
+.workspace-column {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+.workspace-split {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: stretch;
+  gap: 16px;
+}
+.workspace .portal-home-grid :deep(.portal-panel) {
+  min-width: 0;
+  margin: 0;
+  padding: 17px clamp(14px, 1.35vw, 20px);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+  box-shadow: var(--shadow-panel);
+}
+.workspace .portal-home-grid :deep(.portal-heading) { flex-wrap: wrap; gap: 8px 12px; margin-bottom: 10px; }
+.workspace .portal-home-grid :deep(.portal-heading h2),
+.workspace .planned-panel h2 { color: var(--ink); font-size: 1.04rem; font-weight: 650; }
+.workspace .portal-home-grid :deep(.empty-state-content) { padding: 18px 10px; min-height: 0; }
+.workspace .portal-home-grid :deep(.empty-state-symbol) { width: 32px; height: 32px; margin: 0; }
+
+.planned-panel {
+  --planned-accent: var(--brand);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.community-panel { --planned-accent: var(--warning); }
+.software-panel { flex-grow: 1; }
+.planned-panel h2 { display: flex; align-items: center; gap: 8px; margin: 0; }
+.planned-panel h2 .p-icon { color: var(--planned-accent); }
+.planned-panel p {
+  display: grid;
+  place-items: center;
+  flex: 1;
+  min-height: 64px;
+  margin: 0;
+  padding: 14px;
+  border: 1px dashed color-mix(in srgb, var(--planned-accent) 20%, var(--line));
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--planned-accent) 3%, var(--surface));
+  color: var(--text-secondary);
+  font-size: .88rem;
+}
+@container workspace (max-width: 63rem) {
+  .workspace .portal-home-grid { grid-template-columns: minmax(0, 1fr); }
+  .workspace-column { display: contents; }
+  .workspace-tasks { order: 1; }
+  .workspace-split { order: 2; }
+  .shortcut-panel { order: 3; }
+  .community-panel { order: 4; }
+  .software-panel { order: 5; }
+}
+@container workspace (max-width: 40rem) {
+  .workspace-split { grid-template-columns: minmax(0, 1fr); }
+  .workspace .portal-applications { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .portal-applications .application-card { padding: 10px; min-height: 70px; }
+  .portal-applications .application-icon { width: 30px; height: 30px; }
+  .portal-applications .application-icon svg { width: 17px; height: 17px; }
 }
 </style>
+<style scoped src="./workspacePanels.css"></style>
