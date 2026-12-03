@@ -2,10 +2,12 @@
 import { computed, nextTick, ref, watch } from "vue";
 import Icon from "../preview/PlatformIcon.vue";
 import { appearanceThemes, appearanceTheme, selectAppearance, appearanceFonts, appearanceFont, selectInterfaceFont } from "./appearance";
-/** 主题与字体共用原外观弹窗，切换页签不改变已经选中的偏好。 */
+/** 姓名菜单决定弹窗此刻呈现的设置，主题和字体各自独立保存。 */
 const dialog = ref<HTMLDialogElement>();
 type AppearanceSection = "themes" | "fonts";
 const section = ref<AppearanceSection>("themes");
+/** 窗口标题也用作屏幕阅读器的对话框名称。 */
+const title = computed(() => section.value === "themes" ? "主题设置" : "字体设置");
 const plainThemes = appearanceThemes.filter((theme) => !theme.background);
 const pictureThemes = appearanceThemes.filter((theme) => theme.background);
 const currentTheme = computed(() => appearanceThemes.find((theme) => theme.id === appearanceTheme.value)!);
@@ -27,7 +29,7 @@ watch(appearanceFont, async () => {
     if (generation === fontGeneration) fontLoading.value = false;
   }
 }, { immediate: true });
-/** 从指定入口打开对应页签，并从顶部展示选项。 */
+/** 从指定入口打开单项设置，并从顶部展示选项。 */
 async function open(target: AppearanceSection) {
   section.value = target;
   await nextTick();
@@ -37,24 +39,25 @@ async function open(target: AppearanceSection) {
   modal.scrollTop = 0;
 }
 defineExpose({ open });
-/** 恢复平台初始外观，仍沿用当前浏览器即时保存的交互方式。 */
+/** 仅恢复本次打开的设置，另一项浏览器偏好由其自身入口管理。 */
 function restoreDefaults() {
-  selectAppearance("blue");
-  selectInterfaceFont("system");
+  if (section.value === "themes") selectAppearance("blue");
+  else selectInterfaceFont("system");
 }
 </script>
 
 <template>
   <dialog ref="dialog" class="appearance-dialog" aria-labelledby="appearance-title">
     <header>
-      <div><span class="appearance-eyebrow">让工作空间更合心意</span><h2 id="appearance-title">外观设置</h2><p>主题与字体即时生效，自动记住当前浏览器的选择。</p></div>
-      <button type="button" class="icon-button" aria-label="关闭外观设置" @click="dialog?.close()">×</button>
+      <div>
+        <h2 id="appearance-title">{{ title }}</h2>
+        <p>选择即时生效，并在当前浏览器中保存。</p>
+      </div>
+      <button type="button" class="appearance-close" :aria-label="'关闭' + title" @click="dialog?.close()">
+        <Icon name="close" :size="20" />
+      </button>
     </header>
-    <nav class="appearance-tabs" aria-label="外观设置分类">
-      <button type="button" :class="{ active: section === 'themes' }" :aria-pressed="section === 'themes'" @click="section = 'themes'"><Icon name="sun" :size="17" />主题风格</button>
-      <button type="button" :class="{ active: section === 'fonts' }" :aria-pressed="section === 'fonts'" @click="section = 'fonts'"><span class="font-tab-icon" aria-hidden="true">Aa</span>界面字体</button>
-    </nav>
-    <div v-show="section === 'themes'" class="appearance-body">
+    <div v-if="section === 'themes'" class="appearance-body">
       <section class="appearance-section" aria-labelledby="picture-themes-title">
         <div class="section-heading"><h3 id="picture-themes-title">图片主题</h3><span>背景与配色成套切换</span></div>
         <div class="appearance-options picture-options" role="radiogroup" aria-label="图片主题">
@@ -78,8 +81,8 @@ function restoreDefaults() {
         </div>
       </section>
     </div>
-    <div v-show="section === 'fonts'" class="appearance-body">
-      <div class="section-heading"><h3>选择界面字体</h3><span>独立于主题，只调整界面文字显示</span></div>
+    <div v-else class="appearance-body">
+      <div class="section-heading"><h3>选择界面字体</h3></div>
       <div class="appearance-options font-options" role="radiogroup" aria-label="界面字体">
         <label v-for="font in appearanceFonts" :key="font.id" class="appearance-option font-option" :class="{ selected: appearanceFont === font.id }">
           <span class="appearance-name"><input type="radio" name="appearance-font" :aria-label="font.name" :checked="appearanceFont === font.id" :value="font.id" @change="selectInterfaceFont(font.id)" />{{ font.name }}<small v-if="font.license" class="font-license-badge">免费商用</small></span>
@@ -95,23 +98,35 @@ function restoreDefaults() {
       <p class="font-load-status" role="status" aria-live="polite">{{ fontError || (fontLoading ? '正在应用字体，请稍候…' : '选择的字体已应用到界面，原文件与打印版式保持不变。') }}</p>
       <div class="font-licenses"><span>内置字体授权：</span><a v-for="font in appearanceFonts.filter((item) => item.license)" :key="font.id" :href="font.license" target="_blank" rel="noopener">{{ font.name }} · OFL 1.1 ↗</a></div>
     </div>
-    <footer><span class="appearance-current">{{ currentTheme.name }}<span> / </span>{{ currentFont.name }}</span><button type="button" class="secondary" @click="restoreDefaults">恢复默认</button><button type="button" class="primary" @click="dialog?.close()">完成</button></footer>
+    <footer>
+      <span class="appearance-current">{{ section === 'themes' ? currentTheme.name : currentFont.name }}</span>
+      <button type="button" class="secondary" @click="restoreDefaults">恢复默认</button>
+      <button type="button" class="primary" @click="dialog?.close()">完成</button>
+    </footer>
   </dialog>
 </template>
 
 <style scoped>
 .appearance-dialog { width: min(900px, calc(100vw - 40px)); max-height: 90vh; overflow: auto; padding: 0; border: 1px solid var(--line); border-radius: 16px; color: var(--ink); background: var(--surface); box-shadow: 0 24px 80px #071b3b33; white-space: normal; }
 .appearance-dialog::backdrop { background: #15243c66; }
-.appearance-dialog header { display: flex; align-items: start; justify-content: space-between; gap: 20px; padding: 24px 28px 20px; }
+.appearance-dialog header { display: flex; align-items: start; justify-content: space-between; gap: 20px; padding: 24px 28px 20px; border-bottom: 1px solid var(--line); }
 .appearance-dialog header > div { min-width: 0; }
-.appearance-dialog header > button { flex-shrink: 0; }
-.appearance-eyebrow { display: block; margin-bottom: 6px; font-size: 11px; letter-spacing: 1px; color: var(--brand); }
+.appearance-close {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--text-secondary);
+}
+.appearance-close:hover, .appearance-close:focus-visible { color: var(--brand-hover); }
+.appearance-close:focus-visible { outline: 2px solid var(--brand); outline-offset: -2px; }
 .appearance-dialog h2 { margin: 0 0 6px; font-size: 20px; }
 .appearance-dialog p, .appearance-option small { color: var(--text-secondary); font-size: 13px; }
-.appearance-tabs { display: flex; gap: 6px; padding: 0 28px; border-bottom: 1px solid var(--line); }
-.appearance-tabs button { display: inline-flex; align-items: center; gap: 8px; padding: 11px 16px; border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--text-secondary); font-size: 13px; }
-.appearance-tabs button.active { color: var(--brand); border-bottom-color: var(--brand); background: var(--brand-soft); border-radius: 6px 6px 0 0; }
-.font-tab-icon { font-weight: 600; }
 .appearance-body { padding: 20px 28px 24px; }
 .appearance-section + .appearance-section { margin-top: 24px; }
 .section-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
@@ -147,7 +162,6 @@ function restoreDefaults() {
 .font-licenses a { text-decoration: underline; text-underline-offset: 3px; }
 .appearance-dialog footer { position: sticky; bottom: 0; display: flex; align-items: center; justify-content: flex-end; gap: 10px; padding: 16px 28px; border-top: 1px solid var(--line); background: var(--surface); }
 .appearance-current { margin-right: auto; color: var(--text-secondary); font-size: 12px; }
-.appearance-current > span { margin: 0 6px; opacity: 0.5; }
 @media (max-width: 700px) { .plain-options { grid-template-columns: repeat(3, minmax(0, 1fr)); } .appearance-dialog header, .appearance-body { padding: 20px; } }
 @media (max-width: 520px) { .picture-options, .font-options { grid-template-columns: 1fr; } }
 </style>

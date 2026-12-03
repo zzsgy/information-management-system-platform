@@ -11,6 +11,8 @@ import {
 } from "./portal";
 import PortalTasks from "./PortalTasks.vue";
 import WorkspaceRoomSchedule from "./WorkspaceRoomSchedule.vue";
+import HomeQuote from "./HomeQuote.vue";
+import type { HomeQuotePreferences } from "./homeQuotePreferences";
 import biolinkLogo from "./assets/biolink-logo.png";
 import dingtalkIcon from "./assets/dingtalk-site-icon.png";
 import { siteIconForHost } from "./siteIcons";
@@ -18,6 +20,8 @@ const AnnouncementReader = defineAsyncComponent(() => import("./AnnouncementRead
 const props = defineProps<{
   applications: { code: string; name: string; icon: string }[];
   layout: "cards" | "sidebar";
+  /** 当前会话读取到的本人首页词设置。 */
+  quotePreferences: HomeQuotePreferences | null;
 }>();
 
 const announcements = ref<Announcement[]>([]),
@@ -143,6 +147,7 @@ onDeactivated(() => window.removeEventListener("announcement-confirmed", confirm
             <h1 id="workspace-greeting">{{ greeting }}，{{ profile?.user.name }}。</h1>
           </div>
         </div>
+        <HomeQuote v-if="profile" :key="profile.user.id" :preferences="quotePreferences" :user-id="profile.user.id" />
       </section>
       <p v-if="error" class="form-error" role="alert">{{ error }}</p>
     </div>

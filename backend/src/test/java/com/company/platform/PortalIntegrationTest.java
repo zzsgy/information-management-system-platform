@@ -37,6 +37,65 @@ class PortalIntegrationTest {
     @Autowired EmployeeTodos todos;
     @Autowired TodoReminders reminders;
     @LocalServerPort int port;
+
+    /** 用两名员工的真实会话验证首页语句的默认值、规范化、容量边界、持久化和账号隔离。 */
+    @Test void homeQuotePreferencesBelongToCurrentEmployee() throws Exception {
+        var defaults = Sql.map("mode", "online", "personalQuotes", List.of(), "fixedQuote", "");
+        assertEquals(401, quoteRequest(null, null, false).statusCode());
+        assertEquals(Crypto.JSON.readTree(Crypto.json(defaults)), quoteData(quoteRequest(employee, null, false)));
+
+        // 第一条含表意空格的长句在规范化后恰好为 120 个字符，剩余 49 条依次保序。
+        String first = "学".repeat(120);
+        var quotes = new ArrayList<String>();
+        quotes.add("　" + first + "　");
+        for (int i = 1; i < 50; i++) quotes.add("学习记录 " + i);
+        var stored = Sql.map("mode", "fixed", "personalQuotes", quotes, "fixedQuote", " " + first);
+        assertEquals(403, quoteRequest(employee, stored, false).statusCode());
+        var saved = quoteData(quoteRequest(employee, stored, true));
+        assertEquals(first, saved.path("fixedQuote").asString());
+        assertEquals(first, saved.path("personalQuotes").get(0).asString());
+        assertEquals(50, saved.path("personalQuotes").size());
+        assertEquals(saved, quoteData(quoteRequest(employee, stored, true)));
+
+        // 不同登录会话仍能读到同一份清单，其他员工的默认值不受影响。
+        Actor relogged = login(employee.user().get("employeeNo").toString(), passwords.get(employee.userId()));
+        assertNotEquals(employee.sessionId(), relogged.sessionId());
+        assertEquals(saved, quoteData(quoteRequest(relogged, null, false)));
+        assertEquals(Crypto.JSON.readTree(Crypto.json(defaults)), quoteData(quoteRequest(other, null, false)));
+        stored.put("userId", other.userId());
+        assertEquals(400, quoteRequest(relogged, stored, true).statusCode());
+        stored.remove("userId");
+        quotes.add("第 51 条");
+        assertEquals(400, quoteRequest(relogged, stored, true).statusCode());
+        for (String mode : List.of("fixed", "personal", "mixed")) {
+            assertEquals(400, quoteRequest(relogged, Sql.map("mode", mode, "personalQuotes", List.of(), "fixedQuote", ""), true).statusCode());
+        }
+        for (var invalid : List.of(List.of("超".repeat(121)), List.of("重复", " 重复 "), List.of("　"), List.of("空\u0000字符"))) {
+            assertEquals(400, quoteRequest(relogged, Sql.map("mode", "online", "personalQuotes", invalid, "fixedQuote", ""), true).statusCode());
+        }
+        assertEquals(400, quoteRequest(relogged, Sql.map("mode", "fixed", "personalQuotes", List.of("句子"), "fixedQuote", "不存在"), true).statusCode());
+        assertEquals(saved, quoteData(quoteRequest(relogged, null, false)));
+        for (String mode : List.of("online", "personal", "mixed")) {
+            var edited = Sql.map("mode", mode, "personalQuotes", List.of("第二句", "第一句"), "fixedQuote", "第一句");
+            assertEquals(Crypto.JSON.readTree(Crypto.json(edited)), quoteData(quoteRequest(relogged, edited, true)));
+        }
+    }
+
+    /** 请求正文为空时读取；写操作可显式省略 CSRF 以检查正式 HTTP 边界。 */
+    private HttpResponse<String> quoteRequest(Actor actor, Map<String,Object> body, boolean csrf) throws Exception {
+        var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/api/v1/portal/home/quote-preferences"));
+        if (actor != null) request.header("Cookie", "IMS_SESSION=" + sessionTokens.get(actor.userId()));
+        if (csrf) request.header("X-CSRF-Token", actor.csrfToken());
+        if (body != null) request.header("Content-Type", "application/json").PUT(HttpRequest.BodyPublishers.ofString(Crypto.json(body)));
+        return HttpClient.newHttpClient().send(request.build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    /** 成功响应只核对真实 data 内容，请求号随请求生成。 */
+    private tools.jackson.databind.JsonNode quoteData(HttpResponse<String> response) {
+        assertEquals(200, response.statusCode(), response.body());
+        return Crypto.JSON.readTree(response.body()).path("data");
+    }
+
     @Test void todoReminderRoutesToPairedDesktopWithoutCompletingTodo() throws Exception {
         var scheduled=Sql.map("title","提醒验收","description","仅接收人可见","remindAt",Instant.now().plusSeconds(120).toString());
         UUID id=(UUID)todos.create(employee,UUID.randomUUID(),UUID.randomUUID(),scheduled).get("id");

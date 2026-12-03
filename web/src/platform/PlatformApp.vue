@@ -32,6 +32,8 @@ import {
 import Workspace from "./Workspace.vue";
 import PortalSearch from "./PortalSearch.vue";
 import AppearanceSettings from "./AppearanceSettings.vue";
+import HomeQuoteSettings from "./HomeQuoteSettings.vue";
+import { loadHomeQuotePreferences, saveHomeQuotePreferences, type HomeQuotePreferences } from "./homeQuotePreferences";
 import WorkspaceSidebar from "./WorkspaceSidebar.vue";
 import ServiceHealthNotice from "./ServiceHealthNotice.vue";
 /** 首页扩展页面仅在访问时加载，员工不下载全部内容管理表单。 */
@@ -108,6 +110,34 @@ let verifyResolve: ((value: string | null) => void) | null = null;
 const accountDialog = ref<InstanceType<typeof AccountProfileDialog> | null>(null);
 /** 姓名菜单的主题和字体入口分别打开外观弹窗的对应页签。 */
 const appearanceDialog = ref<InstanceType<typeof AppearanceSettings> | null>(null);
+/** 设置弹窗和首页展示共用当前登录账号的服务端结果。 */
+const quoteDialog = ref<InstanceType<typeof HomeQuoteSettings>>();
+const quotePreferences = ref<HomeQuotePreferences | null>(null);
+/** 每次读写均标记顺序，较早的请求不能覆盖刚保存的内容或下一位员工的设置。 */
+let quoteRevision = 0;
+
+/** 首次进入首页及每次打开设置都读取账号偏好。读取失败时不能用空清单覆盖已有数据。 */
+async function readQuotePreferences(openDialog = false) {
+  const revision = ++quoteRevision;
+  try {
+    const latest = await loadHomeQuotePreferences();
+    if (revision !== quoteRevision) return;
+    if (JSON.stringify(latest) !== JSON.stringify(quotePreferences.value)) quotePreferences.value = latest;
+    if (openDialog) {
+      await nextTick();
+      await quoteDialog.value?.open();
+    }
+  } catch (failure) {
+    if (openDialog && revision === quoteRevision) inform((failure as Error).message);
+  }
+}
+
+/** 仅用本次账号会话中服务端已确认的偏好更新欢迎栏。 */
+async function updateQuotePreferences(next: HomeQuotePreferences) {
+  const revision = ++quoteRevision;
+  const saved = await saveHomeQuotePreferences(next);
+  if (revision === quoteRevision) quotePreferences.value = saved;
+}
 /** 平台 IT 任职独立于公盘及档案模块角色。 */
 const systemAdministrator = computed(
   () =>
@@ -350,6 +380,19 @@ function selectWorkspaceLayout(next: WorkspaceLayout) {
 }
 
 const workspaceSidebar = computed(() => workspaceLayout.value === "sidebar");
+watch(
+  () => [profile.value?.user.passwordSetupRequired ? undefined : profile.value?.user.id, allowedRoute.value] as const,
+  ([account, page], previous) => {
+    if (account !== previous?.[0]) {
+      quoteRevision++;
+      quotePreferences.value = null;
+    }
+    if (account && page === "home" && !quotePreferences.value) {
+      void readQuotePreferences();
+    }
+  },
+  { immediate: true },
+);
 /** 顶部卡片与左侧导航共用路由已确定的可见模块。 */
 const workspaceApplications = computed(() => {
   const icons = {
@@ -680,6 +723,7 @@ onUnmounted(() => {
             :layout="workspaceLayout"
             @profile="accountDialog?.open()"
             @appearance="appearanceDialog?.open($event)"
+            @quote-settings="readQuotePreferences(true)"
             @layout="selectWorkspaceLayout"
           />
           <button class="text-button" @click="signOut">退出</button>
@@ -687,6 +731,8 @@ onUnmounted(() => {
       </div>
     </header>
     <AppearanceSettings ref="appearanceDialog" />
+    <HomeQuoteSettings v-if="quotePreferences" :key="profile.user.id" ref="quoteDialog"
+      :preferences="quotePreferences" :save-preferences="updateQuotePreferences" />
     <WorkspaceSidebar
       v-if="workspaceSidebar"
       :applications="workspaceApplications"
@@ -773,6 +819,7 @@ onUnmounted(() => {
           v-if="allowedRoute === 'home'"
           :applications="workspaceApplications"
           :layout="workspaceLayout"
+          :quote-preferences="quotePreferences"
         />
       </KeepAlive>
       <div

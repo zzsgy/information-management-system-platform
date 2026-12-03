@@ -14,6 +14,7 @@ defineProps<{
 const emit = defineEmits<{
   profile: [];
   appearance: [section: "themes" | "fonts"];
+  quoteSettings: [];
   layout: [value: Layout];
 }>();
 
@@ -87,6 +88,9 @@ function onFocusOut(event: FocusEvent) {
         <button ref="layoutEntry" type="button" @click="showLayouts(true)">
           <Icon name="grid" :size="17" />布局展示
           <Icon class="trailing-icon" name="chevron" :size="14" />
+        </button>
+        <button type="button" aria-haspopup="dialog" @click="close(); emit('quoteSettings')">
+          <Icon name="edit" :size="17" />首页词设置
         </button>
       </template>
       <template v-else>
