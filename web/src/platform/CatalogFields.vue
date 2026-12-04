@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ConfirmedDateField from "../components/ConfirmedDateField.vue";
 /** 目录字段只负责输入呈现，类型、必填及关键性最终由服务端模板核验。 */
 export interface CatalogField {
   /** 跨版本稳定的字段代码。 */
@@ -94,16 +95,16 @@ function togglePaperTag(tag: string, event: Event) {
         >
           {{ option }}
         </option></select
-      ><input
+      ><ConfirmedDateField
+        v-else-if="field.type === 'DATE'"
+        type="date"
+        :model-value="String(modelValue[field.code] ?? '')"
+        :disabled="!field.enabled"
+        @update:model-value="emit('update:modelValue', { ...modelValue, [field.code]: $event })"
+      /><input
         v-else
         :value="modelValue[field.code] ?? ''"
-        :type="
-          field.type === 'DATE'
-            ? 'date'
-            : field.type === 'NUMBER'
-              ? 'number'
-              : 'text'
-        "
+        :type="field.type === 'NUMBER' ? 'number' : 'text'"
         :disabled="!field.enabled"
         :min="field.type === 'NUMBER' ? numberMinimum : undefined"
         :maxlength="2000"

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ConfirmedDateField from "../components/ConfirmedDateField.vue";
 import { computed, reactive, ref, watch } from "vue";
 import { api } from "./api";
 import RichTextEditor from "./RichTextEditor.vue";
@@ -204,9 +205,9 @@ async function save(submit: boolean) {
         <div class="meeting-form-row">
           <MeetingTrackersPicker v-model="item.trackers" :departments="departments" />
           <label
-            >完成期限（北京时间）<input
+            >完成期限（北京时间）<ConfirmedDateField
               v-model="item.dueAt"
-              type="datetime-local"
+              type="datetime-local" time-zone="Asia/Shanghai"
               step="1"
               required
           /></label>

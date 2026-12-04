@@ -37,6 +37,71 @@ async function verify(page: Page) {
   await dialog.getByRole("button", { name: "确认并继续" }).click();
 }
 
+test("待办提醒在确定后生效，取消和 Escape 保留原值及待办表单", async ({ page }) => {
+  await signIn(page);
+  await page.goto("/platform.html#/todos");
+  await page.getByRole("button", { name: "新建待办", exact: true }).click();
+  const form = page.locator('dialog[aria-labelledby="todo-title"]');
+  const field = form.getByLabel(/提醒时间/);
+  const picker = page.getByRole("dialog", { name: "选择日期和时间" });
+  const title = "时间选择验收 " + Date.now();
+  await form.getByLabel("标题", { exact: true }).fill(title);
+  await field.click();
+  await picker.getByLabel("小时", { exact: true }).selectOption("09");
+  await picker.getByLabel("分钟", { exact: true }).selectOption("37");
+  await expect(field).toHaveValue("");
+  await page.keyboard.press("Escape");
+  await expect(picker).toBeHidden();
+  await expect(field).toBeFocused();
+  await expect(form.getByLabel("标题", { exact: true })).toHaveValue(title);
+
+  await field.press("Enter");
+  await picker.getByRole("button", { name: "下个月" }).click();
+  await picker.getByRole("grid").getByText("15", { exact: true }).click();
+  await picker.getByLabel("小时", { exact: true }).selectOption("09");
+  await picker.getByLabel("分钟", { exact: true }).selectOption("37");
+  await expect(field).toHaveValue("");
+  await picker.getByRole("button", { name: "确定", exact: true }).click();
+  await expect(picker).toBeHidden();
+  await expect(field).toHaveValue(/^\d{4}-\d{2}-15T09:37$/);
+  const confirmed = await field.inputValue();
+  await field.click();
+  await picker.getByRole("button", { name: "清除" }).click();
+  await picker.getByRole("button", { name: "取消" }).click();
+  await expect(field).toHaveValue(confirmed);
+
+  const saved = page.waitForResponse(response =>
+    response.url().endsWith("/api/v1/portal/todos") && response.request().method() === "POST");
+  await form.getByRole("button", { name: "保存", exact: true }).click();
+  const response = await saved;
+  expect(response.ok()).toBe(true);
+  expect(response.request().postDataJSON().remindAt).toBe(new Date(confirmed + ":00+08:00").toISOString());
+  await expect(form).toBeHidden();
+});
+
+test("操作日期与快捷范围均在确定后应用", async ({ page }) => {
+  await signIn(page);
+  await page.goto("/platform.html#/audit");
+  const from = page.getByLabel("开始日期", { exact: true });
+  const original = await from.inputValue();
+  const shortcut = page.getByRole("button", { name: /操作日期范围/ });
+  await shortcut.click();
+  const presets = page.getByRole("dialog", { name: "操作日期范围" });
+  await presets.getByRole("combobox").selectOption("30");
+  await expect(from).toHaveValue(original);
+  await presets.getByRole("button", { name: "确定" }).click();
+  await expect(from).not.toHaveValue(original);
+  const applied = await from.inputValue();
+  await from.click();
+  const picker = page.getByRole("dialog", { name: "选择日期", exact: true });
+  await picker.getByRole("button", { name: "清除" }).click();
+  await expect(from).toHaveValue(applied);
+  await picker.getByRole("button", { name: "确定" }).click();
+  await expect(picker).toBeHidden();
+  await expect(from).toHaveValue("");
+  await expect(page.getByRole("button", { name: "导出本次查询" })).toBeDisabled();
+});
+
 test("制度修订由发布人选择重新签收，并能切换历史批次", async ({ page }) => {
   await signIn(page);
   await page.goto("/platform.html#/portal-admin");

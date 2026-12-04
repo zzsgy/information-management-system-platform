@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ConfirmedDateField from "../components/ConfirmedDateField.vue";
 import Icon from "../preview/PlatformIcon.vue";
 import { computed, inject, onMounted, onUnmounted, ref } from "vue";
 import { api, mutate, profile, query, type PasswordPromptOptions } from "./api";
@@ -85,7 +86,7 @@ const tab = ref("RECORD"),
   busy = ref(false),
   progress = ref("");
 const selected = ref<Metadata | null>(null),
-  draft = ref<Record<string, unknown> & { abstract: string; notes: string }>({
+  draft = ref<Record<string, unknown> & { abstract: string; notes: string; archiveDate?: string; formedDate?: string }>({
     abstract: "",
     notes: "",
   }),
@@ -874,12 +875,12 @@ onUnmounted(() => {
                     min="1"
                     max="1000000" /></label></template
               ><label
-                >实际存档日期<input
+                >实际存档日期<ConfirmedDateField
                   v-model="draft.archiveDate"
                   type="date"
                   required /></label
               ><label
-                >形成日期<input v-model="draft.formedDate" type="date" /></label
+                >形成日期<ConfirmedDateField v-model="draft.formedDate" type="date" /></label
               ><label
                 >保管期限<select v-model="draft.retentionCode">
                   <option value="05">5年</option>

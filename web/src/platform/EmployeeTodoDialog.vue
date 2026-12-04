@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ConfirmedDateField from "../components/ConfirmedDateField.vue";
 import RichTextView from "./RichTextView.vue";
 import RichTextEditor from "./RichTextEditor.vue";
 import Icon from "../preview/PlatformIcon.vue";
@@ -449,7 +450,7 @@ const deleteConfirm = ref(false);
             <RichTextEditor v-model="description" label="说明（选填）" :limit="2000" :rows="3" />
             <label class="flow-inline-field">
               提醒时间（选填，上海时间）
-              <input v-model="reminderTime" type="datetime-local" />
+              <ConfirmedDateField v-model="reminderTime" type="datetime-local" time-zone="Asia/Shanghai" />
             </label>
           </section>
         </template>

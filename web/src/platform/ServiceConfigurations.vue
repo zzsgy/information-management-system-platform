@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ConfirmedDateField from "../components/ConfirmedDateField.vue";
 import { inject, onMounted, ref } from "vue";
 import { api, dateTime, mutate } from "./api";
 
@@ -84,7 +85,7 @@ onMounted(load);
         <fieldset><legend>获准部门（至少选择一个）</legend><button type="button" class="text-button" @click="form.departmentIds = departments.map(d => d.id)">选择当前全部部门</button><button type="button" class="text-button" @click="form.departmentIds = []">清空选择</button>
           <div class="department-options"><label v-for="dept in departments" :key="dept.id"><input v-model="form.departmentIds" type="checkbox" :value="dept.id" />{{ dept.name }}</label></div>
         </fieldset>
-        <label>授权截止时间<input v-model="form.validUntil" type="datetime-local" required /></label>
+        <label>授权截止时间<ConfirmedDateField v-model="form.validUntil" type="datetime-local" required /></label>
         <label>启停状态<select v-model="form.status"><option value="ACTIVE">启用</option><option value="DISABLED">停用</option></select></label>
         <label>配置原因<textarea v-model="form.reason" required maxlength="1000" rows="2" placeholder="说明本次创建、续期或调整的原因" /></label>
         <p v-if="error" class="form-error" role="alert">{{ error }}</p>

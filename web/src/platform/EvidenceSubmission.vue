@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ConfirmedDateField from "../components/ConfirmedDateField.vue";
 import { onMounted, onUnmounted, ref } from "vue";
 import { api, dateTime } from "./api";
 import { uploadArchivePdf } from "./archiveFiles";
@@ -169,7 +170,7 @@ onUnmounted(() => {
       class="evidence-fields"
     >
       <label
-        >实际同意时间<input
+        >实际同意时间<ConfirmedDateField
           v-model="agreedAt"
           type="datetime-local"
           :disabled="busy"

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ConfirmedDateField from "../components/ConfirmedDateField.vue";
 import ListFilters from "./ListFilters.vue";
 import { recentWeekFilters } from "./listDates";
 import { computed, inject, nextTick, onMounted, ref } from "vue";
@@ -1180,7 +1181,7 @@ const listFilters = ref<Record<string, string>>({});
             v-if="['DELIVER', 'REVIEW'].includes(kind)"
             class="flow-inline-field"
             >{{ kind === "DELIVER" ? "实际交付时间" : uncollected ? "确认未取件时间" : "实际收到时间"
-            }}<input
+            }}<ConfirmedDateField
               v-model="actual"
               type="datetime-local"
               step="0.001"

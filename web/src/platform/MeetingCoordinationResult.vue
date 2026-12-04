@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ConfirmedDateField from "../components/ConfirmedDateField.vue";
 import { computed, reactive, ref, watch } from "vue";
 import { ElOption, ElSelect } from "element-plus";
 import { api } from "./api";
@@ -203,7 +204,7 @@ async function save() {
             <ul v-if="draft.assignees.length" aria-label="已选责任人">
               <li v-for="person in draft.assignees" :key="person.id">
                 <label>{{ person.name }} · 完成截止时间（北京时间）
-                  <input v-model="draft.deadlines[person.id]" type="datetime-local" step="1" :required="draft.followUp" />
+                  <ConfirmedDateField v-model="draft.deadlines[person.id]" type="datetime-local" time-zone="Asia/Shanghai" step="1" :required="draft.followUp" />
                 </label>
                 <button type="button" class="icon-button" :aria-label="'移除' + person.name"
                   @click="draft.assignees = draft.assignees.filter(({ id }) => id !== person.id)">×</button>
@@ -241,7 +242,7 @@ async function save() {
         <small v-if="published && initial?.followUp && !draft.followUp">保存后将结束此事项当前的跟踪待办，已有反馈记录会保留。</small>
         <label v-if="draft.followUp">
           其他跟踪人截止时间（北京时间，留空取责任人最晚期限）
-          <input v-model="draft.dueAt" type="datetime-local" step="1" />
+          <ConfirmedDateField v-model="draft.dueAt" type="datetime-local" time-zone="Asia/Shanghai" step="1" />
         </label>
         <p v-if="error" role="alert" class="form-error">{{ error }}</p>
       </div>

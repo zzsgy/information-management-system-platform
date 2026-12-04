@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ConfirmedDateField from "../components/ConfirmedDateField.vue";
 import { ref } from "vue";
 import { api } from "./api";
 import { coordinationLabels, materialLabels, meetingDateInput, type MaterialKind, type MaterialRow } from "./meeting";
@@ -81,7 +82,7 @@ async function submit(confirm: boolean) {
     <div v-if="open" class="weekly-upload">
       <div class="meeting-form-row">
         <label>Excel 中的周会日期
-          <input v-model="date" type="date" :disabled="busy" @change="resetPreview" />
+          <ConfirmedDateField v-model="date" type="date" :disabled="busy" @change="resetPreview" />
         </label>
         <label>周会汇总文件
           <input type="file" accept=".xlsx" :disabled="busy" @change="selectFile" />

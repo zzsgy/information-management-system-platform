@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ConfirmedDateField from "../components/ConfirmedDateField.vue";
 import { computed, inject, onMounted, ref } from "vue";
 import { api, mutate, dateTime, query } from "./api";
 import DateRangePreset from "./DateRangePreset.vue";
@@ -160,13 +161,13 @@ onMounted(load);
         "
       />
       <label class="list-filter-field"
-        >回收开始日期<input
+        >回收开始日期<ConfirmedDateField
           v-model="deletedFrom"
           type="date"
           :max="deletedTo || undefined"
       /></label>
       <label class="list-filter-field"
-        >回收结束日期<input
+        >回收结束日期<ConfirmedDateField
           v-model="deletedTo"
           type="date"
           :min="deletedFrom || undefined"

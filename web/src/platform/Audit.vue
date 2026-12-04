@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ConfirmedDateField from "../components/ConfirmedDateField.vue";
 import { computed, inject, onMounted, ref } from "vue";
 import { ApiError, responseRequestId, responseError, requestFetch, api, can, dateTime, mutate, profile, query } from "./api";
 import AuditStorage from "./AuditStorage.vue";
@@ -331,9 +332,9 @@ onMounted(() => void load());
           "
         />
         <label class="list-filter-field"
-          >开始日期<input v-model="from" type="date" required /></label
+          >开始日期<ConfirmedDateField v-model="from" type="date" required /></label
         ><label class="list-filter-field"
-          >结束日期<input v-model="to" type="date" required /></label
+          >结束日期<ConfirmedDateField v-model="to" type="date" required /></label
         ><label class="list-filter-field"
           >模块<select v-model="module" @change="kind = 'BUSINESS'">
             <option value="PLATFORM">平台</option>

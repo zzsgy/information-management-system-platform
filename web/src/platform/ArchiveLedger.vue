@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ConfirmedDateField from "../components/ConfirmedDateField.vue";
 import { computed, inject, onMounted, onUnmounted, reactive, ref } from "vue";
 import Icon from "../preview/PlatformIcon.vue";
 import { api, COLLECTION, mutate, profile, query } from "./api";
@@ -996,14 +997,14 @@ onUnmounted(() => {
         />
         <label class="list-filter-field"
           ><span>到期开始</span
-          ><input
+          ><ConfirmedDateField
             v-model="filters.expiryFrom"
             type="date"
             :max="filters.expiryTo || undefined"
             aria-label="到期开始日期" /></label
         ><label class="list-filter-field"
           ><span>到期结束</span
-          ><input
+          ><ConfirmedDateField
             v-model="filters.expiryTo"
             type="date"
             :min="filters.expiryFrom || undefined"

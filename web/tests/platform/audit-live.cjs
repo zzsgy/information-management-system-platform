@@ -248,13 +248,17 @@ async function temporary() {
     await expect(
       admin.getByRole("button", { name: "导出本次查询" }),
     ).toBeEnabled();
-    await admin.getByLabel("开始日期").fill("");
+    await admin.getByLabel("开始日期").click();
+    const calendar = admin.getByRole("dialog", { name: "选择日期", exact: true });
+    await calendar.getByRole("button", { name: "清除" }).click();
+    await calendar.getByRole("button", { name: "确定", exact: true }).click();
     await expect(
       admin.getByRole("button", { name: "导出本次查询" }),
     ).toBeDisabled();
     await admin
       .getByLabel("开始日期")
       .fill(new Date(Date.now() - 86400000).toISOString().slice(0, 10));
+    await calendar.getByRole("button", { name: "确定", exact: true }).click();
     await admin.getByLabel("记录类型").selectOption("INTERACTION");
     await admin.getByRole("button", { name: "查询", exact: true }).click();
     await expect(

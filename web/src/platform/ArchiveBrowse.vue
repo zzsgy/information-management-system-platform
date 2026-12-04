@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ConfirmedDateField from "../components/ConfirmedDateField.vue";
 import EmptyState from "./EmptyState.vue";
 import { computed, inject, onMounted, onUnmounted, reactive, ref } from "vue";
 import Icon from "../preview/PlatformIcon.vue";
@@ -1537,7 +1538,7 @@ const classificationFilter = ref("");
           /></label>
           <h3 class="entry-section-title">保管与责任</h3>
           <label
-            >原始存档日<input
+            >原始存档日<ConfirmedDateField
               v-model="entry.archiveDate"
               type="date"
               required /></label
@@ -1549,7 +1550,7 @@ const classificationFilter = ref("");
               <option value="YJ">永久</option>
             </select></label
           ><label v-if="entry.kind === 'BOX'"
-            >编号月份<input
+            >编号月份<ConfirmedDateField
               v-model="entry.numberMonth"
               type="month"
               required /></label
@@ -1791,7 +1792,7 @@ const classificationFilter = ref("");
           <h3>有效期与原因</h3>
           <div class="flow-dialog-fields">
             <label class="flow-inline-field"
-              >开放有效至<input
+              >开放有效至<ConfirmedDateField
                 v-model="policyEnd"
                 type="date"
                 :required="!policyPermanent"

@@ -7,6 +7,7 @@ export const registrationCarriers: Record<string, string> = {
 };
 </script>
 <script setup lang="ts">
+import ConfirmedDateField from "../components/ConfirmedDateField.vue";
 import { computed, ref, useId } from "vue";
 import ArchiveLocationPicker, {
   type ArchiveLocation,
@@ -199,7 +200,7 @@ defineExpose({
           </option>
         </select></label
       ><label
-        >存档日期<input
+        >存档日期<ConfirmedDateField
           v-model="entry.archiveDate"
           required
           type="date" /></label
@@ -211,7 +212,7 @@ defineExpose({
           <option value="YJ">永久</option>
         </select></label
       ><label
-        >编号月份<input
+        >编号月份<ConfirmedDateField
           v-model="entry.numberMonth"
           :readonly="editing"
           type="month"

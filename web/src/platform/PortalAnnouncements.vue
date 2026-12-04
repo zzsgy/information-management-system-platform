@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ConfirmedDateField from "../components/ConfirmedDateField.vue";
 import RichTextEditor from "./RichTextEditor.vue";
 import MarkdownImageEditor from "./MarkdownImageEditor.vue";
 import AnnouncementLetter from "./AnnouncementLetter.vue";
@@ -233,12 +234,12 @@ const listFilters = ref(recentWeekFilters("published"));
       <RichTextEditor v-else v-model="form.body" label="正文" :rows="10" :limit="10000" required placeholder="请输入公告正文" />
       <div class="portal-form-grid">
         <label
-          >展示开始<input
+          >展示开始<ConfirmedDateField
             type="datetime-local"
             v-model="form.validFrom"
             required /></label
         ><label
-          >展示结束（可选）<input
+          >展示结束（可选）<ConfirmedDateField
             type="datetime-local"
             v-model="form.validUntil" /></label
         ><label

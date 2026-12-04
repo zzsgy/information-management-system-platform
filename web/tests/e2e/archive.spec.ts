@@ -183,8 +183,11 @@ test("浏览器完成建档、附件、借阅审批与归还", async ({ page, re
     .fill(archiveName);
   await page.getByRole("option").filter({ hasText: archiveName }).click();
   await page
-    .getByRole("combobox", { name: "预计归还日期", exact: true })
+    .getByLabel("预计归还日期", { exact: true })
+    .and(page.locator('input[type="date"]'))
     .fill(`${new Date().getFullYear() + 1}-12-31`);
+  await page.getByRole("dialog", { name: "选择日期", exact: true })
+    .getByRole("button", { name: "确定", exact: true }).click();
   await page
     .getByRole("textbox", { name: "借阅用途", exact: true })
     .fill("网页流程验收");

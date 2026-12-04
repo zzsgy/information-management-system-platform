@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ConfirmedTimeChoice from "../components/ConfirmedTimeChoice.vue";
 import { computed, inject, onMounted, onUnmounted, ref } from "vue";
 import { api, can, COLLECTION, dateTime, mutate, query, profile } from "./api";
 import ListFilters, { type ListFilterField } from "./ListFilters.vue";
@@ -6,6 +7,10 @@ import { recentWeekFilters } from "./listDates";
 import ServiceHealthNotice from "./ServiceHealthNotice.vue";
 import ServiceConfigurations from "./ServiceConfigurations.vue";
 import DeploymentSettings from "./DeploymentSettings.vue";
+const windowHours = Array.from({ length: 24 }, (_, hour) => ({
+  value: String(hour),
+  label: String(hour).padStart(2, "0") + ":00",
+}));
 /** 页面只接收技术状态与受控编号，不接收目录路径、存储键和档案名称。 */
 interface Run {
   id: string;
@@ -663,12 +668,9 @@ onUnmounted(() => {
           <option :value="true">每天排队</option>
         </select></label
       ><label
-        >停机窗口开始小时（上海时间）<input
-          v-model.number="plan.hourShanghai"
-          type="number"
-          min="0"
-          max="23"
-          required /></label
+        >停机窗口开始小时（上海时间）<ConfirmedTimeChoice
+          label="停机窗口开始小时（上海时间）" :model-value="String(plan.hourShanghai)" :options="windowHours"
+          @update:model-value="plan.hourShanghai = Number($event)" /></label
       ><label
         >保留天数<input
           v-model.number="plan.retentionDays"

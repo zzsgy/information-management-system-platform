@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ConfirmedDateField from "../components/ConfirmedDateField.vue";
 import { nextTick, reactive, ref } from "vue";
 import DateRangePreset from "./DateRangePreset.vue";
 
@@ -78,7 +79,7 @@ function reset() {
         />
         <label class="list-filter-field">
           {{ field.label }}开始
-          <input
+          <ConfirmedDateField
             v-model="draft[field.key + 'From']"
             type="date"
             :max="draft[field.key + 'To'] || undefined"
@@ -86,7 +87,7 @@ function reset() {
         </label>
         <label class="list-filter-field">
           {{ field.label }}结束
-          <input
+          <ConfirmedDateField
             v-model="draft[field.key + 'To']"
             type="date"
             :min="draft[field.key + 'From'] || undefined"

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ConfirmedDateField from "../components/ConfirmedDateField.vue";
 import EmptyState from "./EmptyState.vue";
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import { ApiError, api, query, profile, dateTime, type Department, type Page } from "./api";
@@ -538,13 +539,13 @@ onUnmounted(() => {
               "
             />
             <label class="list-filter-field"
-              >上传开始日期<input
+              >上传开始日期<ConfirmedDateField
                 v-model="uploadedFrom"
                 aria-label="上传开始日期"
                 type="date"
                 :max="uploadedTo || undefined" /></label
             ><label class="list-filter-field"
-              >上传结束日期<input
+              >上传结束日期<ConfirmedDateField
                 v-model="uploadedTo"
                 aria-label="上传结束日期"
                 type="date"

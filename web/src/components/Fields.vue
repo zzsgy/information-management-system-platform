@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { Field, Row } from "../lib/model";
+import ConfirmedDateField from "./ConfirmedDateField.vue";
 /** 表单模型由父级拥有，组件仅通过控件修改声明过的字段。 */
 defineProps<{ fields: Field[]; model: Row }>();
 </script>
@@ -46,13 +47,13 @@ defineProps<{ fields: Field[]; model: Row }>();
         :precision="0"
         :aria-label="field.label"
       />
-      <el-date-picker
+      <ConfirmedDateField
         v-else-if="field.type === 'date'"
-        v-model="model[field.key]"
-        value-format="YYYY-MM-DD"
+        :model-value="model[field.key]"
+        @update:model-value="model[field.key] = $event || null"
         type="date"
         :aria-label="field.label"
-        clearable
+        :required="field.required"
       />
       <el-input
         v-else
@@ -74,3 +75,15 @@ defineProps<{ fields: Field[]; model: Row }>();
     </el-form-item>
   </div>
 </template>
+<style scoped>
+.confirmed-date-field {
+  width: 100%;
+  min-height: var(--el-component-size);
+  padding: 0 10px;
+  font: inherit;
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+}
+</style>
