@@ -49,6 +49,18 @@ public class MeetingController {
         return ok(bookings.latestSettings(actor(r)), r);
     }
 
+    /** 在职员工查询本人发起的会议，可按名称筛选，每页最多 100 条。 */
+    @GetMapping("/meetings/creation-sources")
+    public Map<String, Object> creationSources(@RequestParam Map<String, String> query, HttpServletRequest r) {
+        return ok(bookings.creationSources(actor(r), query), r);
+    }
+
+    /** 在职发起人以会议 ID 读取可复用字段，非本人发起或不存在时返回 404。 */
+    @GetMapping("/meetings/{id}/creation-settings")
+    public Map<String, Object> creationSettings(@PathVariable String id, HttpServletRequest r) {
+        return ok(bookings.creationSettings(actor(r), Inputs.uuid(id)), r);
+    }
+
     /** 按北京时间的日历日期获取首页会议室占用，日期缺失或格式错误由参数绑定拒绝。 */
     @GetMapping("/meetings/room-schedule")
     public Map<String, Object> roomSchedule(

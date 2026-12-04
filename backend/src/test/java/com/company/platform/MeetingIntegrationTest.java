@@ -153,6 +153,46 @@ class MeetingIntegrationTest {
         assertEquals(List.of(employee.userId()), legacySettings.get("materialUserIds"));
     }
 
+    /** 同一发起人可翻页选更早的一场，受邀会议不能作为配置来源。 */
+    @Test
+    void creationSettingsUseTheSelectedBooking() {
+        Instant next = Instant.now().plusSeconds(3600);
+        var older = meeting(roomA, next, employee);
+        older.putAll(Map.of("subject", "早期例会", "description", "核对早期记录",
+                "materialTypes", List.of("REPORT", "COORDINATION"), "trackFollowUp", true, "shareAll", true));
+        UUID olderId = bookings.create(organizer, request(), older);
+        db.update("UPDATE portal.meeting_booking SET created_at=created_at-interval '1 day' WHERE id=?", olderId);
+        var newer = meeting(roomB, next.plusSeconds(3600), outsider);
+        newer.put("subject", "近期例会");
+        UUID newerId = bookings.create(organizer, request(), newer);
+        UUID invitedId = bookings.create(outsider, request(), meeting(roomA, next.plusSeconds(7200), organizer));
+
+        var first = bookings.creationSources(organizer, Map.of("pageSize", "1"));
+        assertEquals(newerId, values(first, "items").getFirst().get("id"));
+        assertEquals(2L, first.get("total"));
+        assertEquals(true, first.get("hasNext"));
+        var second = bookings.creationSources(organizer, Map.of("pageSize", "1", "page", "2"));
+        var source = values(second, "items").getFirst();
+        assertEquals(olderId, source.get("id"));
+        assertNotNull(source.get("startsAt"));
+        assertEquals(false, second.get("hasNext"));
+        assertEquals(List.of(source), values(bookings.creationSources(organizer, Map.of("subject", "早期")), "items"));
+        assertEquals(0L, bookings.creationSources(employee, Map.of()).get("total"));
+        assertEquals(404, assertThrows(ApiFault.class, () -> bookings.creationSettings(organizer, invitedId)).status);
+        assertEquals(404, assertThrows(ApiFault.class, () -> bookings.creationSettings(employee, olderId)).status);
+
+        var settings = bookings.creationSettings(organizer, olderId);
+        assertEquals("早期例会", settings.get("subject"));
+        assertEquals("核对早期记录", settings.get("description"));
+        assertEquals(roomA, settings.get("roomId"));
+        assertEquals(older.get("materialTypes"), settings.get("materialTypes"));
+        assertEquals(true, settings.get("trackFollowUp"));
+        assertEquals(true, settings.get("shareAll"));
+        assertEquals(List.of(employee.userId()), values(settings, "attendees").stream().map(row -> row.get("id")).toList());
+        assertFalse(settings.containsKey("startsAt"));
+        assertFalse(settings.containsKey("endsAt"));
+    }
+
     /** 次日工作台仍显示跨午夜的房间占用，会议主题和详情链接只提供给可读人。 */
     @Test
     void roomScheduleShowsOccupiedSlotsWithoutExposingPrivateMeetings() {

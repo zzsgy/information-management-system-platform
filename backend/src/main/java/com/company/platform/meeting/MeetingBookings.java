@@ -23,6 +23,16 @@ public class MeetingBookings {
     private static final String ACTIVE_EMPLOYEE = "status='ACTIVE' AND NOT it_shared_account";
     /** 新会议表单可用的会前征集项。 */
     private static final List<String> CREATE_MATERIAL_TYPES = List.of("REPORT", "WEEKLY_PLAN", "COORDINATION");
+    /** 沿用配置只允许使用本人发起的会议，排除离职交接接收的会议。 */
+    private static final String CREATION_SOURCE = """
+            FROM portal.meeting_booking m
+            WHERE m.organizer_id=? AND NOT EXISTS (
+                SELECT 1 FROM iam.departure_work_handover h WHERE h.work_type='MEETING' AND h.object_id=m.id)
+            """;
+    private static final String CREATION_SETTINGS = """
+            SELECT m.id,m.subject,m.description,m.room_id,m.kind,m.urgent,m.collect_materials,
+                   m.material_types,m.track_follow_up,m.share_all
+            """ + CREATION_SOURCE;
     /** 列表和详情共用状态计算，列表仅选择摘要字段，避免读取纪要及现场笔记。 */
     private static final String VIEW = """
             SELECT %s, COALESCE(r.name, '其他地点') AS room_name,
@@ -85,32 +95,54 @@ public class MeetingBookings {
                 "canUrgent", actor.actions().contains(URGENT), "canManageRooms", actor.systemAdministrator());
     }
 
-    /** 在职发起人读取最近创建的本人会议配置，仅包含可用于新建的字段。 */
+    /** 本人发起的会议可按名称查询和翻页，原预约时间仅用于辨认来源。 */
+    @Transactional(readOnly = true, isolation = org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
+    public Map<String, Object> creationSources(Actor actor, Map<String, String> query) {
+        employee(actor.userId());
+        Inputs.only(query, "subject", "page", "pageSize");
+        int page = Inputs.integer(query.get("page"), 1, 1, 100000);
+        int size = Inputs.integer(query.get("pageSize"), 10, 1, 100);
+        var args = new ArrayList<Object>(List.of(actor.userId()));
+        String source = CREATION_SOURCE + new ListConditions(query, args).contains("subject", "m.subject").sql();
+        long total = db.count("SELECT count(*) " + source, args.toArray());
+        args.add(size);
+        args.add((page - 1) * size);
+        var rows = db.rows("SELECT m.id,m.subject,m.kind,m.starts_at " + source
+                + " ORDER BY m.created_at DESC,m.id DESC LIMIT ? OFFSET ?", args.toArray());
+        return Sql.map("items", rows.stream().map(row -> Sql.view(row, "id,subject,kind,starts_at")).toList(),
+                "page", page, "pageSize", size, "total", total, "hasNext", (long) page * size < total);
+    }
+
+    /** 按选中的会议读取新建配置，非本人发起或不存在的会议统一返回 404。 */
+    @Transactional(readOnly = true, isolation = org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
+    public Map<String, Object> creationSettings(Actor actor, UUID meetingId) {
+        employee(actor.userId());
+        return creationSettingsFrom(actor, db.required(CREATION_SETTINGS + " AND m.id=?", actor.userId(), meetingId));
+    }
+
+    /** 兼容已打开的旧页面，返回最近创建的本人会议配置。 */
     @Transactional(readOnly = true, isolation = org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
     public Map<String, Object> latestSettings(Actor actor) {
         employee(actor.userId());
-        var last = db.one("""
-                SELECT m.id,m.subject,m.description,m.room_id,m.kind,m.urgent,m.collect_materials,
-                       m.material_types,m.track_follow_up,m.share_all
-                FROM portal.meeting_booking m
-                WHERE m.organizer_id=? AND NOT EXISTS (
-                    SELECT 1 FROM iam.departure_work_handover h WHERE h.work_type='MEETING' AND h.object_id=m.id)
-                ORDER BY m.created_at DESC,m.id DESC LIMIT 1
-                """, actor.userId());
-        if (last == null) return null;
+        var latest = db.one(CREATION_SETTINGS + " ORDER BY m.created_at DESC,m.id DESC LIMIT 1", actor.userId());
+        return latest == null ? null : creationSettingsFrom(actor, latest);
+    }
+
+    /** 只返回可预填字段，邀请名单和可选会议类型按当前权限计算。 */
+    private Map<String, Object> creationSettingsFrom(Actor actor, Map<String, Object> meeting) {
         var people = db.rows("""
                 SELECT u.id,u.name,u.employee_no,a.material_required
                 FROM portal.meeting_attendee a JOIN iam.user_account u ON u.id=a.user_id
                 WHERE a.meeting_id=? AND a.removed_at IS NULL AND NOT a.material_only AND u.id<>? AND %s
                 ORDER BY u.name,u.id
-                """.formatted(ACTIVE_EMPLOYEE), last.get("id"), actor.userId());
-        var materialTypes = last.get("material_types") instanceof List<?> types
+                """.formatted(ACTIVE_EMPLOYEE), meeting.get("id"), actor.userId());
+        var materialTypes = meeting.get("material_types") instanceof List<?> types
                 ? types.stream().filter(CREATE_MATERIAL_TYPES::contains).toList() : null;
-        return Sql.map("subject", last.get("subject"), "description", last.get("description"), "roomId", last.get("room_id"),
-                "kind", actor.actions().contains(WEEKLY) ? last.get("kind") : "ORDINARY",
-                "urgent", actor.actions().contains(URGENT) && Boolean.TRUE.equals(last.get("urgent")),
-                "collectMaterials", last.get("collect_materials"), "materialTypes", materialTypes,
-                "trackFollowUp", last.get("track_follow_up"), "shareAll", Boolean.TRUE.equals(last.get("share_all")),
+        return Sql.map("subject", meeting.get("subject"), "description", meeting.get("description"), "roomId", meeting.get("room_id"),
+                "kind", actor.actions().contains(WEEKLY) ? meeting.get("kind") : "ORDINARY",
+                "urgent", actor.actions().contains(URGENT) && Boolean.TRUE.equals(meeting.get("urgent")),
+                "collectMaterials", meeting.get("collect_materials"), "materialTypes", materialTypes,
+                "trackFollowUp", meeting.get("track_follow_up"), "shareAll", Boolean.TRUE.equals(meeting.get("share_all")),
                 "attendees", people.stream().map(person -> Sql.view(person, "id,name,employee_no")).toList(),
                 "materialUserIds", people.stream().filter(person -> Boolean.TRUE.equals(person.get("material_required")))
                         .map(person -> person.get("id")).toList());
