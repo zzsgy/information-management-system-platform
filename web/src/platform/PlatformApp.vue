@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { trackInteractions } from "./interaction";
+import type { MeetingListView } from "./meeting";
 
 import PasswordRecovery from "./PasswordRecovery.vue";
 import AccountMenu from "./AccountMenu.vue";
@@ -81,6 +82,11 @@ const Operations = defineAsyncComponent(() => import("./Operations.vue"));
 const Settings = defineAsyncComponent(() => import("./Settings.vue"));
 /** 当前导航来自 hash，不携带认证凭据。 */
 const route = ref(location.hash.slice(2) || "home");
+const meetingListView = ref<MeetingListView>();
+// 详情页会随路由重新挂载；离开会议模块后，下次从默认分类进入。
+watch([() => profile.value?.user.id, () => route.value.split("?")[0]], ([user, section], [previousUser]) => {
+  if (section !== "meetings" || user !== previousUser) meetingListView.value = undefined;
+});
 /** 窄屏模块选择器与桌面链接共用 hash 导航，因此前进和后退均可恢复模块。 */
 function navigateToModule(event: Event) {
   const moduleCode = (event.currentTarget as HTMLSelectElement).value;
@@ -853,6 +859,7 @@ onUnmounted(() => {
             allowedRoute === 'meetings' || allowedRoute === 'meeting-config'
           "
           :route="allowedRoute === 'meeting-config' ? 'meeting-config' : route"
+          v-model:list-view="meetingListView"
         /><Catalog v-else-if="allowedRoute === 'catalog'" /><DataIntake
           v-else-if="allowedRoute === 'data-intake'"
         /><Imports
