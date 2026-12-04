@@ -625,6 +625,7 @@ onUnmounted(() => {
     :document-id="doc.id"
     :document-name="doc.name"
     :document-folder-id="doc.folderId"
+    :document-collaboration="doc.collaborationEnabled"
     @close="management = false"
     @changed="load"
   />

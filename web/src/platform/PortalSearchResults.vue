@@ -3,7 +3,6 @@ import { onMounted, onUnmounted, reactive } from "vue";
 import Icon from "../preview/PlatformIcon.vue";
 import { api, can, query, type Page } from "./api";
 import type { ArchiveItem } from "./archiveFiles";
-import { recentWeekFilters } from "./listDates";
 import { portalParams, searchSources, type SearchSource } from "./portal";
 
 /** 完整路由变更时页面重新挂载，每个来源独立记录加载状态和可见摘要。 */
@@ -23,7 +22,7 @@ async function load(source: SearchSource) {
   const request = { signal: controller.signal };
   try {
     if (source === "drive") {
-      const filters = { ...params, space: "ALL", ...recentWeekFilters("uploaded") };
+      const filters = { ...params, space: "ALL" };
       const data = await api<Page<{ id: string; name: string; folderName?: string }>>(
         `/drive/documents?${query(filters)}`, request);
       group.items = data.items.map(row => ({ id: row.id, title: row.name, context: row.folderName }));
@@ -83,7 +82,6 @@ onUnmounted(() => controller.abort());
         </ul>
         <p v-else>暂无匹配的{{ source.label }}</p>
         <footer>
-          <small>{{ source.code === "drive" ? "最近一周上传" : "" }}</small>
           <a :href="`#/${source.code}?keyword=${encodeURIComponent(keyword)}`">
             进入{{ source.label }}列表 <Icon name="arrow" :size="15" />
           </a>
@@ -105,6 +103,6 @@ onUnmounted(() => controller.abort());
 .result-group p, .result-group small, .result-group header span { color: var(--text-secondary); }
 .result-group ul { list-style: none; padding: 0; margin: 12px 0; }
 .result-group li { display: grid; gap: 3px; padding: 8px 0; border-top: 1px solid var(--line); }
-.result-group footer { justify-content: space-between; margin-top: auto; padding-top: 12px; border-top: 1px solid var(--line); }
+.result-group footer { justify-content: flex-end; margin-top: auto; padding-top: 12px; border-top: 1px solid var(--line); }
 .result-group a { color: var(--brand-hover); font-weight: 600; }
 </style>
