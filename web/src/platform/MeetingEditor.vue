@@ -10,6 +10,7 @@ import {
   type MaterialKind,
   meetingDateInput,
   meetingInstant,
+  type MeetingCreationSettings,
   type MeetingDetail,
   type MeetingOptions,
   type MeetingPerson,
@@ -18,10 +19,14 @@ import {
 const props = defineProps<{
   options: MeetingOptions;
   detail?: MeetingDetail;
+  defaults?: MeetingCreationSettings;
 }>();
 const emit = defineEmits<{ saved: [id: string]; cancel: [] }>();
 const original = props.detail;
+const defaults = props.defaults;
 const originalRoom = original?.roomId;
+const previousRoomUnavailable = !!defaults?.roomId && !props.options.rooms.some((room) => room.id === defaults.roomId);
+const legacyCollection = original ? original.materialTypes == null : defaults?.materialTypes === null;
 // 下一整分钟是能实际预约的最早时刻，使用北京时间显示。
 const now = ref(Date.now());
 const nextMinute = (time: number) => (Math.floor(time / 60000) + 1) * 60000;
@@ -29,32 +34,33 @@ const startMinimum = computed(() =>
   meetingDateInput(new Date(nextMinute(now.value)).toISOString()),
 );
 const data = reactive({
-  subject: original?.subject ?? "",
-  description: original?.description ?? "",
-  kind: original?.kind ?? "ORDINARY",
-  urgent: original?.urgent ?? false,
+  subject: original?.subject ?? defaults?.subject ?? "",
+  description: original?.description ?? defaults?.description ?? "",
+  kind: original?.kind ?? defaults?.kind ?? "ORDINARY",
+  urgent: original?.urgent ?? defaults?.urgent ?? false,
   startsAt: original ? meetingDateInput(original.startsAt) : startMinimum.value,
   endsAt: original
     ? meetingDateInput(original.endsAt)
     : meetingDateInput(
         new Date(nextMinute(now.value) + 30 * 60000).toISOString(),
       ),
-  roomId: original ? (original.roomId ?? "OTHER") : "",
-  collectMaterials: original?.collectMaterials ?? false,
-  trackFollowUp: original?.trackFollowUp ?? false,
-  shareAll: false,
+  roomId: original ? (original.roomId ?? "OTHER")
+    : defaults && !previousRoomUnavailable ? (defaults.roomId ?? "OTHER") : "",
+  collectMaterials: original?.collectMaterials ?? defaults?.collectMaterials ?? false,
+  trackFollowUp: original?.trackFollowUp ?? defaults?.trackFollowUp ?? false,
+  shareAll: defaults?.shareAll ?? false,
 });
 const attendees = ref<MeetingPerson[]>(
   original?.attendees.filter((a) => !a.materialOnly).map((a) => ({
     id: a.userId,
     name: a.name,
     employeeNo: a.employeeNo,
-  })) ?? [],
+  })) ?? [...(defaults?.attendees ?? [])],
 );
-const materialTypes = ref<MaterialKind[]>([]);
+const materialTypes = ref<MaterialKind[]>([...(defaults?.materialTypes ?? [])]);
 const materialUsers = ref(
   original?.attendees.filter((a) => a.materialRequired).map((a) => a.userId) ??
-    [],
+    [...(defaults?.materialUserIds ?? [])],
 );
 const busy = ref(false),
   error = ref("");
@@ -141,7 +147,7 @@ async function save() {
                 description: data.description,
                 kind: data.kind,
                 urgent: data.urgent,
-                materialTypes: materialTypes.value,
+                ...(legacyCollection ? { collectMaterials: data.collectMaterials } : { materialTypes: materialTypes.value }),
                 trackFollowUp: data.trackFollowUp,
                 shareAll: data.shareAll,
               },
@@ -250,6 +256,7 @@ async function save() {
                 </option>
                 <option value="OTHER">其他地点</option>
               </select>
+              <small v-if="previousRoomUnavailable && !data.roomId">原会议室已停用，请重新选择。</small>
             </label>
             <RichTextEditor
               v-if="!original || data.roomId === 'OTHER'"
@@ -267,7 +274,11 @@ async function save() {
         >
           <h3>会议流程</h3>
           <div v-if="!original" class="booking-options">
+            <label v-if="legacyCollection && data.kind === 'ORDINARY'" class="booking-check">
+              <input v-model="data.collectMaterials" type="checkbox" />征集会前汇报或议题
+            </label>
             <template
+              v-else-if="!legacyCollection"
               v-for="(label, kind) in materialLabels"
               :key="kind"
             >
@@ -328,8 +339,7 @@ async function save() {
               </div>
               <label
                 v-if="
-                  original &&
-                  original.materialTypes == null &&
+                  legacyCollection &&
                   data.kind === 'ORDINARY' &&
                   data.collectMaterials
                 "
