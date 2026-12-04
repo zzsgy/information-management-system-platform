@@ -42,6 +42,8 @@ export interface MeetingSummary {
   roomName: string;
   state: string;
 }
+/** 供发起人辨认配置来源的会议摘要。 */
+export type MeetingCreationSource = Pick<MeetingSummary, "id" | "subject" | "kind" | "startsAt">;
 /** 在会议列表与详情之间往返时保留已应用的筛选和页码。 */
 export interface MeetingListView {
   tab: string;

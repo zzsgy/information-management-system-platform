@@ -7,6 +7,7 @@ import EmptyState from "./EmptyState.vue";
 import ListFilters, { type ListFilterField } from "./ListFilters.vue";
 import MeetingPermissionSettings from "./MeetingPermissionSettings.vue";
 import MeetingEditor from "./MeetingEditor.vue";
+import MeetingCreationSourcePicker from "./MeetingCreationSourcePicker.vue";
 import MeetingMaterialSummary from "./MeetingMaterialSummary.vue";
 import MeetingMaterialForm from "./MeetingMaterialForm.vue";
 import MeetingNarrativeView from "./MeetingNarrativeView.vue";
@@ -28,6 +29,7 @@ import {
   type MaterialKind,
   meetingStates,
   type MeetingCreationSettings,
+  type MeetingCreationSource,
   type MeetingDetail,
   type MeetingItem,
   type MeetingListView,
@@ -115,15 +117,13 @@ const params = computed(
 const meetingId = computed(() => params.value.get("id") ?? "");
 const itemId = computed(() => params.value.get("item") ?? "");
 const creating = computed(() => !meetingId.value && !itemId.value && params.value.get("new") === "1");
-const reuseCandidate = ref<MeetingCreationSettings>();
+const creationSources = ref<Page<MeetingCreationSource>>();
 const creationDefaults = ref<MeetingCreationSettings>();
-const reuseDialog = useTemplateRef<HTMLDialogElement>("reuseDialog");
-watch(reuseDialog, (dialog) => dialog?.showModal(), { flush: "post" });
 
-/** 两个选择均继续新建，只有确认沿用时才预填。 */
-function chooseCreationSettings(reuse: boolean) {
-  creationDefaults.value = reuse ? reuseCandidate.value : undefined;
-  reuseCandidate.value = undefined;
+/** 关闭来源选择时，用已确认的配置或空白表单继续新建。 */
+function chooseCreationSettings(settings?: MeetingCreationSettings) {
+  creationDefaults.value = settings;
+  creationSources.value = undefined;
 }
 
 /** 配置页只由管理中心进入，会议室接口仍按现有管理权限鉴权。 */
@@ -305,7 +305,7 @@ watch(
     editor.value = cancelling.value = decline.value = returning.value = false;
     detail.value = undefined;
     item.value = undefined;
-    reuseCandidate.value = creationDefaults.value = undefined;
+    creationSources.value = creationDefaults.value = undefined;
     loading.value = true;
     results.value = undefined;
     try {
@@ -314,8 +314,8 @@ watch(
       if (!current) return;
       options.value = currentOptions;
       if (creating.value && currentOptions.canCreate) {
-        const previous = await api<MeetingCreationSettings | null>("/meetings/latest-settings");
-        if (current) reuseCandidate.value = previous ?? undefined;
+        const sources = await api<Page<MeetingCreationSource>>("/meetings/creation-sources");
+        if (current && sources.items.length) creationSources.value = sources;
       } else if (showingList.value) {
         const { tab, filters, page } = listView.value;
         const params = query({ ...filters, tab, page });
@@ -553,24 +553,13 @@ function replyLabel(reply?: string) {
     >
       {{ error }}
     </p>
-    <dialog v-if="creating && reuseCandidate" ref="reuseDialog" class="form-dialog flow-dialog"
-      aria-labelledby="reuse-meeting-title" @cancel.prevent="chooseCreationSettings(false)">
-      <div class="flow-dialog-shell">
-        <header class="flow-dialog-header">
-          <span class="flow-dialog-icon" aria-hidden="true"><Icon name="calendar" :size="22" /></span>
-          <h2 id="reuse-meeting-title">沿用上次会议配置？</h2>
-        </header>
-        <div class="flow-dialog-body">
-          <p>上次会议为「{{ reuseCandidate.subject }}」。可以沿用说明、受邀员工和会议流程等设置，时间重新选择。</p>
-        </div>
-        <footer class="flow-dialog-footer">
-          <button type="button" class="secondary" @click="chooseCreationSettings(false)">从空白开始</button>
-          <button type="button" class="primary" @click="chooseCreationSettings(true)">沿用配置</button>
-        </footer>
-      </div>
-    </dialog>
+    <MeetingCreationSourcePicker
+      v-if="creating && creationSources"
+      :initial-page="creationSources"
+      @choose="chooseCreationSettings"
+    />
     <MeetingEditor
-      v-if="options && ((creating && options.canCreate && !loading && !reuseCandidate) || editor)"
+      v-if="options && ((creating && options.canCreate && !loading && !creationSources) || editor)"
       :key="detail?.id ?? 'new'"
       :detail="detail"
       :options="options"
