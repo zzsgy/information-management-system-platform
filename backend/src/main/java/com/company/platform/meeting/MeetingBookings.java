@@ -113,17 +113,30 @@ public class MeetingBookings {
                 "room_name,starts_at,ends_at,state,meeting_id,subject,participant_count")).toList());
     }
 
-    /** 先限制可见范围，再计算分页数量。 */
+    /** 分类、筛选和分页共用详情的状态与可见范围；省略分类时兼容原列表接口。 */
     public Map<String, Object> list(Actor actor, Map<String, String> query) {
-        Inputs.only(query, "page", "pageSize");
+        Inputs.only(query, "page", "pageSize", "tab", "subject", "kind", "urgent", "meetingFrom", "meetingTo");
         int page = Inputs.integer(query.get("page"), 1, 1, 100000);
         int size = Inputs.integer(query.get("pageSize"), 10, 1, 100);
-        boolean generalManager = generalManager(actor.userId());
-        long total = db.count("SELECT count(*) FROM portal.meeting_booking m WHERE " + VISIBLE,
-                actor.userId(), generalManager, actor.userId());
-        var rows = db.rows(VIEW.formatted("m.id,m.subject,m.kind,m.urgent,m.starts_at,m.ends_at") + " WHERE " + VISIBLE + """
-                 ORDER BY (m.starts_at<=CURRENT_TIMESTAMP), m.starts_at DESC, m.id LIMIT ? OFFSET ?
-                """, actor.userId(), generalManager, actor.userId(), size, (page - 1) * size);
+        var args = new ArrayList<Object>(List.of(actor.userId(), generalManager(actor.userId()), actor.userId()));
+        var filters = new ListConditions(query, args).contains("subject", "subject")
+                .choice("kind", "kind", "ORDINARY", "WEEKLY").flag("urgent", "urgent").dates("meeting", "starts_at");
+        String tab = query.getOrDefault("tab", "ALL");
+        String visible = VIEW.formatted("m.id,m.subject,m.kind,m.urgent,m.starts_at,m.ends_at") + " WHERE " + VISIBLE;
+        String source = " FROM (" + visible + ") meetings WHERE true";
+        String order = "(starts_at<=CURRENT_TIMESTAMP), starts_at DESC, id";
+        if ("CURRENT".equals(tab)) {
+            source += " AND state IN ('SCHEDULED','IN_PROGRESS')";
+            // 进行中优先，其次是最近即将召开的预约，已过预约时间但尚未开场的会议排在后面。
+            order = "(state='IN_PROGRESS') DESC, CASE WHEN state='SCHEDULED' AND starts_at>=CURRENT_TIMESTAMP THEN starts_at END ASC NULLS LAST, starts_at DESC, id";
+        } else if (!"ALL".equals(tab)) {
+            filters.choice("tab", "state", "FOLLOW_UP", "AWAITING_MINUTES", "CLOSED", "CANCELLED");
+        }
+        source += filters.sql();
+        long total = db.count("SELECT count(*)" + source, args.toArray());
+        args.add(size);
+        args.add((page - 1) * size);
+        var rows = db.rows("SELECT *" + source + " ORDER BY " + order + " LIMIT ? OFFSET ?", args.toArray());
         return Sql.map("items", rows.stream().map(row -> Sql.view(row, SUMMARY)).toList(),
                 "page", page, "pageSize", size, "total", total, "hasNext", (long) page * size < total);
     }

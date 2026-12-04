@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, inject, nextTick, ref, useTemplateRef, watch } from "vue";
-import { api, profile, type Page } from "./api";
+import { api, profile, query, type Page } from "./api";
 import { portalTime } from "./portal";
 import Icon from "../preview/PlatformIcon.vue";
 import EmptyState from "./EmptyState.vue";
+import ListFilters, { type ListFilterField } from "./ListFilters.vue";
 import MeetingPermissionSettings from "./MeetingPermissionSettings.vue";
 import MeetingEditor from "./MeetingEditor.vue";
 import MeetingMaterialSummary from "./MeetingMaterialSummary.vue";
@@ -28,6 +29,7 @@ import {
   meetingStates,
   type MeetingDetail,
   type MeetingItem,
+  type MeetingListView,
   type MeetingMaterial,
   type MeetingOptions,
   type MeetingRoom,
@@ -38,6 +40,20 @@ const props = defineProps<{ route: string }>();
 const inform = inject<(message: string) => void>("inform")!;
 const options = ref<MeetingOptions>();
 const results = ref<Page<MeetingSummary>>();
+const meetingTabs = [
+  { key: "CURRENT", label: "当前会议" },
+  ...["FOLLOW_UP", "AWAITING_MINUTES", "CLOSED", "CANCELLED"].map(key => ({ key, label: meetingStates[key] })),
+  { key: "ALL", label: "全部会议" },
+];
+const listView = defineModel<MeetingListView>("listView", {
+  default: () => ({ tab: "CURRENT", filters: {}, page: 1 }),
+});
+const filterFields: ListFilterField[] = [
+  { key: "subject", label: "会议名称", placeholder: "搜索会议名称" },
+  { key: "meeting", label: "会议日期", type: "date" },
+  { key: "kind", label: "会议类型", options: { ORDINARY: "普通会议", WEEKLY: "周会" } },
+  { key: "urgent", label: "紧急程度", options: { true: "紧急", false: "非紧急" } },
+];
 const detail = ref<MeetingDetail>();
 const item = ref<MeetingItem>();
 const rooms = ref<MeetingRoom[]>([]);
@@ -46,8 +62,7 @@ const error = ref(""),
   busy = ref(false);
 const editor = ref(false),
   cancelling = ref(false);
-const page = ref(1),
-  reason = ref(""),
+const reason = ref(""),
   replyReason = ref("");
 const decline = ref(false),
   replyError = ref(""),
@@ -101,6 +116,15 @@ const itemId = computed(() => params.value.get("item") ?? "");
 const creating = computed(() => !meetingId.value && !itemId.value && params.value.get("new") === "1");
 /** 配置页只由管理中心进入，会议室接口仍按现有管理权限鉴权。 */
 const configuring = computed(() => props.route === "meeting-config");
+const showingList = computed(() => !creating.value && !meetingId.value && !itemId.value && !configuring.value);
+
+function selectTab(tab: string) {
+  if (listView.value.tab !== tab) listView.value = { ...listView.value, tab, page: 1 };
+}
+
+function applyFilters(filters: Record<string, string>) {
+  listView.value = { ...listView.value, filters, page: 1 };
+}
 const roomDialog = ref<HTMLDialogElement>();
 const roomEditing = ref(false);
 watch(roomDialog, (dialog) => dialog?.showModal(), { flush: "post" });
@@ -198,10 +222,6 @@ async function refresh() {
     rooms.value = (
       await api<{ items: MeetingRoom[] }>("/admin/meetings/rooms")
     ).items;
-  } else {
-    results.value = await api<Page<MeetingSummary>>(
-      "/meetings?page=" + page.value,
-    );
   }
 }
 
@@ -221,7 +241,7 @@ function openLinkedCoordination(key: string) {
 
 /** 同一会议页承接工作台和消息跳转。换路由时清除上一个业务对象的表单。 */
 watch(
-  [() => props.route, page],
+  [() => props.route, listView],
   async (_, __, onCleanup) => {
     let current = true;
     onCleanup(() => {
@@ -232,10 +252,20 @@ watch(
     detail.value = undefined;
     item.value = undefined;
     loading.value = true;
+    results.value = undefined;
     try {
       options.value ??= await api<MeetingOptions>("/meetings/options");
       if (!current) return;
-      if (current && !creating.value) await refresh();
+      if (showingList.value) {
+        const { tab, filters, page } = listView.value;
+        const params = query({ ...filters, tab, page });
+        const result = await api<Page<MeetingSummary>>("/meetings?" + params);
+        // 快速切换分类时，只展示最后一次查询的列表与总数。
+        if (current) {
+          if (!result.items.length && page > 1) listView.value = { ...listView.value, page: 1 };
+          else results.value = result;
+        }
+      } else if (!creating.value) await refresh();
     } catch (e) {
       if (current) error.value = (e as Error).message;
     } finally {
@@ -288,6 +318,7 @@ async function act(
 }
 
 function saved() {
+  if (creating.value) listView.value = { tab: "CURRENT", filters: {}, page: 1 };
   finishMeetingAction(meetingId.value ? "会议安排已保存" : "会议已发布");
 }
 
@@ -471,7 +502,7 @@ function replyLabel(reply?: string) {
       @cancel="cancelEditor"
     />
 
-    <p v-if="loading" role="status">加载中</p>
+    <p v-if="loading && !showingList" role="status">加载中</p>
     <p v-else-if="creating && options && !options.canCreate" role="alert">你没有发起会议的权限。<a href="#/meetings">返回会议列表</a></p>
 
     <section v-else-if="configuring" class="room-panel" aria-label="会议室列表">
@@ -602,25 +633,32 @@ function replyLabel(reply?: string) {
     </template>
 
     <section
-      v-else-if="!creating && !meetingId && !itemId && !configuring && results"
+      v-else-if="showingList"
       class="room-panel booking-list"
       aria-label="我的会议"
     >
       <header class="room-panel-head booking-list-head">
         <h2>我的会议</h2>
         <MeetingIncompleteExport />
-        <span v-if="results.total" class="booking-count"
+        <span v-if="results" class="booking-count" aria-live="polite"
           >共 {{ results.total }} 场</span
         >
       </header>
+      <div class="section-tabs booking-tabs" role="group" aria-label="会议分类">
+        <button v-for="tab in meetingTabs" :key="tab.key" type="button"
+          :class="{ active: listView.tab === tab.key }" :aria-pressed="listView.tab === tab.key"
+          @click="selectTab(tab.key)">{{ tab.label }}</button>
+      </div>
+      <ListFilters :fields="filterFields" :values="listView.filters" :busy="loading" @apply="applyFilters" />
       <p
         v-if="options?.canCreate && !options.rooms.length"
         class="booking-list-note"
       >
         可选择其他地点，并在会议说明中填写具体位置。
       </p>
+      <p v-if="loading" class="booking-list-note" role="status">加载中</p>
       <a
-        v-for="meeting in results.items"
+        v-for="meeting in results?.items"
         :key="meeting.id"
         class="booking-row"
         :href="'#/meetings?id=' + meeting.id"
@@ -657,27 +695,27 @@ function replyLabel(reply?: string) {
         />
       </a>
       <EmptyState
-        v-if="!results.items.length"
+        v-if="results && !results.items.length"
         icon="calendar"
-        title="暂无会议"
-        hint="你发起和受邀的会议会显示在这里。"
+        title="没有符合条件的会议"
+        hint="可切换会议分类或调整筛选条件。"
       />
       <nav
-        v-if="results.total"
+        v-if="results?.total"
         class="meeting-actions booking-list-footer"
         aria-label="会议列表分页"
       >
         <button
           class="secondary"
-          @click="refresh().catch((e) => (error = e.message))"
+          @click="listView = { ...listView }"
         >
           刷新
         </button>
-        <span>第 {{ page }} 页</span>
-        <button class="secondary" :disabled="page <= 1" @click="page--">
+        <span>第 {{ listView.page }} 页</span>
+        <button class="secondary" :disabled="listView.page <= 1" @click="listView = { ...listView, page: listView.page - 1 }">
           上一页
         </button>
-        <button class="secondary" :disabled="!results.hasNext" @click="page++">
+        <button class="secondary" :disabled="!results.hasNext" @click="listView = { ...listView, page: listView.page + 1 }">
           下一页
         </button>
       </nav>
@@ -1266,6 +1304,14 @@ function replyLabel(reply?: string) {
   border-bottom: 1px solid var(--line);
   justify-content: space-between;
   flex-wrap: wrap;
+}
+.booking-tabs {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+}
+.booking-tabs button {
+  flex: 0 0 auto;
+  white-space: nowrap;
 }
 .booking-count,
 .booking-list-note {

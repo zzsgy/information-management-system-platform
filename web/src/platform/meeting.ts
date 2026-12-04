@@ -28,6 +28,12 @@ export interface MeetingSummary {
   roomName: string;
   state: string;
 }
+/** 在会议列表与详情之间往返时保留已应用的筛选和页码。 */
+export interface MeetingListView {
+  tab: string;
+  filters: Record<string, string>;
+  page: number;
+}
 export interface MeetingAttendee {
   /** 受邀记录 ID，用于定位协调事项的发起人。 */
   id?: string;

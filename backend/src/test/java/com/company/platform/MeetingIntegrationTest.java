@@ -67,6 +67,50 @@ class MeetingIntegrationTest {
         roomB = bookings.saveRoom(admin, null, request(), Map.of("name", "隔离会议室 B " + request()));
     }
 
+    /** 同一会议流转后只出现在对应分类；当前会议先排正在开，再按预约时间排序。 */
+    @Test
+    void listFollowsLifecycleAndPaginatesWithinVisibleMatches() {
+        LocalDate day = LocalDate.now(ZoneId.of("Asia/Shanghai")).plusDays(3);
+        Instant midnight = day.atStartOfDay(ZoneId.of("Asia/Shanghai")).toInstant();
+        var live = meeting(roomA, midnight.minusSeconds(3600), employee);
+        live.put("trackFollowUp", true);
+        UUID running = bookings.create(organizer, request(), live);
+        UUID late = bookings.create(organizer, request(), meeting(roomA, midnight.plusSeconds(7200), employee));
+        var near = meeting(roomA, midnight, employee);
+        near.put("subject", "进度 A_50%");
+        UUID soon = bookings.create(organizer, request(), near);
+        UUID cancelled = bookings.create(organizer, request(), meeting(roomA, midnight.plusSeconds(14400), employee));
+        bookings.cancel(organizer, cancelled, request(), Map.of("reason", "取消验收"));
+        bookings.start(organizer, running, request());
+
+        var first = bookings.list(employee, Map.of("tab", "CURRENT", "pageSize", "2"));
+        assertEquals(List.of(running, soon), values(first, "items").stream().map(row -> row.get("id")).toList());
+        assertEquals(3L, first.get("total"));
+        assertEquals(true, first.get("hasNext"));
+        var second = bookings.list(employee, Map.of("tab", "CURRENT", "page", "2", "pageSize", "2"));
+        assertEquals(late, values(second, "items").getFirst().get("id"));
+        assertEquals(false, second.get("hasNext"));
+        assertEquals(0L, bookings.list(outsider, Map.of("tab", "ALL")).get("total"));
+        assertEquals(4L, bookings.list(employee, Map.of()).get("total"));
+        var filtered = Map.of("tab", "ALL", "subject", "a_50%", "meetingFrom", day.toString(),
+                "meetingTo", day.toString(), "kind", "ORDINARY", "urgent", "false");
+        assertEquals(soon, values(bookings.list(employee, filtered), "items").getFirst().get("id"));
+        assertEquals(3L, bookings.list(employee, Map.of("meetingFrom", day.toString(), "meetingTo", day.toString())).get("total"));
+        assertEquals(0L, bookings.list(employee, Map.of("urgent", "true")).get("total"));
+        assertEquals(0L, bookings.list(employee, Map.of("kind", "WEEKLY")).get("total"));
+        assertEquals(cancelled, values(bookings.list(employee, Map.of("tab", "CANCELLED")), "items").getFirst().get("id"));
+        assertThrows(ApiFault.class, () -> bookings.list(employee, Map.of("tab", "PENDING")));
+        assertThrows(ApiFault.class, () -> bookings.list(employee, Map.of("meetingFrom", day.plusDays(1).toString(), "meetingTo", day.toString())));
+
+        bookings.end(organizer, running, request());
+        assertEquals(running, values(bookings.list(employee, Map.of("tab", "AWAITING_MINUTES")), "items").getFirst().get("id"));
+        followUp.saveMinutes(organizer, running, request(), 3, Map.of("publish", true, "decisions", "纪要已核对"));
+        assertEquals(running, values(bookings.list(employee, Map.of("tab", "FOLLOW_UP")), "items").getFirst().get("id"));
+        followUp.close(organizer, running, request());
+        assertEquals(running, values(bookings.list(employee, Map.of("tab", "CLOSED")), "items").getFirst().get("id"));
+        assertEquals(2L, bookings.list(employee, Map.of("tab", "CURRENT")).get("total"));
+    }
+
     /** 次日工作台仍显示跨午夜的房间占用，会议主题和详情链接只提供给可读人。 */
     @Test
     void roomScheduleShowsOccupiedSlotsWithoutExposingPrivateMeetings() {
