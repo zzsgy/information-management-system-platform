@@ -223,29 +223,17 @@ async function prepare(documentCount = 3, participants = []) {
 async function openEditor(page, id) {
   const detail = page.getByRole("dialog", { name: "文件详情", exact: true });
   if (await detail.isVisible())
-    await detail.getByRole("button", { name: "关闭", exact: true }).click();
-  await page.getByRole("button", { name: "企业公盘", exact: true }).click();
-  let folder;
-  for (let n = 1; n <= 10; n++) {
-    const data = await get(page, "/drive/folders?page=" + n);
-    folder = data.items.find((item) => item.id === fixture.folderId);
-    if (folder) break;
-    assert.ok(data.hasNext);
-    await page
-      .getByRole("button", { name: "加载更多目录", exact: true })
-      .click();
-  }
-  assert.ok(folder);
-  await page
-    .getByRole("button", { name: folder.name + " ›", exact: true })
-    .click();
+    await detail.getByRole("button", { name: "关闭文件详情", exact: true }).click();
   const doc = await get(page, "/drive/documents/" + id);
-  await page.getByRole("button", { name: doc.name, exact: true }).click();
+  // 与工作台使用同一检索入口，按本轮唯一的样本名称定位文件行。
+  await page.goto(new URL("#/drive?keyword=" + encodeURIComponent(doc.name), page.url()).href);
+  const row = page.getByRole("row").filter({ has: page.getByText(doc.name, { exact: true }) });
+  await row.getByRole("button", { name: "详情", exact: true }).click();
   const pending = page.waitForResponse(
     (r) =>
       r.url().endsWith("/edit-sessions") && r.request().method() === "POST",
   );
-  await page.getByRole("button", { name: "在线编辑", exact: true }).click();
+  await detail.getByRole("button", { name: "在线编辑", exact: true }).click();
   const response = await pending;
   assert.ok(response.ok());
   const opened = (await response.json()).data;
