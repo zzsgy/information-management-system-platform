@@ -111,6 +111,48 @@ class MeetingIntegrationTest {
         assertEquals(2L, bookings.list(employee, Map.of("tab", "CURRENT")).get("total"));
     }
 
+    /** 沿用最近创建的本人会议，仅返回后来仍可用的配置和邀请名单。 */
+    @Test
+    void latestSettingsReuseOnlyTheOrganizersMostRecentBooking() {
+        Instant next = Instant.now().plusSeconds(3600);
+        UUID older = bookings.create(organizer, request(), meeting(roomA, next.plusSeconds(7200), employee));
+        var last = meeting(roomA, next, employee);
+        var inactive = person();
+        last.putAll(Map.of("subject", "上次会议", "description", "核对例会资料",
+                "attendeeIds", List.of(employee.userId().toString(), inactive.userId().toString()),
+                "materialTypes", List.of("REPORT", "WEEKLY_PLAN", "COORDINATION"),
+                "trackFollowUp", true, "shareAll", true));
+        UUID id = bookings.create(organizer, request(), last);
+        db.update("UPDATE portal.meeting_booking SET created_at=created_at-interval '1 day' WHERE id=?", older);
+        bookings.reply(employee, id, request(), Map.of("decision", "DECLINED", "reason", "另有安排"));
+        db.update("UPDATE portal.meeting_attendee SET removed_at=CURRENT_TIMESTAMP WHERE meeting_id=? AND user_id=?",
+                id, inactive.userId());
+        assertNull(bookings.latestSettings(employee));
+
+        var settings = bookings.latestSettings(organizer);
+        assertEquals("上次会议", settings.get("subject"));
+        assertEquals("核对例会资料", settings.get("description"));
+        assertEquals(roomA, settings.get("roomId"));
+        assertEquals(true, settings.get("trackFollowUp"));
+        assertEquals(true, settings.get("shareAll"));
+        assertEquals(last.get("materialTypes"), settings.get("materialTypes"));
+        assertFalse(settings.containsKey("startsAt"));
+        assertFalse(settings.containsKey("endsAt"));
+        var people = values(settings, "attendees");
+        assertEquals(List.of(employee.userId()), people.stream().map(person -> person.get("id")).toList());
+        assertFalse(people.getFirst().containsKey("reply"));
+
+        var legacy = meeting(roomB, next.plusSeconds(3600), employee);
+        legacy.put("collectMaterials", true);
+        legacy.put("materialUserIds", List.of(employee.userId().toString()));
+        UUID legacyId = bookings.create(organizer, request(), legacy);
+        db.update("UPDATE portal.meeting_booking SET created_at=created_at+interval '1 second' WHERE id=?", legacyId);
+        var legacySettings = bookings.latestSettings(organizer);
+        assertNull(legacySettings.get("materialTypes"));
+        assertEquals(true, legacySettings.get("collectMaterials"));
+        assertEquals(List.of(employee.userId()), legacySettings.get("materialUserIds"));
+    }
+
     /** 次日工作台仍显示跨午夜的房间占用，会议主题和详情链接只提供给可读人。 */
     @Test
     void roomScheduleShowsOccupiedSlotsWithoutExposingPrivateMeetings() {
@@ -1102,7 +1144,12 @@ class MeetingIntegrationTest {
         followUp.saveMinutes(organizer, id, request(), version + 1, minutes);
 
         var group = values(bookings.detail(employee, id), "items").getFirst();
-        assertEquals(1, values(bookings.detail(organizer, id), "items").size());
+        var published = bookings.detail(organizer, id);
+        var assigned = values(published, "items");
+        assertEquals(1, assigned.size());
+        assertEquals(List.of("PENDING", "PENDING"), values(assigned.getFirst(), "trackers").stream()
+                .map(tracker -> tracker.get("state")).toList());
+        assertFalse(((Map<?, ?>) published.get("minutes")).containsKey("items"));
         UUID personal = (UUID) group.get("id");
         var other = values(group, "trackers").stream().filter(row -> outsider.userId().equals(row.get("assigneeId")))
                 .findFirst().orElseThrow();
@@ -1111,7 +1158,15 @@ class MeetingIntegrationTest {
         assertEquals(false, other.get("canOpen"));
         assertEquals(404, assertThrows(ApiFault.class, () -> followUp.item(employee, restricted)).status);
         assertEquals("PENDING", attendeeTask(outsider, "#/meetings?item=" + restricted).get("state"));
+        assertEquals(403, assertThrows(ApiFault.class, () -> followUp.remind(outsider, restricted, request())).status);
+        followUp.remind(organizer, restricted, request());
+        var reminder = values(portal.inbox(outsider, Map.of()), "items").stream()
+                .filter(message -> "MEETING_ITEM_REMINDER".equals(message.get("kind"))).findFirst().orElseThrow();
+        assertEquals("#/meetings?item=" + restricted, portal.readMessage(outsider, (UUID) reminder.get("id")).get("entry"));
+        assertFalse(values(portal.inbox(employee, Map.of()), "items").stream()
+                .anyMatch(message -> "MEETING_ITEM_REMINDER".equals(message.get("kind"))));
         followUp.feedback(employee, personal, request(), Map.of("feedback", "已检查接线"));
+        assertEquals(409, assertThrows(ApiFault.class, () -> followUp.remind(organizer, personal, request())).status);
         followUp.review(organizer, personal, request(), Map.of("decision", "CONFIRMED"));
         assertEquals("PENDING", followUp.item(outsider, restricted).get("state"));
 
@@ -1120,6 +1175,9 @@ class MeetingIntegrationTest {
         followUp.reviseItem(organizer, personal, request(), task);
         assertEquals("CONFIRMED", followUp.item(employee, personal).get("state"));
         assertEquals(404, assertThrows(ApiFault.class, () -> followUp.item(outsider, restricted)).status);
+        assertEquals(404, assertThrows(ApiFault.class, () -> followUp.remind(organizer, restricted, request())).status);
+        assertEquals(restricted, values(bookings.detail(organizer, id), "withdrawnItems").getFirst().get("id"));
+        assertFalse(bookings.detail(employee, id).containsKey("withdrawnItems"));
         UUID replacementItem = (UUID) db.required("SELECT id FROM portal.meeting_item WHERE meeting_id=? AND assignee_id=?",
                 id, replacement.userId()).get("id");
         followUp.feedback(replacement, replacementItem, request(), Map.of("feedback", "已检查外观"));

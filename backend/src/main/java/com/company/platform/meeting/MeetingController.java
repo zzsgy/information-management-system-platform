@@ -43,6 +43,12 @@ public class MeetingController {
         return ok(bookings.options(actor(r)), r);
     }
 
+    /** 返回本人最近发起的会议设置，无记录返回 null，在职员工校验失败返回 403。 */
+    @GetMapping("/meetings/latest-settings")
+    public Map<String, Object> latestSettings(HttpServletRequest r) {
+        return ok(bookings.latestSettings(actor(r)), r);
+    }
+
     /** 按北京时间的日历日期获取首页会议室占用，日期缺失或格式错误由参数绑定拒绝。 */
     @GetMapping("/meetings/room-schedule")
     public Map<String, Object> roomSchedule(
@@ -238,6 +244,14 @@ public class MeetingController {
     public Map<String, Object> feedback(@PathVariable String id, @RequestBody Map<String, Object> body, HttpServletRequest r) {
         UUID item = Inputs.uuid(id);
         followUp.feedback(actor(r), item, ApiController.requestId(r), body);
+        return saved(item, r);
+    }
+
+    /** 发起人可催办未反馈或待补充的有效分派，状态已变更时返回 409。 */
+    @PostMapping("/meetings/items/{id}/remind")
+    public Map<String, Object> remind(@PathVariable String id, HttpServletRequest r) {
+        UUID item = Inputs.uuid(id);
+        followUp.remind(actor(r), item, ApiController.requestId(r));
         return saved(item, r);
     }
 

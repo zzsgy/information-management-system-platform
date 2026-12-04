@@ -21,6 +21,8 @@ public class MeetingBookings {
     private static final String SUMMARY = "id,subject,kind,urgent,starts_at,ends_at,room_name,state";
     private static final String PEOPLE = "id,name,employee_no,department_id";
     private static final String ACTIVE_EMPLOYEE = "status='ACTIVE' AND NOT it_shared_account";
+    /** 新会议表单可用的会前征集项。 */
+    private static final List<String> CREATE_MATERIAL_TYPES = List.of("REPORT", "WEEKLY_PLAN", "COORDINATION");
     /** 列表和详情共用状态计算，列表仅选择摘要字段，避免读取纪要及现场笔记。 */
     private static final String VIEW = """
             SELECT %s, COALESCE(r.name, '其他地点') AS room_name,
@@ -81,6 +83,37 @@ public class MeetingBookings {
                 "departments", db.rows("SELECT id,name FROM iam.department WHERE status='ACTIVE' ORDER BY sort_order,name,id"),
                 "canCreate", isEmployee(actor.userId()), "canWeekly", actor.actions().contains(WEEKLY),
                 "canUrgent", actor.actions().contains(URGENT), "canManageRooms", actor.systemAdministrator());
+    }
+
+    /** 在职发起人读取最近创建的本人会议配置，仅包含可用于新建的字段。 */
+    @Transactional(readOnly = true, isolation = org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
+    public Map<String, Object> latestSettings(Actor actor) {
+        employee(actor.userId());
+        var last = db.one("""
+                SELECT m.id,m.subject,m.description,m.room_id,m.kind,m.urgent,m.collect_materials,
+                       m.material_types,m.track_follow_up,m.share_all
+                FROM portal.meeting_booking m
+                WHERE m.organizer_id=? AND NOT EXISTS (
+                    SELECT 1 FROM iam.departure_work_handover h WHERE h.work_type='MEETING' AND h.object_id=m.id)
+                ORDER BY m.created_at DESC,m.id DESC LIMIT 1
+                """, actor.userId());
+        if (last == null) return null;
+        var people = db.rows("""
+                SELECT u.id,u.name,u.employee_no,a.material_required
+                FROM portal.meeting_attendee a JOIN iam.user_account u ON u.id=a.user_id
+                WHERE a.meeting_id=? AND a.removed_at IS NULL AND NOT a.material_only AND u.id<>? AND %s
+                ORDER BY u.name,u.id
+                """.formatted(ACTIVE_EMPLOYEE), last.get("id"), actor.userId());
+        var materialTypes = last.get("material_types") instanceof List<?> types
+                ? types.stream().filter(CREATE_MATERIAL_TYPES::contains).toList() : null;
+        return Sql.map("subject", last.get("subject"), "description", last.get("description"), "roomId", last.get("room_id"),
+                "kind", actor.actions().contains(WEEKLY) ? last.get("kind") : "ORDINARY",
+                "urgent", actor.actions().contains(URGENT) && Boolean.TRUE.equals(last.get("urgent")),
+                "collectMaterials", last.get("collect_materials"), "materialTypes", materialTypes,
+                "trackFollowUp", last.get("track_follow_up"), "shareAll", Boolean.TRUE.equals(last.get("share_all")),
+                "attendees", people.stream().map(person -> Sql.view(person, "id,name,employee_no")).toList(),
+                "materialUserIds", people.stream().filter(person -> Boolean.TRUE.equals(person.get("material_required")))
+                        .map(person -> person.get("id")).toList());
     }
 
     /** 已登录用户可查看物理会议室的时段，会议标识、主题和人数仍按会议详情的可见性给出。 */
@@ -226,6 +259,15 @@ public class MeetingBookings {
             result.put("decisionSuggestion", draftDecisions(row, null));
         result.put("minutes", minutes);
         result.put("items", published ? followUpItems(id, actor.userId(), full, legacy) : List.of());
+        if (organizer && published) {
+            // 原通知可能仍可查阅，撤回的分派单独显示，避免被误认为从未分派。
+            result.put("withdrawnItems", db.rows("""
+                    SELECT i.id,i.content,u.name AS assignee_name,i.due_at,i.state
+                    FROM portal.meeting_item i JOIN iam.user_account u ON u.id=i.assignee_id
+                    WHERE i.meeting_id=? AND i.removed_at IS NOT NULL
+                    ORDER BY i.removed_at DESC,i.id
+                    """, id).stream().map(item -> Sql.view(item, "id,content,assignee_name,due_at,state")).toList());
+        }
         return result;
     }
 
@@ -265,11 +307,11 @@ public class MeetingBookings {
         boolean urgent = flag(body, "urgent", false);
         Set<String> types = null;
         if (body.containsKey("materialTypes")) {
-            if (!(body.get("materialTypes") instanceof List<?> values) || values.size()>3)
+            if (!(body.get("materialTypes") instanceof List<?> values) || values.size() > CREATE_MATERIAL_TYPES.size())
                 throw ApiFault.invalid("请选择有效的会前材料类型");
             types = new LinkedHashSet<>();
             for (Object value : values)
-                if (!types.add(Inputs.choice(value, "REPORT", "WEEKLY_PLAN", "COORDINATION")))
+                if (!types.add(Inputs.choice(value, CREATE_MATERIAL_TYPES.toArray(String[]::new))))
                     throw ApiFault.invalid("会前材料类型不能重复");
         }
         boolean collect = weekly || (types == null ? flag(body, "collectMaterials", false) : !types.isEmpty());

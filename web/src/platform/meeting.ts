@@ -18,6 +18,20 @@ export interface MeetingOptions {
   canUrgent: boolean;
   canManageRooms: boolean;
 }
+/** 沿用设置只包含能预填新预约的字段，不含时间和旧会议状态。 */
+export interface MeetingCreationSettings {
+  subject: string;
+  description: string | null;
+  roomId: string | null;
+  kind: "ORDINARY" | "WEEKLY";
+  urgent: boolean;
+  collectMaterials: boolean;
+  trackFollowUp: boolean;
+  shareAll: boolean;
+  materialTypes: MaterialKind[] | null;
+  attendees: MeetingPerson[];
+  materialUserIds: string[];
+}
 export interface MeetingSummary {
   id: string;
   subject: string;
@@ -141,6 +155,8 @@ export interface MeetingDetail extends MeetingSummary {
     coordinationTrackers?: { key: string; trackers: MeetingOption[] }[];
   } | null;
   items: MeetingItemGroup[];
+  /** 已撤回但仍保留反馈历史的分派，仅发起人可见。 */
+  withdrawnItems?: Pick<MeetingItem, "id" | "content" | "assigneeName" | "dueAt" | "state">[];
 }
 
 export const meetingStates: Record<string, string> = {

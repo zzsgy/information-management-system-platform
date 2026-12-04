@@ -261,6 +261,20 @@ public class MeetingFollowUp {
         bookings.event(actor, request, meeting, "MEETING_ITEM_FEEDBACK");
     }
 
+    /** 当前发起人仅能催办尚待反馈的有效分派，通知直达该责任人的待办。 */
+    @Transactional
+    public void remind(Actor actor, UUID id, UUID request) {
+        identity.lockActor(actor);
+        var row = accessibleItem(actor, id, true);
+        if (!actor.userId().equals(row.get("organizer_id"))) throw ApiFault.denied();
+        UUID assignee = (UUID) row.get("assignee_id");
+        if (!waiting(row) || actor.userId().equals(assignee))
+            throw ApiFault.conflict("当前待办无需催办，请刷新查看反馈状态");
+        UUID meeting = (UUID) row.get("meeting_id");
+        bookings.notify(meeting, id, assignee, "MEETING_ITEM_REMINDER", "会议发起人提醒你反馈会后待办");
+        bookings.event(actor, request, meeting, "MEETING_ITEM_REMINDER");
+    }
+
     /** 发起人逐项确认。退回理由同时保留在事项历史和本人的通知里。 */
     @Transactional
     public void review(Actor actor, UUID id, UUID request, Map<String, Object> body) {

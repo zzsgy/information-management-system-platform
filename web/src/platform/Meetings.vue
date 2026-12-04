@@ -27,6 +27,7 @@ import {
   materialLabels,
   type MaterialKind,
   meetingStates,
+  type MeetingCreationSettings,
   type MeetingDetail,
   type MeetingItem,
   type MeetingListView,
@@ -114,6 +115,17 @@ const params = computed(
 const meetingId = computed(() => params.value.get("id") ?? "");
 const itemId = computed(() => params.value.get("item") ?? "");
 const creating = computed(() => !meetingId.value && !itemId.value && params.value.get("new") === "1");
+const reuseCandidate = ref<MeetingCreationSettings>();
+const creationDefaults = ref<MeetingCreationSettings>();
+const reuseDialog = useTemplateRef<HTMLDialogElement>("reuseDialog");
+watch(reuseDialog, (dialog) => dialog?.showModal(), { flush: "post" });
+
+/** 两个选择均继续新建，只有确认沿用时才预填。 */
+function chooseCreationSettings(reuse: boolean) {
+  creationDefaults.value = reuse ? reuseCandidate.value : undefined;
+  reuseCandidate.value = undefined;
+}
+
 /** 配置页只由管理中心进入，会议室接口仍按现有管理权限鉴权。 */
 const configuring = computed(() => props.route === "meeting-config");
 const showingList = computed(() => !creating.value && !meetingId.value && !itemId.value && !configuring.value);
@@ -141,6 +153,22 @@ const own = computed(() =>
 );
 /** Excel 和逐人提交状态由发起人查看。 */
 const organizer = computed(() => detail.value?.organizerId === profile.value?.user.id);
+const organizerFollowUp = computed(() => organizer.value &&
+  !!(detail.value?.actualEndedAt || detail.value?.minutes?.publishedAt));
+const reminderError = ref("");
+
+/** 一条事项可分配多人，统计口径为个人分派。 */
+const followUpCounts = computed(() => {
+  const trackers = (detail.value?.items ?? []).flatMap((task) => task.trackers);
+  const waiting = trackers.filter((tracker) => needsFeedback(tracker.state)).length;
+  return { total: trackers.length, waiting, replied: trackers.length - waiting };
+});
+const organizerFeedbackLabels: Record<string, string> = {
+  PENDING: "未反馈",
+  RETURNED: "待补充反馈",
+  SUBMITTED: "已反馈 · 待确认",
+  CONFIRMED: "已反馈 · 已确认",
+};
 
 /** 汇总只在发起人详情中显示，数据沿用详情接口已有的查看权限。 */
 const summaryTypes = computed<MaterialKind[]>(() =>
@@ -161,7 +189,11 @@ const submissions = computed(
 
 /** 本人事项优先；退回补充的事项仍需填写，未获授权读取的状态单独列出。 */
 const followUpOwners = computed(() => {
-  const tasks = (detail.value?.items ?? []).map((task) => {
+  const items = detail.value?.items ?? [];
+  if (organizer.value) {
+    return [{ mine: false, groups: [{ label: "已分派事项", tasks: items }] }];
+  }
+  const tasks = items.map((task) => {
     const own = task.trackers.find((tracker) => tracker.assigneeId === profile.value?.user.id);
     const next = task.trackers.find((tracker) => needsFeedback(tracker.state)) ?? task.trackers[0];
     return { ...task, mine: !!own, state: (own ?? next)?.state ?? null };
@@ -187,6 +219,28 @@ const followUpOwners = computed(() => {
 /** 退回补充与初次分派均可填写反馈。 */
 function needsFeedback(state: string | null) {
   return state === "PENDING" || state === "RETURNED";
+}
+
+/** 详情顶部的入口定位到本场会后待办。 */
+function showFollowUps() {
+  const panel = document.getElementById("meeting-follow-up");
+  panel?.focus({ preventScroll: true });
+  panel?.scrollIntoView({ block: "start" });
+}
+
+/** 催办后留在会议详情，可继续逐人检查和催办。 */
+async function remindTracker(id: string) {
+  if (busy.value) return;
+  busy.value = true;
+  reminderError.value = "";
+  try {
+    await api("/meetings/items/" + id + "/remind", { method: "POST" });
+    inform("已发送会后待办催办");
+  } catch (e) {
+    reminderError.value = (e as Error).message;
+  } finally {
+    busy.value = false;
+  }
 }
 
 /** 工作台入口在详情加载后定位到相应操作，保留已有的材料直达链接。 */
@@ -247,16 +301,22 @@ watch(
     onCleanup(() => {
       current = false;
     });
-    error.value = reason.value = feedback.value = returnReason.value = replyError.value = "";
+    error.value = reason.value = feedback.value = returnReason.value = replyError.value = reminderError.value = "";
     editor.value = cancelling.value = decline.value = returning.value = false;
     detail.value = undefined;
     item.value = undefined;
+    reuseCandidate.value = creationDefaults.value = undefined;
     loading.value = true;
     results.value = undefined;
     try {
-      options.value ??= await api<MeetingOptions>("/meetings/options");
+      const currentOptions = creating.value || !options.value
+        ? await api<MeetingOptions>("/meetings/options") : options.value;
       if (!current) return;
-      if (showingList.value) {
+      options.value = currentOptions;
+      if (creating.value && currentOptions.canCreate) {
+        const previous = await api<MeetingCreationSettings | null>("/meetings/latest-settings");
+        if (current) reuseCandidate.value = previous ?? undefined;
+      } else if (showingList.value) {
         const { tab, filters, page } = listView.value;
         const params = query({ ...filters, tab, page });
         const result = await api<Page<MeetingSummary>>("/meetings?" + params);
@@ -493,11 +553,28 @@ function replyLabel(reply?: string) {
     >
       {{ error }}
     </p>
+    <dialog v-if="creating && reuseCandidate" ref="reuseDialog" class="form-dialog flow-dialog"
+      aria-labelledby="reuse-meeting-title" @cancel.prevent="chooseCreationSettings(false)">
+      <div class="flow-dialog-shell">
+        <header class="flow-dialog-header">
+          <span class="flow-dialog-icon" aria-hidden="true"><Icon name="calendar" :size="22" /></span>
+          <h2 id="reuse-meeting-title">沿用上次会议配置？</h2>
+        </header>
+        <div class="flow-dialog-body">
+          <p>上次会议为「{{ reuseCandidate.subject }}」。可以沿用说明、受邀员工和会议流程等设置，时间重新选择。</p>
+        </div>
+        <footer class="flow-dialog-footer">
+          <button type="button" class="secondary" @click="chooseCreationSettings(false)">从空白开始</button>
+          <button type="button" class="primary" @click="chooseCreationSettings(true)">沿用配置</button>
+        </footer>
+      </div>
+    </dialog>
     <MeetingEditor
-      v-if="options && ((creating && options.canCreate) || editor)"
+      v-if="options && ((creating && options.canCreate && !loading && !reuseCandidate) || editor)"
       :key="detail?.id ?? 'new'"
       :detail="detail"
       :options="options"
+      :defaults="creationDefaults"
       @saved="saved"
       @cancel="cancelEditor"
     />
@@ -794,11 +871,14 @@ function replyLabel(reply?: string) {
             </div>
           </div>
           <div
-            v-if="detail.canStart || detail.canEnd || detail.canEdit"
+            v-if="detail.canStart || detail.canEnd || detail.canEdit || organizerFollowUp"
             class="meeting-actions detail-actions"
             role="group"
             aria-label="会议操作"
           >
+            <button v-if="organizerFollowUp" type="button" class="primary" @click="showFollowUps">
+              <Icon name="task" :size="18" /> 查看会后待办
+            </button>
             <button
               v-if="detail.canStart"
               type="button"
@@ -1175,16 +1255,21 @@ function replyLabel(reply?: string) {
             </template>
           </section>
           <section
-            v-if="detail.trackFollowUp && detail.minutes?.publishedAt"
+            v-if="organizerFollowUp || (detail.trackFollowUp && detail.minutes?.publishedAt)"
             id="meeting-follow-up"
             class="flow-dialog-section"
+            tabindex="-1"
           >
-            <h3>会后待办与反馈</h3>
+            <h3>{{ organizer ? "已分派的会后待办" : "会后待办与反馈" }}</h3>
+            <p v-if="organizer && detail.items.length" class="booking-count" aria-label="个人分派统计">
+              已分派 {{ followUpCounts.total }} 人次 · 待反馈或补充 {{ followUpCounts.waiting }} 人次 · 已反馈 {{ followUpCounts.replied }} 人次
+            </p>
+            <p v-if="reminderError" class="form-error" role="alert">{{ reminderError }}</p>
             <template v-if="detail.items.length">
               <div v-for="owner in followUpOwners" :key="String(owner.mine)" class="meeting-follow-up-owner">
-                <h4>{{ owner.mine ? '我的待办' : '其他待办' }}</h4>
+                <h4 v-if="!organizer">{{ owner.mine ? '我的待办' : '其他待办' }}</h4>
                 <section v-for="group in owner.groups" :key="group.label" class="meeting-follow-up-group">
-                  <h5>{{ group.label }}</h5>
+                  <h5 v-if="!organizer">{{ group.label }}</h5>
                   <ul class="meeting-history meeting-follow-up-list">
                     <li v-for="task in group.tasks" :key="task.groupId" :class="{ 'own-follow-up': owner.mine }">
                       <div class="meeting-follow-up-copy">
@@ -1192,10 +1277,16 @@ function replyLabel(reply?: string) {
                         <RichTextView v-else class="meeting-text" :value="task.content" />
 
                         <div v-for="tracker in task.trackers" :key="tracker.id" class="meeting-tracker-line">
-                          <small>{{ tracker.assigneeName }} · 截止 {{ portalTime(tracker.dueAt) }}<template v-if="tracker.state"> · {{ meetingStates[tracker.state] }}</template></small>
+                          <small>{{ tracker.assigneeName }} · 截止 {{ portalTime(tracker.dueAt) }}<template v-if="tracker.state && !organizer"> · {{ meetingStates[tracker.state] }}</template></small>
+                          <span v-if="organizer && tracker.state" class="booking-badge" :data-state="tracker.state">
+                            {{ organizerFeedbackLabels[tracker.state] }}
+                          </span>
                           <a v-if="tracker.canOpen" :href="'#/meetings?item=' + tracker.id">
                             {{ tracker.assigneeId === profile?.user.id && needsFeedback(tracker.state) ? '填写反馈' : '查看待办' }}
                           </a>
+                          <button v-if="organizer && tracker.assigneeId !== profile?.user.id && needsFeedback(tracker.state)"
+                            type="button" class="secondary" :disabled="busy" :aria-label="'催办 ' + tracker.assigneeName"
+                            @click="remindTracker(tracker.id)">催办</button>
                         </div>
                       </div>
                       <div v-if="organizer && options" class="meeting-follow-up-actions">
@@ -1209,13 +1300,25 @@ function replyLabel(reply?: string) {
                 </section>
               </div>
             </template>
-            <p v-else class="booking-count">
-              {{
-                detail.shareAll || detail.organizerId === profile?.user.id
-                  ? "本次会议未分派会后待办。"
-                  : "当前没有可查看的会后待办。"
-              }}
+            <p v-else-if="organizer && !detail.minutes?.publishedAt" class="booking-count">
+              发布会议纪要后，可在这里查看已分派待办和反馈。
             </p>
+            <p v-else class="booking-count">
+              {{ organizer && detail.withdrawnItems?.length ? "本次会议当前没有有效分派。"
+                : organizer || detail.shareAll ? "本次会议未分派会后待办。" : "当前没有可查看的会后待办。" }}
+            </p>
+            <details v-if="organizer && detail.withdrawnItems?.length" class="meeting-follow-up-owner">
+              <summary>已撤回的分派（{{ detail.withdrawnItems.length }}）</summary>
+              <ul class="meeting-history meeting-follow-up-list">
+                <li v-for="task in detail.withdrawnItems" :key="task.id">
+                  <div class="meeting-follow-up-copy">
+                    <RichTextView class="meeting-text" :value="task.content" />
+                    <small>{{ task.assigneeName }} · 撤回前{{ meetingStates[task.state] }}</small>
+                  </div>
+                  <a :href="'#/meetings?item=' + task.id">查看记录</a>
+                </li>
+              </ul>
+            </details>
             <button
               v-if="detail.canClose"
               class="primary"
@@ -1392,11 +1495,16 @@ function replyLabel(reply?: string) {
 }
 .booking-badge.urgent,
 .booking-badge[data-state="AWAITING_MINUTES"],
-.booking-badge[data-state="FOLLOW_UP"] {
+.booking-badge[data-state="FOLLOW_UP"],
+.meeting-tracker-line .booking-badge:is([data-state="PENDING"], [data-state="RETURNED"]) {
   background: var(--warning-soft);
   color: var(--warning);
 }
-.booking-badge[data-state="CLOSED"] { background: var(--success-soft); color: var(--success); }
+.booking-badge[data-state="CLOSED"],
+.meeting-tracker-line .booking-badge:is([data-state="SUBMITTED"], [data-state="CONFIRMED"]) {
+  background: var(--success-soft);
+  color: var(--success);
+}
 .booking-chevron {
   color: var(--text-secondary);
 }
