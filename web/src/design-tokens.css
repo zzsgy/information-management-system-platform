@@ -25,7 +25,7 @@
   color-scheme: light;
 }
 :root[data-theme="teal"] {
-  --brand: #0b8a7d; --brand-hover: #09756a; --brand-soft: #e6f5f3;
+  --brand: #0a796e; --brand-hover: #08665c; --brand-soft: #e6f5f3;
   --ink: #152b2e; --text-secondary: #566e71;
   --canvas: #f2f6f7; --surface: #ffffff; --surface-muted: #ecf2f4; --line: #dce6e9;
 }

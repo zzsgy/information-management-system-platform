@@ -7,7 +7,7 @@ import botanical from "./assets/themes/botanical.png";
 /** 外观只保存当前浏览器的界面偏好，不读取或改变账号、权限和业务资料。 */
 export const appearanceThemes = [
   { id: "blue", name: "标准蓝", description: "蓝白灰，通用办公配色", primary: "#2563eb", soft: "#eff6ff", background: "", dark: false },
-  { id: "teal", name: "清朗青", description: "百林科松石青，清透现代", primary: "#0b8a7d", soft: "#e6f5f3", background: "", dark: false },
+  { id: "teal", name: "清朗青", description: "百林科松石青，清透现代", primary: "#0a796e", soft: "#e6f5f3", background: "", dark: false },
   { id: "sage", name: "温润柔砂", description: "低饱和草木灰绿，温润护眼", primary: "#486a51", soft: "#e9efe6", background: "", dark: false },
   { id: "green", name: "沉静绿", description: "柔和绿色，沉稳自然", primary: "#287451", soft: "#edf7f0", background: "", dark: false },
   { id: "violet", name: "雅致紫", description: "低饱和紫色，柔和清晰", primary: "#7254b3", soft: "#f4f0fb", background: "", dark: false },

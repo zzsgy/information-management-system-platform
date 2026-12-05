@@ -7,6 +7,7 @@ import {
   type Announcement,
   type Site,
   portalTime,
+  productionMonitorSummary,
   siteCategories,
 } from "./portal";
 import PortalTasks from "./PortalTasks.vue";
@@ -102,7 +103,7 @@ const descriptions: Record<string, string> = {
   meetings: "预约会议室，处理参会邀请",
   "data-intake": "数据源、映射与同步任务",
   management: "组织、权限与运行维护",
-  "production-monitor": "产线工艺拓扑与实时联锁看板",
+  "production-monitor": productionMonitorSummary,
 };
 /** 返回时直接显示本会话已加载的内容，并在后台获取最新数据。 */
 async function loadHome(activity = true) {

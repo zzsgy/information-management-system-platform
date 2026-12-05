@@ -968,7 +968,6 @@ html,
   .platform-shell.workspace-home.with-workspace-sidebar > .workspace-sidebar {
     inset-block-start: var(--home-header-height);
     gap: 3px;
-    background: color-mix(in srgb, var(--surface) 92%, var(--brand-soft));
     box-shadow: none;
   }
 

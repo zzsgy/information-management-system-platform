@@ -22,8 +22,8 @@ const caption = computed(() => checked.value.length > 1 ? "已选两处" : check
  */
 function handleGlobalShortcut(event: KeyboardEvent) {
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
-    if (document.querySelector("dialog[open]")) return;
     event.preventDefault();
+    if (document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]')) return;
     searchInput.value?.focus();
     searchInput.value?.select();
   }

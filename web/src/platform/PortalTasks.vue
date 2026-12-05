@@ -199,7 +199,7 @@ function switchFilter(value: string) {
           </button>
           <TodoDesktopSettings v-if="!inbox" />
           <button v-if="!inbox" class="secondary" @click="editor = {}">
-            + 新建待办
+            <span v-if="compact" aria-hidden="true">+ </span>新建待办
           </button>
           <button
             v-if="canAssign"
