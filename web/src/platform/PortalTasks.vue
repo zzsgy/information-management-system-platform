@@ -188,10 +188,19 @@ function switchFilter(value: string) {
       <div class="portal-heading">
         <component :is="compact ? 'h2' : 'h1'">{{ inbox ? "我的消息" : "我的待办" }}</component>
         <div class="todo-heading-actions">
-          <button v-if="!inbox" class="secondary" @click="editor = {}">
-            新建待办
+          <button
+            v-if="compact && !inbox"
+            type="button"
+            class="text-button compact-refresh-btn"
+            :disabled="busy"
+            @click="load()"
+          >
+            刷新
           </button>
           <TodoDesktopSettings v-if="!inbox" />
+          <button v-if="!inbox" class="secondary" @click="editor = {}">
+            + 新建待办
+          </button>
           <button
             v-if="canAssign"
             class="primary"
@@ -199,6 +208,9 @@ function switchFilter(value: string) {
           >
             分派任务
           </button>
+          <a v-if="compact && !inbox" href="#/todos" class="text-button compact-more-link">
+            查看待办与已办 <span aria-hidden="true">→</span>
+          </a>
         </div>
       </div>
       <div class="portal-filters">
@@ -355,7 +367,7 @@ function switchFilter(value: string) {
       />
       <p v-if="busy && !items.length" class="muted">正在加载…</p>
     </div>
-    <footer class="list-footer">
+    <footer v-if="!compact || inbox" class="list-footer">
       <button
         type="button"
         class="secondary list-refresh"
@@ -364,11 +376,6 @@ function switchFilter(value: string) {
       >
         刷新列表
       </button>
-      <div v-if="compact && !inbox" class="list-pagination">
-        <a href="#/todos" class="todo-list-link">
-          查看待办与已办 <span aria-hidden="true">→</span>
-        </a>
-      </div>
     </footer>
   </section>
   <dialog
@@ -470,10 +477,30 @@ function switchFilter(value: string) {
   border-radius: 7px;
   font-size: .86rem;
 }
-.workspace .todo-heading-actions > button.secondary:first-child {
+.workspace .todo-heading-actions > button.secondary {
   color: var(--brand-hover);
   background: var(--brand-soft);
-  border-color: color-mix(in srgb, var(--brand) 45%, var(--line));
+  border-color: color-mix(in srgb, var(--brand) 42%, var(--line));
+  font-weight: 600;
+}
+.workspace .todo-heading-actions > .compact-refresh-btn,
+.workspace .todo-heading-actions > .compact-more-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 30px;
+  padding: 4px 8px;
+  border-radius: 7px;
+  color: var(--text-secondary);
+  font-size: .86rem;
+  font-weight: 500;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.workspace .todo-heading-actions > .compact-refresh-btn:hover,
+.workspace .todo-heading-actions > .compact-more-link:hover {
+  color: var(--brand-hover);
+  background: var(--brand-soft);
 }
 .workspace .personal-queue .portal-list-row {
   gap: 9px;

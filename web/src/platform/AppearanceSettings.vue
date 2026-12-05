@@ -145,7 +145,7 @@ function restoreDefaults() {
 .picture-window b { flex: 1; border-radius: 3px; background: var(--preview-soft); }
 .dark-preview .picture-window { background: #101e32e8; border-color: #7b9cbd55; }
 .picture-check { position: absolute; right: 8px; top: 8px; display: grid; place-items: center; width: 24px; height: 24px; color: white; background: #244045; border-radius: 50%; }
-.plain-options { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; }
+.plain-options { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
 .plain-option { padding: 10px; }
 .plain-option .appearance-name { gap: 5px; font-size: 12px; }
 .plain-swatch { display: flex; height: 26px; overflow: hidden; border-radius: 5px; background: var(--preview-soft); }

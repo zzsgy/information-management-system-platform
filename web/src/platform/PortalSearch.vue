@@ -9,10 +9,25 @@ const props = defineProps<{ route: string }>();
 const available = computed(() => searchSources.filter(source => can(source.action)));
 const selected = ref<SearchSource[]>([]);
 const keyword = ref("");
+/** 关键词输入框引用，供快捷键聚焦与清空后恢复输入使用。 */
+const searchInput = ref<HTMLInputElement>();
 const picker = ref<HTMLDetailsElement>();
 const trigger = ref<HTMLElement>();
 const checked = computed(() => available.value.filter(source => selected.value.includes(source.code)));
 const caption = computed(() => checked.value.length > 1 ? "已选两处" : checked.value[0]?.label ?? "选择范围");
+
+/**
+ * 监听全局 Ctrl+K / Cmd+K 快捷键并聚焦顶栏资料搜索框；已打开模态弹窗时不抢占焦点。
+ * @param event 键盘按键事件
+ */
+function handleGlobalShortcut(event: KeyboardEvent) {
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+    if (document.querySelector("dialog[open]")) return;
+    event.preventDefault();
+    searchInput.value?.focus();
+    searchInput.value?.select();
+  }
+}
 
 /** 浏览器前进、后退及直接打开搜索链接时，恢复已提交的关键词与范围。 */
 watch([available, () => props.route], ([sources, route]) => {
@@ -50,16 +65,17 @@ function submit() {
 onMounted(() => {
   document.addEventListener("pointerdown", outside);
   document.addEventListener("focusin", outside);
+  window.addEventListener("keydown", handleGlobalShortcut);
 });
 onUnmounted(() => {
   document.removeEventListener("pointerdown", outside);
   document.removeEventListener("focusin", outside);
+  window.removeEventListener("keydown", handleGlobalShortcut);
 });
 </script>
 
 <template>
   <form class="portal-search" role="search" aria-label="资料搜索" @submit.prevent="submit">
-    <input v-model="keyword" aria-label="搜索关键词" maxlength="100" placeholder="搜索有权查看的资料" />
     <details ref="picker" class="search-picker" @keydown.esc.stop="escape">
       <summary ref="trigger" :aria-label="'搜索范围，' + caption">
         {{ caption }} <Icon name="chevron" :size="13" aria-hidden="true" />
@@ -71,23 +87,48 @@ onUnmounted(() => {
         </label>
       </fieldset>
     </details>
+    <span class="search-leading-icon" aria-hidden="true"><Icon name="search" :size="15" /></span>
+    <input ref="searchInput" v-model="keyword" aria-label="搜索关键词" maxlength="100" placeholder="搜索有权查看的公盘资料或档案目录…" />
+    <kbd class="search-kbd" aria-hidden="true">Ctrl K</kbd>
     <button class="primary" :disabled="!checked.length">搜索</button>
   </form>
 </template>
 
 <style scoped>
-.search-picker { position: relative; flex: none; border-inline-start: 1px solid var(--line); }
+.search-leading-icon {
+  display: inline-flex;
+  align-items: center;
+  color: var(--text-secondary);
+  margin-inline: 4px -2px;
+  pointer-events: none;
+}
+.search-kbd {
+  flex: none;
+  padding: 1px 6px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--surface);
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 11px;
+  line-height: 1.45;
+  white-space: nowrap;
+}
+@media (max-width: 1120px) {
+  .search-kbd { display: none; }
+}
+.search-picker { position: relative; flex: none; border-inline-end: 1px solid var(--line); }
 .search-picker summary {
-  display: flex; align-items: center; justify-content: space-between; gap: 8px;
-  min-height: 34px; padding: 0 10px; border-radius: var(--radius-control);
-  color: var(--ink); cursor: pointer; font-size: 13px; list-style: none;
+  display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  min-height: 32px; padding: 0 10px; border-radius: 7px;
+  color: var(--ink); cursor: pointer; font-size: 12.5px; font-weight: 600; list-style: none;
 }
 .search-picker summary::-webkit-details-marker { display: none; }
 .search-picker summary svg { transform: rotate(90deg); }
 .search-picker[open] summary svg { transform: rotate(-90deg); }
 .search-picker[open] summary, .search-picker summary:hover { background: var(--brand-soft); }
 .search-options {
-  position: absolute; z-index: 5; inset: calc(100% + 6px) 0 auto auto;
+  position: absolute; z-index: 5; inset: calc(100% + 6px) auto auto 0;
   width: max-content; min-width: 10rem; margin: 0; padding: 10px;
   border: 1px solid var(--line); border-radius: 10px; background: var(--surface);
   box-shadow: 0 6px 20px color-mix(in srgb, var(--ink) 13%, transparent);

@@ -249,7 +249,8 @@ test("电脑浏览器排版、Cookie 与浏览器存储边界", async ({ page })
   expect(storage.local).toEqual([]);
   expect(storage.session).toEqual([]);
   expect(storage.cookie).not.toContain("IMS_SESSION");
-  await page.getByRole("button", { name: "退出", exact: true }).click();
+  await page.getByRole("button", { name: /账号菜单$/ }).click();
+  await page.getByRole("button", { name: "退出登录", exact: true }).click();
   await expect(page.getByRole("heading", { name: "欢迎回来" })).toBeVisible();
   expect(errors).toEqual([]);
 });

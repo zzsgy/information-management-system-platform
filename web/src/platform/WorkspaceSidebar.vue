@@ -83,11 +83,12 @@ defineProps<{
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  gap: 6px;
+  gap: 5px;
   padding: 16px 12px;
   border-radius: 14px;
   border-inline-end: 1px solid var(--line);
-  background: linear-gradient(165deg, var(--brand-soft), var(--surface) 48%);
+  background: color-mix(in srgb, var(--surface) 92%, var(--brand-soft));
+  backdrop-filter: blur(14px);
   box-shadow: var(--shadow);
   color: var(--ink);
 }
@@ -139,7 +140,7 @@ defineProps<{
 .workspace-module-link.active {
   color: var(--brand-hover);
   background: var(--brand-soft);
-  box-shadow: inset 3px 0 var(--brand);
+  font-weight: 650;
 }
 
 .workspace-sidebar .application-icon,

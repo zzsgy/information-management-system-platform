@@ -24,7 +24,17 @@
   --workspace-nav-focus: var(--workspace-nav-selected-text);
   color-scheme: light;
 }
-:root[data-theme="teal"] { --brand: #087f88; --brand-hover: #05646d; --brand-soft: #e8f5f5; }
+:root[data-theme="teal"] {
+  --brand: #0b8a7d; --brand-hover: #09756a; --brand-soft: #e6f5f3;
+  --ink: #152b2e; --text-secondary: #566e71;
+  --canvas: #f2f6f7; --surface: #ffffff; --surface-muted: #ecf2f4; --line: #dce6e9;
+}
+/* 温润柔砂：无噪点低饱和草木灰绿，兼顾长时间办公护眼与洁净层次。 */
+:root[data-theme="sage"] {
+  --brand: #486a51; --brand-hover: #3b5843; --brand-soft: #e9efe6;
+  --ink: #1c251e; --text-secondary: #627064;
+  --canvas: #f4f5f0; --surface: #ffffff; --surface-muted: #eef0ea; --line: #e1e6dc;
+}
 :root[data-theme="green"] { --brand: #287451; --brand-hover: #1e5d40; --brand-soft: #edf7f0; }
 :root[data-theme="violet"] { --brand: #7254b3; --brand-hover: #5d409b; --brand-soft: #f4f0fb; }
 /* 暖纸墨金：深墨蓝承担主要操作，金色用于选中状态及导航细节。 */
@@ -52,24 +62,27 @@
   --workspace-nav-focus: #f2d88f;
 }
 
-/* 图片主题的表面、文字及边框均按背景色调调整，业务状态仍使用独立语义色。 */
+/* 图片主题的表面、文字及边框均按背景色调调整，提高柔光遮罩比例以防纹理抢占卡片视觉。 */
 :root[data-theme="watercolor"] {
   --brand: #277c83; --brand-hover: #1c6066; --brand-soft: #e4f3ef;
   --ink: #203d40; --text-secondary: #536f70;
   --canvas: #f1f7f4; --surface: #fff; --surface-muted: #edf4f1; --line: #cfdfd9;
+  --wallpaper-wash: #f2f8f5a6;
   --shadow: 0 3px 16px #234c4410;
 }
 :root[data-theme="sunrise"] {
   --brand: #99502f; --brand-hover: #7c3d22; --brand-soft: #faeadb;
   --ink: #4d3026; --text-secondary: #7b6256;
   --canvas: #fff4e5; --surface: #fffdf8; --surface-muted: #fbf0e4; --line: #e8d2ba;
+  --wallpaper-wash: #fffaf2a6;
   --shadow: 0 3px 16px #7d3e1e12;
 }
 :root[data-theme="botanical"] {
-  --brand: #617044; --brand-hover: #4a5930; --brand-soft: #edf0e2;
-  --ink: #343e2e; --text-secondary: #65715d;
-  --canvas: #f6f3e9; --surface: #fffef8; --surface-muted: #f0efe4; --line: #dcdcca;
-  --shadow: 0 3px 16px #3d4b2710;
+  --brand: #526846; --brand-hover: #405436; --brand-soft: #ebf0e4;
+  --ink: #293325; --text-secondary: #5f6c59;
+  --canvas: #f5f4ec; --surface: #ffffff; --surface-muted: #f0f1e8; --line: #dfe2d5;
+  --wallpaper-wash: #f6f6efbd;
+  --shadow: 0 3px 16px #3d4b270d;
 }
 :root[data-theme="aurora"] {
   --brand: #66d5ce; --brand-hover: #96e7df; --brand-soft: #203e48; --brand-contrast: #062e30;

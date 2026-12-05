@@ -187,7 +187,7 @@ async function noOverflow() {
     // 登录先展示本人信息，再加载角色；等待登录流程完成，避免测试导航被登录后的回首页覆盖。
     await expect(page).toHaveURL(/#\/home$/);
     await expect(
-      page.getByRole("button", { name: "退出", exact: true }),
+      page.getByRole("button", { name: /账号菜单$/ }),
     ).toBeVisible();
     let waiting = listResponse();
     await page.goto(base + "/platform.html#/audit");

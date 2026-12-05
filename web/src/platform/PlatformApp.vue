@@ -720,7 +720,7 @@ onUnmounted(() => {
             href="#/inbox"
             :class="{ active: allowedRoute === 'inbox' }"
             :aria-current="allowedRoute === 'inbox' ? 'page' : undefined"
-          >我的消息</a>
+          ><Icon name="bell" :size="15" /><span>我的消息</span></a>
           <a
             class="portal-account-link"
             href="#/feedback"
@@ -728,19 +728,21 @@ onUnmounted(() => {
             rel="noopener"
             :class="{ active: allowedRoute === 'feedback' }"
             :aria-current="allowedRoute === 'feedback' ? 'page' : undefined"
-          >意见反馈</a>
+          ><Icon name="message" :size="15" /><span>意见反馈</span></a>
         </div>
         <div class="account-session">
           <AccountMenu
             :key="profile.user.id"
             :name="profile.user.name"
+            :employee-no="profile.user.employeeNo"
+            :email="profile.user.companyEmail"
             :layout="workspaceLayout"
             @profile="accountDialog?.open()"
             @appearance="appearanceDialog?.open($event)"
             @quote-settings="readQuotePreferences(true)"
             @layout="selectWorkspaceLayout"
+            @sign-out="signOut"
           />
-          <button class="text-button" @click="signOut">退出</button>
         </div>
       </div>
     </header>
