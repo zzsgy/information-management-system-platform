@@ -11,6 +11,7 @@ import {
   meetingDateInput,
   meetingInstant,
   type CoordinationResult,
+  type MeetingDepartment,
   type MeetingOption,
 } from "./meeting";
 
@@ -30,10 +31,11 @@ const props = defineProps<{
   assigneeId?: string | null;
   assigneeName?: string | null;
   sourceAssignees?: MeetingOption[];
+  sourceCompanyWide?: boolean;
   deadlineText?: string;
   sourceDueAt?: string;
   trackFollowUp: boolean;
-  departments: MeetingOption[];
+  departments: MeetingDepartment[];
   published?: boolean;
   triggerId?: string;
 }>();
@@ -49,6 +51,7 @@ const draft = reactive({
   reporter: null as MeetingOption | null, reportingDepartmentId: "",
   conclusion: "",
   departmentIds: [] as string[],
+  companyWide: false,
   assignees: [] as MeetingOption[],
   deadlines: {} as Record<string, string>,
   deadlineText: "",
@@ -68,8 +71,12 @@ const availableDepartments = computed(() => [
 const departmentChanged = computed(
   () => draft.departmentIds.join() !== savedDepartments.value.map(({ id }) => id).join(),
 );
+const canSelectCompanyWide = computed(() =>
+  props.departments.some(unit => unit.companyWideEligible && draft.departmentIds.includes(unit.id)),
+);
 const needsAssignee = computed(
-  () => departmentChanged.value || !!props.assigneeId,
+  () => draft.followUp || (!draft.companyWide && (departmentChanged.value || !!props.assigneeId
+    || props.initial?.companyWide || props.sourceCompanyWide)),
 );
 watch(dialog, (value) => value?.showModal(), { flush: "post" });
 
@@ -83,6 +90,7 @@ function edit() {
   draft.reportingDepartmentId = current?.reportingDepartmentId ?? "";
   draft.conclusion = current?.conclusion ?? "";
   draft.departmentIds = savedDepartments.value.map(({ id }) => id);
+  draft.companyWide = current?.companyWide ?? !!props.sourceCompanyWide;
   const id = current ? current.assigneeId : props.assigneeId;
   const name = current ? current.assigneeName : props.assigneeName;
   draft.assignees = [...((current ? current.assignees : props.sourceAssignees)
@@ -123,6 +131,7 @@ async function save() {
           ? { departmentIds: draft.departmentIds }
           : {}),
         assigneeIds: draft.assignees.map(({ id }) => id),
+        companyWide: draft.companyWide,
         assigneeDeadlines: Object.fromEntries(draft.assignees.filter(({ id }) => draft.deadlines[id])
           .map(({ id }) => [id, meetingInstant(draft.deadlines[id])])),
         deadlineText: draft.deadlineText,
@@ -188,7 +197,7 @@ async function save() {
               placeholder="选择配合部门"
               multiple
               filterable
-              @change="draft.assignees = []"
+              @change="draft.assignees = []; if (!canSelectCompanyWide) draft.companyWide = false"
             >
               <ElOption
                 v-for="department in availableDepartments"
@@ -201,6 +210,10 @@ async function save() {
           </label>
           <div>
             <span>责任人</span>
+            <label v-if="canSelectCompanyWide" class="company-wide-choice">
+              <input v-model="draft.companyWide" type="checkbox" />全公司配合
+            </label>
+            <small v-if="draft.companyWide">如需生成待办，请与填报人商定后，在下方选择具体责任人。</small>
             <ul v-if="draft.assignees.length" aria-label="已选责任人">
               <li v-for="person in draft.assignees" :key="person.id">
                 <label>{{ person.name }} · 完成截止时间（北京时间）
@@ -269,4 +282,6 @@ async function save() {
 
 <style scoped>
 .coordination-add { margin-top: 12px; }
+.company-wide-choice { display: flex; flex-direction: row; align-items: center; gap: 6px; }
+.company-wide-choice input { width: auto; min-height: auto; }
 </style>

@@ -17,6 +17,8 @@ import static com.company.platform.intake.ImportWorkbook.*;
 
 /** 三页会议填报表。一份文件对应一位员工，部门选项随模板下载。 */
 public final class MeetingReportWorkbook {
+    /** 责任人单元格的集体配合选项，不对应员工账号。 */
+    public static final String COMPANY_WIDE_ASSIGNEE = "全公司配合";
     private static final String DEPARTMENTS = "部门选项";
     private static final String DEPARTMENT_RANGE = "_IMS_Departments";
     private static final List<String> SHEETS = List.of("上周工作内容", "本周工作计划", "协调事宜", DEPARTMENTS);
@@ -25,7 +27,7 @@ public final class MeetingReportWorkbook {
         SEQUENCE("序号", "sequence"), CATEGORY("事项类别", "category"), SUBJECT("具体事宜", "subject"),
         SUPPORT("需协调 / 配合什么", "support"), EXPECTED("期望结果 /验收标准", "expected"),
         AUTHOR_DEPARTMENT("填报部门", "authorDepartment"), AUTHOR("填报人+工号", "author"),
-        DEPARTMENT("配合部门", "department"), ASSIGNEE("责任人（唯一，姓名+工号）", "assignee");
+        DEPARTMENT("配合部门", "department"), ASSIGNEE("责任人（姓名+工号或" + COMPANY_WIDE_ASSIGNEE + "）", "assignee");
 
         final String title, key;
         Column(String title, String key) { this.title = title; this.key = key; }
@@ -95,7 +97,8 @@ public final class MeetingReportWorkbook {
                     "<dataValidations count=\"5\">" + listValidation("B2:B31", "\"需公司协调,需其他部门配合\"")
                             + listValidation("F2:F31", DEPARTMENT_RANGE) + listValidation("H2:H31", DEPARTMENT_RANGE)
                             + "<dataValidation showInputMessage=\"1\" promptTitle=\"填报人+工号\" prompt=\"请填写姓名和工号，例如 张三 BLK27001。无协调事宜时也要填此格。\" sqref=\"G2\"/>"
-                            + "<dataValidation showInputMessage=\"1\" promptTitle=\"责任人（唯一）\" prompt=\"填写一名配合部门员工的姓名和工号。\" sqref=\"I2:I31\"/>"
+                            + "<dataValidation showInputMessage=\"1\" promptTitle=\"责任人\" prompt=\"填写一名员工的姓名和工号。配合部门为公司时，可填写「"
+                            + COMPANY_WIDE_ASSIGNEE + "」。\" sqref=\"I2:I31\"/>"
                             + "</dataValidations>"));
             StringBuilder options = new StringBuilder();
             for (int i = 0; i < departments.size(); i++) appendRow(options, i + 1, List.of(departments.get(i)));
@@ -141,7 +144,8 @@ public final class MeetingReportWorkbook {
                 var columns = Column.CATEGORY.title.equals(coordination.get("B1")) ? COLUMNS : OLD_COLUMNS;
                 for (int i = 0; i < columns.size(); i++) {
                     String header = coordination.get((char) ('A' + i) + "1");
-                    if (columns.get(i) == Column.ASSIGNEE && "责任人（唯一）".equals(header)) continue;
+                    if (columns.get(i) == Column.ASSIGNEE && ("责任人（唯一）".equals(header)
+                            || "责任人（唯一，姓名+工号）".equals(header))) continue;
                     if (!columns.get(i).title.equals(header))
                         throw ApiFault.invalid("「协调事宜」表头有误，请使用当前模板");
                 }

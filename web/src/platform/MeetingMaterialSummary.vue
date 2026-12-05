@@ -7,7 +7,7 @@ import {
   type CoordinationResult,
   type MaterialKind,
   type MeetingMaterial,
-  type MeetingOption,
+  type MeetingDepartment,
 } from "./meeting";
 
 const props = defineProps<{
@@ -18,7 +18,7 @@ const props = defineProps<{
   excludeKeys?: Set<string>;
   editing?: {
     meetingId: string;
-    departments: MeetingOption[];
+    departments: MeetingDepartment[];
     trackFollowUp: boolean;
     published?: boolean;
   };
@@ -42,7 +42,7 @@ const tables = computed(() => {
             const time = result.assigneeDeadlines?.[person.id];
             return person.name + " · " + (time ? dateTime(time) : "未设置");
           }) : [];
-          return { ...row, key, result, displayDeadline, personalDeadlines,
+          return { ...row, key, result, assignment: result ?? row, displayDeadline, personalDeadlines,
             category: result?.category ?? row.category, subject: result?.subject ?? row.subject,
             expected: result?.expected ?? row.expected, support: result?.support ?? row.support,
             author: { name: result?.reporterName ?? row.reporterName ?? data.author.name,
@@ -108,7 +108,11 @@ const tables = computed(() => {
             <td>{{ row.author.department }}</td>
             <td>{{ row.author.name }}</td>
             <td>{{ row.result?.department ?? row.department }}</td>
-            <td>{{ row.result?.assigneeName ?? row.assigneeName }}</td>
+            <td v-if="row.assignment.companyWide">
+              全公司配合
+              <div v-if="row.assignment.assigneeId">指定责任人 {{ row.assignment.assigneeName }}</div>
+            </td>
+            <td v-else>{{ row.result?.assigneeName ?? row.assigneeName }}</td>
             <template v-if="editing || results?.length || rows.some((item) => item.displayDeadline)">
               <td v-if="editing || results?.length">{{ row.result?.conclusion }}</td>
               <td>
@@ -131,6 +135,7 @@ const tables = computed(() => {
                   :assignee-id="row.assigneeId"
                   :assignee-name="row.assigneeName"
                   :source-assignees="row.assignees"
+                  :source-company-wide="row.companyWide"
                   :deadline-text="row.displayDeadline"
                   :source-due-at="row.dueAt"
                   :meeting-id="editing.meetingId"

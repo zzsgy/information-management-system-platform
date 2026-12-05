@@ -176,7 +176,8 @@ public final class WeeklySummaryWorkbook {
             String actual = java.text.Normalizer.normalize(Objects.toString(header[i], ""), java.text.Normalizer.Form.NFKC)
                     .replaceAll("\\s+", "");
             if (expected.get(i).startsWith("责任人(")) {
-                if (Set.of("责任人(唯一,姓名+工号)", "责任人(姓名+工号)", "责任人(多人,姓名+工号)").contains(actual)) continue;
+                if (Set.of("责任人(唯一,姓名+工号)", "责任人(姓名+工号)", "责任人(多人,姓名+工号)",
+                        "责任人(姓名+工号或" + MeetingReportWorkbook.COMPANY_WIDE_ASSIGNEE + ")").contains(actual)) continue;
             }
             if (!expected.get(i).equals(actual)) return false;
         }

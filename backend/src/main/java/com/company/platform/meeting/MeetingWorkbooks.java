@@ -195,7 +195,8 @@ public class MeetingWorkbooks {
     Map<String, Object> weeklyCoordination(Map<String, Object> values, Set<UUID> departments) {
         var assignees = new LinkedHashSet<UUID>();
         String names = MeetingBookings.optional(values, "assignee", 3000);
-        if (names != null) {
+        boolean companyWide = MeetingReportWorkbook.COMPANY_WIDE_ASSIGNEE.equals(names);
+        if (!companyWide && names != null) {
             for (var raw : names.split("[、,，;；\\r\\n]+")) {
                 String name = raw.strip();
                 if (name.isEmpty()) continue;
@@ -205,26 +206,28 @@ public class MeetingWorkbooks {
                 assignees.add(id);
             }
         }
-        return coordination(values, departments, assignees);
+        return coordination(values, departments, assignees, companyWide);
     }
 
-    /** 个人填报模板逐人提交，仍要求一位已填写姓名和工号的责任人。 */
+    /** 个人填报填写一名员工的姓名和工号，配合部门为公司时也可填全公司配合。 */
     private Map<String, Object> coordination(Map<String, Object> values) {
         String department = Inputs.text(values, "department", 128);
         var matches = db.rows("SELECT id FROM iam.department WHERE status='ACTIVE' AND (code=? OR name=?)", department, department);
         if (matches.size() != 1) throw ApiFault.invalid("请填写有效且唯一的配合部门名称或编码");
         if (!values.containsKey("assignee")) throw ApiFault.invalid("请填写责任人的姓名和工号");
-        UUID assignee = (UUID) resolveEmployee(Inputs.text(values, "assignee", 128), "责任人").get("user_id");
-        return coordination(values, Set.of((UUID) matches.getFirst().get("id")), Set.of(assignee));
+        String name = Inputs.text(values, "assignee", 128);
+        boolean companyWide = MeetingReportWorkbook.COMPANY_WIDE_ASSIGNEE.equals(name);
+        Set<UUID> assignees = companyWide ? Set.of() : Set.of((UUID) resolveEmployee(name, "责任人").get("user_id"));
+        return coordination(values, Set.of((UUID) matches.getFirst().get("id")), assignees, companyWide);
     }
 
-    private Map<String, Object> coordination(Map<String, Object> values, Set<UUID> departments, Set<UUID> assignees) {
+    private Map<String, Object> coordination(Map<String, Object> values, Set<UUID> departments, Set<UUID> assignees, boolean companyWide) {
         String category = switch (Objects.toString(values.get("category"), "")) {
             case "需公司协调" -> "COMPANY";
             case "需其他部门配合" -> "DEPARTMENT";
             default -> throw ApiFault.invalid("请选择事项类别「需公司协调」或「需其他部门配合」");
         };
-        return bookings.coordinationRow(Sql.map("category", category, "subject", values.get("subject"),
+        return bookings.coordinationRow(Sql.map("category", category, "companyWide", companyWide, "subject", values.get("subject"),
                 "support", values.get("support"), "expected", values.get("expected")), departments, assignees);
     }
 
@@ -255,8 +258,7 @@ public class MeetingWorkbooks {
                         var result = results.get(material.get("attendee_id") + ":" + index);
                         line.put("department", result != null && result.get("department") != null
                                 ? result.get("department") : value(row, "department"));
-                        line.put("assignee", result != null && result.get("assigneeName") != null
-                                ? result.get("assigneeName") : value(row, "assigneeName"));
+                        line.put("assignee", MeetingBookings.coordinationAssigneeLabel(result, value(row, "assigneeName")));
                         if (result != null) {
                             line.put("conclusion", result.get("conclusion"));
                             line.put("coord", result.get("subject"));

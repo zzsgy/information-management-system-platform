@@ -1118,7 +1118,8 @@ function replyLabel(reply?: string) {
                         <strong>{{ row.subject }}</strong>
                         <p class="meeting-text">期望结果 {{ row.expected }}</p>
                         <small v-if="row.department">{{ row.department }}</small>
-                        <small v-if="row.assigneeName"> · 会前填报责任人 {{ row.assigneeName }}</small>
+                        <small v-if="row.companyWide"> · 全公司配合</small>
+                        <small v-else-if="row.assigneeName"> · 会前填报责任人 {{ row.assigneeName }}</small>
                       </li>
                     </ol>
                   </details>

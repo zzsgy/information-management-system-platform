@@ -39,6 +39,8 @@ class MeetingReportWorkbookTest {
         assertEquals("具体事宜", xpath.evaluate("//c[@r='C1']//t", sheet));
         assertEquals("填报部门", xpath.evaluate("//c[@r='F1']//t", sheet));
         assertEquals("配合部门", xpath.evaluate("//c[@r='H1']//t", sheet));
+        assertEquals("责任人（姓名+工号或全公司配合）", xpath.evaluate("//c[@r='I1']//t", sheet));
+        assertTrue(xpath.evaluate("//dataValidation[@sqref='I2:I31']/@prompt", sheet).contains("配合部门为公司"));
         assertEquals("\"需公司协调,需其他部门配合\"", xpath.evaluate("//dataValidation[@sqref='B2:B31']/formula1", sheet));
         for (String cells : List.of("F2:F31", "H2:H31")) {
             String range = xpath.evaluate("//dataValidation[@type='list' and @sqref='" + cells + "']/formula1", sheet);
@@ -77,6 +79,18 @@ class MeetingReportWorkbookTest {
                 "xl/worksheets/sheet1.xml", "<row r=\"2\">" + cell("A2", "原有内容\n第二段") + "</row>")), meeting);
         assertEquals("原有内容\n第二段", report.work());
         assertNull(report.plan());
+    }
+
+    @Test
+    void companyWideCooperationUsesTheExistingAssigneeCell() throws Exception {
+        UUID meeting = UUID.randomUUID();
+        String coordination = "<row r=\"2\">" + cell("B2", "需其他部门配合") + cell("C2", "更新资料")
+                + cell("E2", "完成核对") + cell("G2", "张三 BLK27001") + cell("H2", "公司")
+                + cell("I2", "全公司配合") + "</row>";
+        byte[] template = MeetingReportWorkbook.template(meeting, List.of("公司", "研发部"));
+        var report = MeetingReportWorkbook.read(filled(template, Map.of("xl/worksheets/sheet3.xml", coordination)), meeting);
+        assertEquals("全公司配合", report.coordination().getFirst().values().get("assignee"));
+        assertEquals("公司", report.coordination().getFirst().values().get("department"));
     }
 
     @Test

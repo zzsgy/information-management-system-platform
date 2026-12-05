@@ -3,6 +3,10 @@ export interface MeetingOption {
   id: string;
   name: string;
 }
+export interface MeetingDepartment extends MeetingOption {
+  /** 公司节点允许在协调记录中选择全公司配合。 */
+  companyWideEligible?: boolean;
+}
 export interface MeetingPerson extends MeetingOption {
   employeeNo: string;
   departmentId?: string;
@@ -12,7 +16,7 @@ export interface MeetingRoom extends MeetingOption {
 }
 export interface MeetingOptions {
   rooms: MeetingOption[];
-  departments: MeetingOption[];
+  departments: MeetingDepartment[];
   canCreate: boolean;
   canWeekly: boolean;
   canUrgent: boolean;
@@ -209,6 +213,7 @@ export interface MaterialRow {
   department?: string;
   departments?: MeetingOption[];
   assigneeId?: string | null;
+  companyWide?: boolean;
   assigneeName?: string | null;
   assignees?: MeetingOption[];
   /** 周会汇总中原有的截止时间。 */
@@ -233,6 +238,7 @@ export interface CoordinationResult {
   department?: string | null;
   departments?: MeetingOption[];
   assigneeId: string | null;
+  companyWide?: boolean;
   assigneeName: string | null;
   assignees?: MeetingOption[];
   /** 协调文本与逾期计算所用的待办时间分别保存。 */

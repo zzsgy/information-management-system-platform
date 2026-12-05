@@ -90,7 +90,10 @@ public class MeetingBookings {
     /** 下拉只返回启用地点，另外提供服务端计算的入口资格。 */
     public Map<String, Object> options(Actor actor) {
         return Sql.map("rooms", db.rows("SELECT id,name FROM portal.meeting_room WHERE enabled ORDER BY name,id"),
-                "departments", db.rows("SELECT id,name FROM iam.department WHERE status='ACTIVE' ORDER BY sort_order,name,id"),
+                "departments", db.rows("""
+                        SELECT id,name,code='ROOT' AS "companyWideEligible"
+                        FROM iam.department WHERE status='ACTIVE' ORDER BY sort_order,name,id
+                        """),
                 "canCreate", isEmployee(actor.userId()), "canWeekly", actor.actions().contains(WEEKLY),
                 "canUrgent", actor.actions().contains(URGENT), "canManageRooms", actor.systemAdministrator());
     }
@@ -517,7 +520,7 @@ public class MeetingBookings {
                 var row = rows.get(i);
                 String unit = Objects.toString(edit.get("reportingDepartment"), row.path("reportingDepartment").asText(author.path("department").asText("")));
                 String reporter = Objects.toString(edit.get("reporterName"), row.path("reporterName").asText(author.path("name").asText("未指定")));
-                String owners = Objects.toString(edit.get("assigneeName"), row.path("assigneeName").asText("未指定"));
+                String owners = coordinationAssigneeLabel(edit, row.path("assigneeName").asText("未指定"));
                 String subject = Objects.toString(edit.get("subject"), row.path("subject").asText());
                 var group = "COMPANY".equals(edit.getOrDefault("category", row.path("category").asText())) ? company : departments;
                 group.add(subject + "\n填报人：" + (unit.isBlank() ? "" : unit + " · ") + reporter
@@ -530,12 +533,20 @@ public class MeetingBookings {
         return numbered.length() == 0 ? null : numbered.toString();
     }
 
+    /** 决议和汇总表共用的责任人文字，同时保留集体配合范围和商定的办理人。 */
+    static String coordinationAssigneeLabel(Map<String, Object> result, String fallback) {
+        if (result == null) return fallback;
+        String name = Objects.toString(result.get("assigneeName"), fallback);
+        return Boolean.TRUE.equals(result.get("companyWide")) && result.get("assigneeId") != null
+                ? "全公司配合（办理人：" + name + "）" : name;
+    }
+
     /** 保存后提供已校验的字段，供已发布纪要同步关联待办。 */
-    record CoordinationUpdate(UUID reporter, UUID previousReporter, String key, String subject, String conclusion, Set<UUID> assignees, Instant due, Map<UUID, Instant> deadlines, boolean followUp) {}
+    record CoordinationUpdate(UUID reporter, UUID previousReporter, String key, String subject, String conclusion, Set<UUID> assignees, Instant due, Map<UUID, Instant> deadlines, boolean followUp, boolean companyWide) {}
 
     /** 在发起人的保存事务中更新协调结果，更正填报归属后仍保留原材料行键。 */
     CoordinationUpdate saveCoordination(Map<String, Object> meeting, UUID id, Map<String, Object> body) {
-        Inputs.only(body, "key", "subject", "category", "expected", "support", "reporterId", "reportingDepartmentId", "conclusion", "departmentId", "departmentIds", "assigneeId", "assigneeIds", "deadlineText", "dueAt", "assigneeDeadlines", "followUp");
+        Inputs.only(body, "key", "subject", "category", "expected", "support", "reporterId", "reportingDepartmentId", "conclusion", "departmentId", "departmentIds", "assigneeId", "assigneeIds", "companyWide", "deadlineText", "dueAt", "assigneeDeadlines", "followUp");
         boolean adding = !body.containsKey("key");
         String key = adding ? "extra-" + UUID.randomUUID() + ":0" : Inputs.text(body, "key", 48);
         String conclusion = optional(body, "conclusion", 3000);
@@ -559,11 +570,16 @@ public class MeetingBookings {
         }
         if (source == null) throw ApiFault.invalid("未找到本次会议的协调事项");
         Map<?, ?> original = Crypto.JSON.convertValue(source, Map.class);
+        // 原始材料保留员工的填报，发起人可在结果中另外指定实际办理人。
+        boolean wasCompanyWide = Boolean.TRUE.equals(previous.getOrDefault("companyWide", original.get("companyWide")));
+        boolean companyWide = flag(body, "companyWide", wasCompanyWide);
         Set<UUID> assignees = body.containsKey("assigneeIds") || body.containsKey("assigneeId")
                 ? selectedCoordinationIds(body, "assigneeIds", "assigneeId")
                 : savedCoordinationIds(previous.isEmpty() ? original : previous, "assignees", "assigneeId");
         boolean wasTracked = Boolean.TRUE.equals(previous.get("followUp"));
         boolean followUp = flag(body, "followUp", published && wasTracked);
+        if (followUp && companyWide && assignees.isEmpty())
+            throw ApiFault.invalid("全公司配合事项生成待办前，请与填报人商定并选择具体办理人");
         var deadlines = personalDeadlines(body.containsKey("assigneeDeadlines") ? body : previous);
         if (!body.containsKey("assigneeDeadlines")) deadlines.keySet().retainAll(assignees);
         if (!assignees.containsAll(deadlines.keySet())) throw ApiFault.invalid("个人截止时间须对应已选责任人");
@@ -584,14 +600,15 @@ public class MeetingBookings {
         Set<UUID> departments = changedDepartment ? selectedCoordinationIds(body, "departmentIds", "departmentId")
                 : savedCoordinationIds(savedDepartment, "departments", "departmentId");
         if ((adding || changedDepartment) && departments.isEmpty()) throw ApiFault.invalid("请选择配合部门");
-        if (assignees.isEmpty() && (source.hasNonNull("assigneeId") || changedDepartment))
+        if (!companyWide && assignees.isEmpty() && (source.hasNonNull("assigneeId") || changedDepartment || wasCompanyWide))
             throw ApiFault.invalid("请选择一名责任人");
         String subject = adding || body.containsKey("subject") ? Inputs.text(body, "subject", 500)
                 : Objects.toString(previous.getOrDefault("subject", source.path("subject").asText()));
         var result = Sql.map("key", key, "subject", subject, "conclusion", conclusion, "deadlineText", deadlineText,
                 "departmentId", null, "department", null, "assigneeId", null, "assigneeName", null,
                 "dueAt", due == null ? null : due.toString(), "followUp", followUp);
-        setCoordinationParties(result, departments, assignees, changedDepartment);
+        result.put("companyWide", companyWide);
+        setCoordinationParties(result, departments, assignees, changedDepartment, companyWide);
         if (!deadlines.isEmpty()) result.put("assigneeDeadlines", deadlines.entrySet().stream().collect(
                 java.util.stream.Collectors.toMap(e -> e.getKey().toString(), e -> e.getValue().toString())));
         for (String field : List.of("category", "expected", "support", "reporterId", "reporterName", "reporterNo", "reportingDepartmentId", "reportingDepartment"))
@@ -616,7 +633,7 @@ public class MeetingBookings {
         if (previous.isEmpty()) results.add(result);
         else results.set(results.indexOf(previous), result);
         db.update("UPDATE portal.meeting_booking SET coordination_results=?::jsonb WHERE id=?", Crypto.json(results), id);
-        return new CoordinationUpdate(reporter, previousReporter, key, subject, conclusion, assignees, due, deadlines, followUp);
+        return new CoordinationUpdate(reporter, previousReporter, key, subject, conclusion, assignees, due, deadlines, followUp, companyWide);
     }
 
     /** 行键始终指向原填报记录，更正填报人后用新员工生成跟踪待办。 */
@@ -633,7 +650,7 @@ public class MeetingBookings {
             String key = (String) result.get("key");
             if (!key.startsWith("extra-")) continue;
             var row = new LinkedHashMap<String, Object>();
-            for (String field : List.of("category", "subject", "support", "expected", "department", "assigneeName", "deadlineText"))
+            for (String field : List.of("category", "subject", "support", "expected", "department", "companyWide", "assigneeId", "assigneeName", "deadlineText"))
                 row.put(field, result.get(field));
             var author = Sql.map("name", result.get("reporterName"), "department", result.get("reportingDepartment"));
             tables.add(Sql.map("kind", "COORDINATION", "attendeeId", key.substring(0, key.indexOf(':')),
@@ -863,15 +880,19 @@ public class MeetingBookings {
         return addMaterialAuthor(payload, attendee);
     }
 
-    /** 会前个人填报继续使用单部门和单人选择。 */
+    /** 会前在所选部门中指定一人，选公司时也可只记录全公司配合。 */
     private Map<String, Object> structuredRow(String kind, Map<String, Object> row) {
-        Inputs.only(row, "subject", "expected", "departmentId", "personId", "category", "support");
-        if (!kind.equals("COORDINATION")) return materialRow(row);
+        if (!kind.equals("COORDINATION")) {
+            Inputs.only(row, "subject", "expected", "departmentId", "personId", "category", "support");
+            return materialRow(row);
+        }
+        Inputs.only(row, "subject", "expected", "departmentId", "personId", "category", "support", "companyWide");
         UUID department = Inputs.nullableUuid(row.get("departmentId"));
         if (department == null) throw ApiFault.invalid("请选择配合部门");
         UUID assignee = Inputs.nullableUuid(row.get("personId"));
-        if (assignee == null) throw ApiFault.invalid("请选择配合部门的一名责任人");
-        return coordinationRow(row, Set.of(department), Set.of(assignee));
+        if (assignee == null && !Boolean.TRUE.equals(row.get("companyWide")))
+            throw ApiFault.invalid("请选择配合部门的一名责任人");
+        return coordinationRow(row, Set.of(department), assignee == null ? Set.of() : Set.of(assignee));
     }
 
     private Map<String, Object> materialRow(Map<String, Object> row) {
@@ -887,13 +908,16 @@ public class MeetingBookings {
         entry.put("category", Inputs.choice(row.getOrDefault("category", "DEPARTMENT"), "COMPANY", "DEPARTMENT"));
         String support = optional(row, "support", 1000);
         if (support != null) entry.put("support", support);
-        setCoordinationParties(entry, departments, assignees, true);
+        boolean companyWide = flag(row, "companyWide", false);
+        if (companyWide && !assignees.isEmpty()) throw ApiFault.invalid("填报时请选择全公司配合或具体责任人");
+        if (companyWide) entry.put("companyWide", true);
+        setCoordinationParties(entry, departments, assignees, true, companyWide);
         return entry;
     }
 
     /** 名称和选择顺序随事项保存，兼容既有单选字段及文本汇总。 */
     private void setCoordinationParties(Map<String, Object> entry, Set<UUID> departments, Set<UUID> assignees,
-                                        boolean requireActiveDepartments) {
+                                        boolean requireActiveDepartments, boolean companyWide) {
         String ids = uuidArray(departments);
         var partners = db.rows("""
                 SELECT id,name,code FROM iam.department WHERE (?=false OR status='ACTIVE') AND id=ANY(?::uuid[])
@@ -901,8 +925,11 @@ public class MeetingBookings {
                 """, requireActiveDepartments, ids, ids);
         if (partners.size() != departments.size()) throw ApiFault.invalid("请选择有效的配合部门");
         putCoordinationOptions(entry, partners, "departments", "departmentId", "department");
+        boolean includesCompany = partners.stream().anyMatch(unit -> "ROOT".equals(unit.get("code")));
+        if (companyWide && !includesCompany) throw ApiFault.invalid("配合部门选择公司时才可选择全公司配合");
+        if (companyWide && assignees.isEmpty()) entry.put("assigneeName", "全公司配合");
         if (assignees.isEmpty()) return;
-        boolean company = partners.isEmpty() || partners.stream().anyMatch(unit -> "ROOT".equals(unit.get("code")));
+        boolean company = partners.isEmpty() || includesCompany;
         String employees = uuidArray(assignees);
         var people = db.rows("""
                 SELECT id,name FROM iam.user_account WHERE id=ANY(?::uuid[]) AND %s
@@ -1136,6 +1163,10 @@ public class MeetingBookings {
                         var edit = byKey.get(table.path("attendeeId").asText() + ":" + i);
                         if (edit == null) continue;
                         var entry = (tools.jackson.databind.node.ObjectNode) rows.get(i);
+                        if (edit.containsKey("companyWide")) {
+                            entry.put("companyWide", Boolean.TRUE.equals(edit.get("companyWide")));
+                            entry.set("assigneeId", Crypto.JSON.valueToTree(edit.get("assigneeId")));
+                        }
                         for (String field : List.of("subject", "category", "support", "expected", "reporterName",
                                 "reportingDepartment", "department", "assigneeName", "deadlineText")) {
                             if (edit.get(field) != null) entry.put(field, edit.get(field).toString());

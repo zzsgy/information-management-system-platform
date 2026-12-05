@@ -67,7 +67,8 @@ public class MeetingFollowUp {
             for (var result : tracked) {
                 String key = (String) result.get("key");
                 var assignees = new LinkedHashSet<>(MeetingBookings.savedCoordinationIds(result, "assignees", "assigneeId"));
-                assignees.add(bookings.coordinationReporter(id, key, result));
+                // 全公司配合仅表明会议记录的协作范围，填报人也须被明确指定才领取待办。
+                if (!Boolean.TRUE.equals(result.get("companyWide"))) assignees.add(bookings.coordinationReporter(id, key, result));
                 assignees.addAll(extra.getOrDefault(key, Set.of()));
                 items.add(new DraftItem(result.get("subject") + "\n" + result.get("conclusion"),
                         assignees, MeetingBookings.inputTime(result.get("dueAt")), MeetingBookings.personalDeadlines(result), key));
@@ -137,13 +138,14 @@ public class MeetingFollowUp {
                 db.update("UPDATE portal.meeting_item SET removed_at=CURRENT_TIMESTAMP WHERE meeting_id=? AND coordination_key=? AND removed_at IS NULL", id, result.key());
             } else {
                 var assignees = new LinkedHashSet<>(result.assignees());
-                assignees.add(result.reporter());
+                if (!result.companyWide()) assignees.add(result.reporter());
                 var previous = bookings.coordinationResults(meeting).stream()
-                        .filter(saved -> result.key().equals(saved.get("key")))
-                        .map(saved -> MeetingBookings.savedCoordinationIds(saved, "assignees", "assigneeId")).findFirst().orElse(Set.of());
+                        .filter(saved -> result.key().equals(saved.get("key"))).findFirst().orElse(Map.of());
+                var previousDefaults = new LinkedHashSet<>(MeetingBookings.savedCoordinationIds(previous, "assignees", "assigneeId"));
+                if (!Boolean.TRUE.equals(previous.get("companyWide"))) previousDefaults.add(result.previousReporter());
                 for (var assignment : assignments) {
                     UUID employee = (UUID) assignment.get("assignee_id");
-                    if (!previous.contains(employee) && !employee.equals(result.previousReporter())) assignees.add(employee);
+                    if (!previousDefaults.contains(employee)) assignees.add(employee);
                 }
                 var draft = new DraftItem(result.subject() + "\n" + result.conclusion(),
                         assignees, result.due(), result.deadlines(), result.key());

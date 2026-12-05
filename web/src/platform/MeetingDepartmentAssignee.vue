@@ -11,12 +11,14 @@ const props = defineProps<{
   departmentIds?: string[];
   excluded?: string[];
   selectedName?: string | null;
+  allowCompanyWide?: boolean;
   /** 发起人在原生对话框内编辑时，下拉面板也需要挂在该对话框内。 */
   appendTo?: HTMLElement;
   label: string;
 }>();
 const emit = defineEmits<{ select: [person: MeetingPerson] }>();
 const assignee = defineModel<string>({ required: true });
+const companyWide = defineModel<boolean>("companyWide");
 const candidates = ref<MeetingPerson[]>([]);
 const loading = ref(false);
 const error = ref("");
@@ -100,20 +102,23 @@ watch(
   { immediate: true },
 );
 
-function select(id: string) {
-  const person = candidates.value.find((candidate) => candidate.id === id);
+/** 全公司配合使用独立标记，员工字段只保存真实账号。 */
+function select(value: string | boolean) {
+  if (props.allowCompanyWide) companyWide.value = value === true;
+  assignee.value = typeof value === "string" ? value : "";
+  const person = candidates.value.find((candidate) => candidate.id === value);
   if (person) emit("select", person);
 }
 </script>
 
 <template>
   <ElSelect
-    v-model="assignee"
+    :model-value="companyWide ? true : assignee"
     class="meeting-assignee"
     :aria-label="label"
     :append-to="appendTo"
-    :disabled="!departments.length || !!error"
-    :loading="loading"
+    :disabled="!departments.length || (!!error && !allowCompanyWide)"
+    :loading="loading && !allowCompanyWide"
     :placeholder="departments.length ? '姓名、拼音或工号' : '请先选配合部门'"
     filterable
     default-first-option
@@ -126,6 +131,11 @@ function select(id: string) {
     <template #label="{ label: selectedLabel }">
       <span :title="selectedLabel">{{ selectedLabel }}</span>
     </template>
+    <ElOption
+      v-if="allowCompanyWide && (!keyword.trim() || '全公司配合'.includes(keyword.trim()))"
+      :value="true"
+      label="全公司配合"
+    />
     <ElOption
       v-if="missingSelection && !keyword"
       :value="assignee"

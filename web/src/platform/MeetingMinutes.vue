@@ -64,16 +64,18 @@ const extraTrackers = ref<Record<string, MeetingOption[]>>(
 const busy = ref(false),
   error = ref("");
 const publish = ref(false);
-/** 待发布的协调事项自动带入原填报人和配合部门责任人。 */
+/** 全公司配合仅带入明确指定的人员，其他协调事项沿用原填报人和责任人。 */
 const coordinationTasks = computed(() =>
   (props.meeting.coordinationResults ?? []).filter((result) => result.followUp).map((result) => {
     const author = props.meeting.attendees.find((person) => person.id === result.key.split(":")[0]);
     const defaults: MeetingOption[] = [];
-    if (result.reporterId) defaults.push({ id: result.reporterId, name: result.reporterName ?? "填报人" });
-    else if (author) defaults.push({ id: author.userId, name: author.name });
+    if (!result.companyWide) {
+      if (result.reporterId) defaults.push({ id: result.reporterId, name: result.reporterName ?? "填报人" });
+      else if (author) defaults.push({ id: author.userId, name: author.name });
+    }
     const assignees = result.assignees ?? (result.assigneeId
       ? [{ id: result.assigneeId, name: result.assigneeName ?? "配合部门责任人" }] : []);
-    defaults.push(...assignees.filter((person) => person.id !== (result.reporterId ?? author?.userId)));
+    defaults.push(...assignees.filter((person) => !defaults.some(({ id }) => id === person.id)));
     return { ...result, defaults };
   }),
 );

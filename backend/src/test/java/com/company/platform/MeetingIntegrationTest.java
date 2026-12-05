@@ -735,6 +735,72 @@ class MeetingIntegrationTest {
         }
     }
 
+    /** 全公司配合可独立记入材料；发布和会后补录均只为商定的办理人分派待办。 */
+    @Test
+    void companyWideRecordOnlyAssignsNamedPeople() throws IOException {
+        var booking = meeting(roomA, Instant.now().plusSeconds(3600), employee);
+        booking.put("materialTypes", List.of("COORDINATION"));
+        booking.put("trackFollowUp", true);
+        UUID id = bookings.create(organizer, request(), booking);
+        var company = values(bookings.options(employee), "departments").stream()
+                .filter(unit -> Boolean.TRUE.equals(unit.get("companyWideEligible"))).findFirst().orElseThrow();
+        var row = Sql.map("subject", "统一执行规程", "expected", "使用新版规程", "category", "DEPARTMENT",
+                "departmentId", department.toString(), "companyWide", true);
+        var body = Map.<String, Object>of("kind", "COORDINATION", "rows", List.of(row));
+        assertEquals(400, assertThrows(ApiFault.class, () -> bookings.materials(employee, id, request(), body)).status);
+        row.put("departmentId", company.get("id").toString());
+        row.put("personId", employee.userId().toString());
+        assertEquals(400, assertThrows(ApiFault.class, () -> bookings.materials(employee, id, request(), body)).status);
+        row.remove("personId");
+        bookings.materials(employee, id, request(), body);
+        var material = values(attendee(organizer, id, employee), "materials").getFirst();
+        var stored = Crypto.JSON.valueToTree(material.get("data")).path("rows").get(0);
+        assertTrue(stored.path("companyWide").asBoolean());
+        assertFalse(stored.hasNonNull("assigneeId"));
+        String key = material.get("attendeeId") + ":0";
+        bookings.start(organizer, id, request());
+        var edit = Sql.map("key", key, "conclusion", "统一使用新版规程");
+        followUp.saveCoordination(organizer, id, request(), edit);
+        edit.put("followUp", true);
+        edit.put("dueAt", Instant.now().plusSeconds(86400).toString());
+        assertEquals(400, assertThrows(ApiFault.class, () -> followUp.saveCoordination(organizer, id, request(), edit)).status);
+
+        // 会中另补一条已商定人选的事项，用同一次发布核实有、无办理人的两条记录。
+        var add = Sql.map("subject", "汇总问题", "expected", "汇总完成", "category", "COMPANY",
+                "companyWide", true, "departmentIds", List.of(company.get("id").toString()),
+                "reportingDepartmentId", department.toString(), "reporterId", employee.userId().toString(),
+                "conclusion", "提交汇总清单", "assigneeIds", List.of(outsider.userId().toString()),
+                "followUp", true, "dueAt", edit.get("dueAt"));
+        followUp.saveCoordination(organizer, id, request(), add);
+        bookings.end(organizer, id, request());
+        int version = ((Number) bookings.detail(organizer, id).get("rowVersion")).intValue();
+        followUp.saveMinutes(organizer, id, request(), version, Map.of("publish", true));
+        var groups = values(bookings.detail(organizer, id), "items");
+        assertEquals(1, groups.size());
+        assertEquals(List.of(outsider.userId()), values(groups.getFirst(), "trackers").stream()
+                .map(person -> person.get("assigneeId")).toList());
+
+        assertEquals(400, assertThrows(ApiFault.class, () -> followUp.saveCoordination(organizer, id, request(), edit)).status);
+        edit.put("assigneeIds", List.of(outsider.userId().toString()));
+        followUp.saveCoordination(organizer, id, request(), edit);
+        var detail = bookings.detail(organizer, id);
+        assertTrue(values(detail, "coordinationResults").stream().allMatch(result -> Boolean.TRUE.equals(result.get("companyWide"))));
+        assertEquals(2, values(detail, "items").size());
+        for (var group : values(detail, "items")) {
+            assertEquals(List.of(outsider.userId()), values(group, "trackers").stream().map(person -> person.get("assigneeId")).toList());
+        }
+        try (var zip = new ZipInputStream(new ByteArrayInputStream(workbooks.download(organizer, id, false)))) {
+            for (ZipEntry entry; (entry = zip.getNextEntry()) != null;) {
+                if (entry.getName().equals("xl/worksheets/sheet1.xml")) {
+                    assertTrue(new String(zip.readAllBytes(), StandardCharsets.UTF_8)
+                            .contains("全公司配合（办理人：" + outsider.user().get("name") + "）"));
+                    return;
+                }
+            }
+            fail("缺少会议汇总工作表");
+        }
+    }
+
     @Test
     void organizerCanAmendCoordinationFieldsAndTrackingThroughoutMeeting() throws IOException {
         var booking = meeting(roomA, Instant.now().plusSeconds(3600), employee);

@@ -12,7 +12,7 @@ import {
   type MaterialKind,
   type MaterialRow,
   type MeetingMaterial,
-  type MeetingOption,
+  type MeetingDepartment,
 } from "./meeting";
 
 const props = defineProps<{
@@ -20,7 +20,7 @@ const props = defineProps<{
   kind: MaterialKind;
   author: { name: string; department: string };
   existing?: MeetingMaterial;
-  departments: MeetingOption[];
+  departments: MeetingDepartment[];
 }>();
 const emit = defineEmits<{ saved: [] }>();
 const narrative = ref(props.existing?.data.markdown ?? props.existing?.data.text ?? "");
@@ -40,9 +40,9 @@ const busy = ref(false);
 const contentSignature = computed(() => JSON.stringify(
   props.kind === "REPORT" || props.kind === "WEEKLY_PLAN"
     ? narrative.value
-    : rows.value.map(({ subject, expected, departmentId, category, support, assigneeId }) => ({
+    : rows.value.map(({ subject, expected, departmentId, category, support, assigneeId, companyWide }) => ({
         subject, expected,
-        ...(props.kind === "COORDINATION" ? { departmentId, category, support, assigneeId } : {}),
+        ...(props.kind === "COORDINATION" ? { departmentId, category, support, assigneeId, companyWide: !!companyWide } : {}),
       })),
 ));
 const submittedSignature = ref(props.existing ? contentSignature.value : null);
@@ -62,7 +62,7 @@ const rowErrors = computed(() => filledRows.value.flatMap(({ row, number }) => {
   if (!row.expected.trim()) missing.push("期望结果 / 验收标准");
   if (props.kind === "COORDINATION") {
     if (!row.departmentId) missing.push("配合部门");
-    if (!row.assigneeId) missing.push("责任人（唯一）");
+    if (!row.assigneeId && !row.companyWide) missing.push("责任人");
   }
   return missing.length ? [`第 ${number} 行请填写「${missing.join("」和「")}」`] : [];
 }));
@@ -84,10 +84,11 @@ function collect() {
   return entries.length || props.kind === "COORDINATION"
     ? {
         kind: props.kind,
-        rows: entries.map(({ row: { subject, expected, departmentId, category, support, assigneeId } }) => ({
+        rows: entries.map(({ row: { subject, expected, departmentId, category, support, assigneeId, companyWide } }) => ({
           subject,
           expected,
-          ...(props.kind === "COORDINATION" ? { departmentId, category, support, personId: assigneeId } : {}),
+          ...(props.kind === "COORDINATION" ? { departmentId, category, support,
+            ...(companyWide ? { companyWide: true } : { personId: assigneeId }) } : {}),
         })),
       }
     : null;
@@ -170,7 +171,7 @@ async function submit() {
               <th v-if="kind === 'COORDINATION'" scope="col">
                 配合部门 <small>必填</small>
               </th>
-              <th v-if="kind === 'COORDINATION'" scope="col">责任人（唯一） <small>必填</small></th>
+              <th v-if="kind === 'COORDINATION'" scope="col">责任人 <small>必填</small></th>
               <th scope="col">操作</th>
             </tr>
           </thead>
@@ -215,7 +216,7 @@ async function submit() {
                 <select
                   v-model="row.departmentId"
                   :aria-label="'配合部门 第 ' + (index + 1) + ' 行'"
-                  @change="row.assigneeId = ''; row.assigneeName = null"
+                  @change="row.assigneeId = ''; row.assigneeName = null; row.companyWide = false"
                 >
                   <option :value="null">未选择</option>
                   <option
@@ -230,9 +231,11 @@ async function submit() {
               <td v-if="kind === 'COORDINATION'">
                 <MeetingDepartmentAssignee
                   v-model="row.assigneeId"
+                  v-model:company-wide="row.companyWide"
                   :department-id="row.departmentId"
+                  :allow-company-wide="departments.some(unit => unit.id === row.departmentId && unit.companyWideEligible)"
                   :selected-name="row.assigneeName"
-                  :label="'责任人（唯一） 第 ' + (index + 1) + ' 行'"
+                  :label="'责任人 第 ' + (index + 1) + ' 行'"
                 />
               </td>
               <td>
