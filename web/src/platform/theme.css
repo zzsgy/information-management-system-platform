@@ -308,33 +308,66 @@ button:disabled {
 }
 /* 顶部卡片首页的内容居中；顶栏的品牌与账号靠近视口两侧。 */
 .platform-shell.workspace-home:not(.with-workspace-sidebar) {
-  --page-gutter: max(clamp(14px, 2vw, 28px), calc((100% - 1324px) / 2));
+  --page-gutter: max(clamp(14px, 2vw, 28px), calc((100% - 1360px) / 2));
 }
-.workspace-home .account-menu .profile-button {
+.platform-shell .portal-account-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 34px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ink);
+  transition: background-color 0.15s, color 0.15s;
+}
+.platform-shell .portal-account-link:hover,
+.platform-shell .portal-account-link.active {
+  background: var(--brand-soft);
+  color: var(--brand-hover);
+}
+.platform-shell .account-menu .profile-button {
+  display: inline-flex;
+  align-items: center;
   min-height: 36px;
-  padding: 3px 10px 3px 4px;
+  padding: 3px 11px 3px 4px;
   gap: 7px;
   border: 1px solid var(--line);
   border-radius: 999px;
   background: var(--surface-muted);
   color: var(--ink);
+  font-size: 12.5px;
+  font-weight: 600;
+  transition: background-color 0.15s, border-color 0.15s, color 0.15s;
 }
-.workspace-home .profile-button > span:last-child {
-  max-inline-size: min(8em, 26vw);
+.platform-shell .profile-button > .profile-name {
+  max-inline-size: min(8.5em, 26vw);
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
 }
-.workspace-home .account-menu .profile-button:hover,
-.workspace-home .account-menu:has(:popover-open) .profile-button {
+.platform-shell .account-menu .avatar {
+  width: 28px;
+  height: 28px;
+  font-size: 12px;
+  font-weight: 700;
+  border-color: color-mix(in srgb, var(--brand) 22%, var(--line));
+}
+.platform-shell .account-menu .profile-button:hover,
+.platform-shell .account-menu:has(:popover-open) .profile-button {
   border-color: var(--brand);
   border-radius: 999px;
   background: var(--brand-soft);
+  color: var(--brand-hover);
 }
-.workspace-home .portal-search:focus-within {
+.platform-shell .portal-search:focus-within {
+  background: var(--surface);
   border-color: var(--brand);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--brand) 15%, transparent);
 }
-.workspace-home .portal-search > input:focus {
+.platform-shell .portal-search > input:focus {
+  background: transparent;
   box-shadow: none;
   border-color: transparent;
 }
@@ -935,7 +968,6 @@ html,
   .platform-shell.workspace-home.with-workspace-sidebar > .workspace-sidebar {
     inset-block-start: var(--home-header-height);
     gap: 3px;
-    background: color-mix(in srgb, var(--surface) 92%, var(--brand-soft));
     box-shadow: none;
   }
 

@@ -23,7 +23,9 @@ describe("浏览器外观偏好", () => {
     const settings = await import("../../src/platform/appearance");
     settings.initializeAppearance();
     expect(env.dataset).toMatchObject({ theme: "paper", font: "system", wallpaper: "false" });
-    expect(settings.appearanceThemes.filter((theme) => !theme.background).map((theme) => theme.id)).toEqual(["blue", "teal", "green", "violet", "paper"]);
+    expect(settings.appearanceThemes.filter((theme) => !theme.background).map((theme) => theme.id)).toEqual(["blue", "teal", "sage", "green", "violet", "paper"]);
+    settings.selectAppearance("sage");
+    expect(env.dataset).toMatchObject({ theme: "sage", wallpaper: "false" });
   });
 
   it("主题和字体独立保存，刷新恢复两项选择", async () => {

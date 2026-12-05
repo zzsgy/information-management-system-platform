@@ -7,6 +7,7 @@ import {
   type Announcement,
   type Site,
   portalTime,
+  productionMonitorSummary,
   siteCategories,
 } from "./portal";
 import PortalTasks from "./PortalTasks.vue";
@@ -97,11 +98,12 @@ const greeting = computed(() => {
   return hour < 12 ? "上午好" : hour < 18 ? "下午好" : "晚上好";
 });
 const descriptions: Record<string, string> = {
-  drive: "共享资料，有序协作。",
-  archive: "档案查询、审批与借还。",
-  meetings: "预约会议室，处理参会邀请。",
-  "data-intake": "数据源、映射与同步任务。",
-  management: "组织、权限与运行维护。",
+  drive: "共享资料，有序协作",
+  archive: "档案查询、审批与借还",
+  meetings: "预约会议室，处理参会邀请",
+  "data-intake": "数据源、映射与同步任务",
+  management: "组织、权限与运行维护",
+  "production-monitor": productionMonitorSummary,
 };
 /** 返回时直接显示本会话已加载的内容，并在后台获取最新数据。 */
 async function loadHome(activity = true) {
@@ -166,9 +168,11 @@ onDeactivated(() => window.removeEventListener("announcement-confirmed", confirm
         :href="item.code === 'production-monitor' ? undefined : '#/' + item.code"
       >
         <div class="application-copy">
-          <h2>{{ item.name }}</h2>
+          <h2>
+            <span>{{ item.name }}</span>
+            <small v-if="item.code === 'production-monitor'" class="app-planned-tag">规划中</small>
+          </h2>
           <p v-if="descriptions[item.code]">{{ descriptions[item.code] }}</p>
-          <p v-else-if="item.code === 'production-monitor'">待开发</p>
         </div>
         <span class="application-icon" aria-hidden="true"
           ><Icon :name="item.icon" :size="22"
@@ -216,8 +220,18 @@ onDeactivated(() => window.removeEventListener("announcement-confirmed", confirm
           </section>
         </div>
         <section class="panel portal-panel planned-panel community-panel" aria-labelledby="community-title">
-          <h2 id="community-title"><Icon name="message" :size="18" />百林社区 · 同事交流角</h2>
-          <p>待开发</p>
+          <div class="planned-heading">
+            <h2 id="community-title"><Icon name="message" :size="18" />百林社区 · 同事交流角</h2>
+            <span class="planned-status-pill">非正式轻社区 · 规划中</span>
+          </div>
+          <div class="planned-showcase">
+            <p class="planned-summary">面向全员的内部自由交流广场，发帖与评论均可自主选择实名或随机匿名马甲。</p>
+            <ul class="planned-feature-tags" aria-label="规划能力">
+              <li>实名 / 随机花名切换</li>
+              <li>技术经验与园区热议</li>
+              <li>表情气泡表态与投票</li>
+            </ul>
+          </div>
         </section>
       </div>
       <div class="workspace-column workspace-side-column">
@@ -307,8 +321,18 @@ onDeactivated(() => window.removeEventListener("announcement-confirmed", confirm
           </div>
         </section>
         <section class="panel portal-panel planned-panel software-panel" aria-labelledby="software-library-title">
-          <h2 id="software-library-title"><Icon name="download" :size="18" />驱动与软件库</h2>
-          <p>待开发</p>
+          <div class="planned-heading">
+            <h2 id="software-library-title"><Icon name="download" :size="18" />驱动与软件库</h2>
+            <span class="planned-status-pill">规划中</span>
+          </div>
+          <div class="planned-showcase">
+            <p class="planned-summary">集中上传保存与分发企业内网驱动及常用办公软件，按硬件与系统版本规范归档。</p>
+            <ul class="planned-feature-tags" aria-label="规划分类">
+              <li>办公打印与条码外设</li>
+              <li>实验与生产仪器驱动</li>
+              <li>必备客户端内网直装</li>
+            </ul>
+          </div>
         </section>
       </div>
     </div>
@@ -405,7 +429,24 @@ html[data-theme="watercolor"] .workspace .welcome {
   box-shadow: var(--shadow-panel);
   color: var(--ink);
 }
-.portal-applications .application-card h2 { margin: 0; font-size: 1rem; line-height: 1.45; }
+.portal-applications .application-card h2 {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  font-size: 1rem;
+  line-height: 1.45;
+}
+.app-planned-tag {
+  padding: 1px 6px;
+  border-radius: 99px;
+  background: color-mix(in srgb, var(--success) 13%, var(--surface));
+  color: var(--success);
+  font-size: .72rem;
+  font-weight: 600;
+  line-height: 1.4;
+}
 .portal-applications .application-card p { display: block; margin: 4px 0 0; font-size: .82rem; line-height: 1.5; }
 .application-copy { min-width: 0; overflow-wrap: anywhere; }
 .application-card[data-module="archive"] { --app-accent: #0284c7; }
@@ -472,24 +513,61 @@ html[data-theme="watercolor"] .workspace .welcome {
   --planned-accent: var(--brand);
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 11px;
 }
-.community-panel { --planned-accent: var(--warning); }
+.community-panel { --planned-accent: var(--brand); }
 .software-panel { flex-grow: 1; }
+.planned-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
 .planned-panel h2 { display: flex; align-items: center; gap: 8px; margin: 0; }
 .planned-panel h2 .p-icon { color: var(--planned-accent); }
-.planned-panel p {
-  display: grid;
-  place-items: center;
-  flex: 1;
-  min-height: 64px;
-  margin: 0;
-  padding: 14px;
-  border: 1px dashed color-mix(in srgb, var(--planned-accent) 20%, var(--line));
-  border-radius: 9px;
-  background: color-mix(in srgb, var(--planned-accent) 3%, var(--surface));
+.planned-status-pill {
+  padding: 2px 9px;
+  border-radius: 99px;
+  background: var(--surface-muted);
+  border: 1px solid var(--line);
   color: var(--text-secondary);
-  font-size: .88rem;
+  font-size: .76rem;
+  font-weight: 600;
+}
+.planned-showcase {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 10px;
+  flex: 1;
+  padding: 13px 14px;
+  border: 1px dashed color-mix(in srgb, var(--planned-accent) 24%, var(--line));
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--surface-muted) 65%, var(--surface));
+}
+.planned-summary {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: .86rem;
+  line-height: 1.55;
+}
+.planned-feature-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.planned-feature-tags li {
+  padding: 3px 10px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: .8rem;
+  font-weight: 500;
 }
 @container workspace (max-width: 63rem) {
   .workspace .portal-home-grid { grid-template-columns: minmax(0, 1fr); }

@@ -7,19 +7,23 @@
 }
 .workspace-news .portal-home-notice {
   display: block;
-  padding: 8px 10px;
+  padding: 9px 11px;
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: 9px;
   color: var(--ink);
   background: color-mix(in srgb, var(--surface-muted) 55%, var(--surface));
+  transition: border-color 0.15s, background-color 0.15s;
 }
-.workspace-news .portal-home-notice + .portal-home-notice { margin-block-start: 7px; }
+.workspace-news .portal-home-notice + .portal-home-notice { margin-block-start: 8px; }
 .workspace-news .portal-home-notice strong {
-  margin-block-end: 3px;
-  font-size: .95rem;
-  line-height: 1.5;
+  margin-block-end: 4px;
+  font-size: .94rem;
+  line-height: 1.45;
 }
-.workspace-news .portal-home-notice:hover { border-color: var(--brand); }
+.workspace-news .portal-home-notice:hover {
+  border-color: var(--brand);
+  background: color-mix(in srgb, var(--brand-soft) 35%, var(--surface));
+}
 .workspace-news .portal-home-notice:hover strong,
 .workspace-news .portal-heading a:hover { color: var(--brand-hover); }
 .workspace-news .portal-pin {
@@ -30,19 +34,25 @@
 .workspace-news .portal-meta {
   align-items: baseline;
   gap: 2px 8px;
-  font-size: .86rem;
-  line-height: 1.5;
+  font-size: .82rem;
+  line-height: 1.45;
   overflow-wrap: anywhere;
 }
 .workspace-news .portal-meta time {
   margin-inline-start: auto;
   font-variant-numeric: tabular-nums;
 }
-.workspace-news .announcement-read-state { margin-inline-start: 3px; }
-.workspace-news .announcement-owner,
+.workspace-news .announcement-read-state { margin-inline-start: 5px; }
+.workspace-news .announcement-owner:not(.mine) {
+  padding: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font-weight: 400;
+}
+.workspace-news .announcement-owner.mine,
 .workspace-news .announcement-read-state {
-  padding: 0 4px;
-  font-size: .82rem;
+  padding: 0 5px;
+  font-size: .78rem;
 }
 
 /* 快捷入口与分组网站分别限制列表高度，配置很多网址时仍可直接切换页签。 */

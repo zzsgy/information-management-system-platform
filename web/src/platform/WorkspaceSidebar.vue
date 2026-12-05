@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import Icon from "../preview/PlatformIcon.vue";
 import biolinkLogo from "./assets/biolink-logo.png";
+import { productionMonitorSummary } from "./portal";
 
 defineProps<{
   applications: { code: string; name: string; icon: string }[];
@@ -31,7 +32,8 @@ defineProps<{
       <div v-if="item.code === 'production-monitor'" class="workspace-upcoming">
         <Icon :name="item.icon" :size="19" />
         <span>{{ item.name }}</span>
-        <small>待开发</small>
+        <small>规划中</small>
+        <p>{{ productionMonitorSummary }}</p>
       </div>
       <a
         v-else
@@ -83,13 +85,19 @@ defineProps<{
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  gap: 6px;
+  gap: 5px;
   padding: 16px 12px;
   border-radius: 14px;
   border-inline-end: 1px solid var(--line);
-  background: linear-gradient(165deg, var(--brand-soft), var(--surface) 48%);
+  background: color-mix(in srgb, var(--surface) 92%, var(--brand-soft));
   box-shadow: var(--shadow);
   color: var(--ink);
+}
+
+/* 图片主题让壁纸透过侧栏，表面色仍随深浅主题变化。 */
+:root[data-wallpaper="true"] .workspace-sidebar {
+  background: color-mix(in srgb, var(--surface) 72%, transparent);
+  backdrop-filter: blur(14px);
 }
 
 .workspace-sidebar-brand {
@@ -139,7 +147,7 @@ defineProps<{
 .workspace-module-link.active {
   color: var(--brand-hover);
   background: var(--brand-soft);
-  box-shadow: inset 3px 0 var(--brand);
+  font-weight: 650;
 }
 
 .workspace-sidebar .application-icon,
@@ -175,6 +183,12 @@ defineProps<{
   border-radius: 4px;
   font-size: 10px;
   white-space: nowrap;
+}
+
+.workspace-upcoming p {
+  grid-column: 2 / -1;
+  margin: 0;
+  font-size: 12px;
 }
 
 /* 较窄的菜单把状态移到名称下方，避免长模块名单字换行。 */

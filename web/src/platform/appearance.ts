@@ -7,14 +7,15 @@ import botanical from "./assets/themes/botanical.png";
 /** 外观只保存当前浏览器的界面偏好，不读取或改变账号、权限和业务资料。 */
 export const appearanceThemes = [
   { id: "blue", name: "标准蓝", description: "蓝白灰，通用办公配色", primary: "#2563eb", soft: "#eff6ff", background: "", dark: false },
-  { id: "teal", name: "清朗青", description: "青色强调，清爽简洁", primary: "#087f88", soft: "#e8f5f5", background: "", dark: false },
+  { id: "teal", name: "清朗青", description: "百林科松石青，清透现代", primary: "#0a796e", soft: "#e6f5f3", background: "", dark: false },
+  { id: "sage", name: "温润柔砂", description: "低饱和草木灰绿，温润护眼", primary: "#486a51", soft: "#e9efe6", background: "", dark: false },
   { id: "green", name: "沉静绿", description: "柔和绿色，沉稳自然", primary: "#287451", soft: "#edf7f0", background: "", dark: false },
   { id: "violet", name: "雅致紫", description: "低饱和紫色，柔和清晰", primary: "#7254b3", soft: "#f4f0fb", background: "", dark: false },
   { id: "paper", name: "暖纸墨金", description: "暖纸白、深墨蓝与金色点缀", primary: "#1a1a2e", soft: "#f5ead6", background: "", dark: false },
   { id: "watercolor", name: "青岚水彩", description: "蓝绿水彩，搭配清透青色", primary: "#277c83", soft: "#e4f3ef", background: watercolor, dark: false },
   { id: "sunrise", name: "暖阳流金", description: "柔暖光影，搭配橙金与暖白", primary: "#99502f", soft: "#faeadb", background: sunrise, dark: false },
   { id: "aurora", name: "星河极光", description: "深色星空，搭配青色极光", primary: "#66d5ce", soft: "#203e48", background: aurora, dark: true },
-  { id: "botanical", name: "浅纸草木", description: "草木纸纹，搭配低饱和橄榄绿", primary: "#617044", soft: "#edf0e2", background: botanical, dark: false },
+  { id: "botanical", name: "浅纸草木", description: "轻柔草木底纹，搭配清雅柔绿", primary: "#526846", soft: "#ebf0e4", background: botanical, dark: false },
 ] as const;
 /** 沿用原有五个主题标识，兼容旧浏览器偏好。 */
 export type AppearanceTheme = typeof appearanceThemes[number]["id"];

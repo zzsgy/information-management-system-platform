@@ -20,6 +20,7 @@ async function signIn(page: Page) {
     .getByLabel("登录密码", { exact: true })
     .fill(config.IMS_PLATFORM_ADMIN_PASSWORD);
   await page.getByRole("button", { name: "登录工作台" }).click();
+  await expect(page).toHaveURL(/#\/home$/);
   await expect(
     page.getByRole("heading", { name: /好，平台管理员/ }),
   ).toBeVisible();
@@ -36,6 +37,93 @@ async function verify(page: Page) {
     .fill(config.IMS_PLATFORM_ADMIN_PASSWORD);
   await dialog.getByRole("button", { name: "确认并继续" }).click();
 }
+
+test("工作台优化回归：搜索焦点、待办入口与生产监控说明", async ({ page }) => {
+  await signIn(page);
+  const search = page.getByRole("textbox", { name: "搜索关键词" });
+  // 首页问候先于权限加载完成，等可用的搜索入口出现再按快捷键。
+  await expect(search).toBeVisible();
+  await page.keyboard.press("Control+k");
+  await expect(search).toBeFocused();
+
+  const guidance = "查看生产批次进度、检验结果与设备报警";
+  const apps = page.getByRole("navigation", { name: "我的应用" });
+  await expect(apps.getByRole("heading", { name: /生产全链路监控/ })).toBeVisible();
+  await expect(apps.getByText("规划中", { exact: true })).toBeVisible();
+  await expect(apps.getByText(guidance, { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: /账号菜单$/ }).click();
+  await page.getByRole("button", { name: /^布局展示/ }).click();
+  await page.getByRole("button", { name: "左侧导航", exact: true }).click();
+  await expect(apps.getByRole("link", { name: "首页", exact: true })).toBeVisible();
+  await expect(apps.getByText("规划中", { exact: true })).toBeVisible();
+  await expect(apps.getByText(guidance, { exact: true })).toBeVisible();
+
+  const newTask = page.getByRole("button", { name: "新建待办", exact: true });
+  await newTask.click();
+  const dialog = page.getByRole("dialog", { name: "新建个人待办" });
+  const title = dialog.getByLabel("标题", { exact: true });
+  await title.fill("保持焦点");
+  await page.keyboard.press("Control+k");
+  await expect(title).toBeFocused();
+  await dialog.getByRole("button", { name: "关闭待办弹窗" }).click();
+  await page.getByRole("link", { name: "查看待办与已办", exact: true }).click();
+  await expect(page.getByRole("heading", { level: 1, name: "我的待办" })).toBeVisible();
+  await expect(newTask).toBeVisible();
+
+  await page.goto("/platform.html#/drive");
+  await page.getByRole("button", { name: "管理配置", exact: true }).click();
+  const management = page.getByRole("dialog", { name: "公盘管理配置" });
+  const close = management.getByRole("button", { name: "关闭公盘管理配置" });
+  await close.focus();
+  await page.keyboard.press("Control+k");
+  await expect(close).toBeFocused();
+  await close.click();
+  await page.keyboard.press("Control+k");
+  await expect(search).toBeFocused();
+});
+
+test("清朗青按钮文字可读，图片主题侧栏能透出壁纸", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await signIn(page);
+  const account = page.getByRole("button", { name: /账号菜单$/ });
+  await account.click();
+  await page.getByRole("button", { name: /^布局展示/ }).click();
+  await page.getByRole("button", { name: "左侧导航", exact: true }).click();
+  await account.click();
+  await page.getByRole("button", { name: "主题设置" }).click();
+  const themes = page.getByRole("dialog", { name: "主题设置" });
+  await themes.getByRole("radio", { name: "清朗青" }).check();
+  const contrast = await themes.getByRole("button", { name: "完成" }).evaluate(button => {
+    const style = getComputedStyle(button);
+    // 让浏览器解析最终颜色，再按 sRGB 相对亮度计算普通文本的对比度。
+    const pixel = document.createElement("canvas").getContext("2d")!;
+    function luminance(color: string) {
+      pixel.fillStyle = color;
+      pixel.fillRect(0, 0, 1, 1);
+      const [r, g, b] = Array.from(pixel.getImageData(0, 0, 1, 1).data, byte => {
+        const s = byte / 255;
+        return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+      });
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    }
+    const text = luminance(style.color), background = luminance(style.backgroundColor);
+    return (Math.max(text, background) + 0.05) / (Math.min(text, background) + 0.05);
+  });
+  expect(contrast).toBeGreaterThanOrEqual(4.5);
+
+  await themes.getByRole("radio", { name: "浅纸草木" }).check();
+  await themes.getByRole("button", { name: "完成" }).click();
+  const sidebar = page.getByRole("navigation", { name: "我的应用" });
+  await expect(sidebar).toHaveCSS("backdrop-filter", /blur\([1-9]/);
+  const opacity = await sidebar.evaluate(nav => {
+    const pixel = document.createElement("canvas").getContext("2d")!;
+    pixel.fillStyle = getComputedStyle(nav).backgroundColor;
+    pixel.fillRect(0, 0, 1, 1);
+    return pixel.getImageData(0, 0, 1, 1).data[3];
+  });
+  expect(opacity).toBeGreaterThan(0);
+  expect(opacity).toBeLessThan(255);
+});
 
 test("待办提醒在确定后生效，取消和 Escape 保留原值及待办表单", async ({ page }) => {
   await signIn(page);
@@ -127,6 +215,13 @@ test("制度修订由发布人选择重新签收，并能切换历史批次", as
   await batch.selectOption("1");
   await expect(batch).toHaveValue("1");
   await expect(page.getByText("名单和部门按本次发起签收时留存。")).toBeVisible();
+  // 撤下本用例刚发布的公告，避免强制阅读弹窗挡住随后登录的验收账号。
+  await page.getByRole("button", { name: "关闭阅读统计" }).click();
+  await page.getByRole("button", { name: "编辑公告" }).click();
+  await page.getByLabel(/^状态/).selectOption("WITHDRAWN");
+  await page.getByRole("button", { name: "保存公告" }).click();
+  await verify(page);
+  await expect(page.getByRole("button", { name: "编辑公告" })).toBeVisible();
 });
 
 test("人员与部门真实创建、角色分配、权限查看及审计查询", async ({ page }) => {
@@ -134,7 +229,9 @@ test("人员与部门真实创建、角色分配、权限查看及审计查询",
   page.on("pageerror", (error) => errors.push(error.message));
   const suffix = Date.now().toString(36);
   await signIn(page);
-  await page.getByRole("link", { name: "组织与人员", exact: true }).click();
+  await page.getByRole("navigation", { name: "我的应用" })
+    .getByRole("link", { name: /管理中心/ }).click();
+  await expect(page.getByRole("heading", { name: "组织与人员", exact: true })).toBeVisible();
   await page.getByRole("tab", { name: "部门管理" }).click();
   await page.getByRole("button", { name: "新增部门" }).click();
   const departmentDialog = page
@@ -159,12 +256,21 @@ test("人员与部门真实创建、角色分配、权限查看及审计查询",
   await userDialog
     .getByLabel("所属部门")
     .selectOption({ label: "网页验收部门" + suffix });
+  await userDialog.getByLabel("职位", { exact: true }).fill("验收专员");
+  await userDialog.getByPlaceholder("主管姓名或工号").fill(config.IMS_PLATFORM_ADMIN_NO);
+  await userDialog.getByRole("button", { name: "查找", exact: true }).click();
+  await userDialog.getByLabel("直属主管").selectOption({
+    label: `平台管理员 · ${config.IMS_PLATFORM_ADMIN_NO}`,
+  });
+  await userDialog.getByLabel("手机号").fill("13800000001");
   await userDialog.getByLabel("公司邮箱").fill("web" + suffix + "@biolink.com");
   await userDialog.getByRole("button", { name: "保存", exact: true }).click();
   await verify(page);
   await expect(userDialog).not.toBeVisible();
+  await page.getByRole("dialog", { name: "领取初始密码" })
+    .getByRole("button", { name: "关闭", exact: true }).click();
   await page.getByLabel("搜索姓名或工号").fill("WEB" + suffix);
-  await page.getByRole("button", { name: "搜索", exact: true }).click();
+  await page.getByRole("main").getByRole("button", { name: "搜索", exact: true }).click();
   await expect(
     page.getByRole("cell", { name: "网页验收人员" + suffix + " WEB" + suffix }),
   ).toBeVisible();
@@ -173,21 +279,39 @@ test("人员与部门真实创建、角色分配、权限查看及审计查询",
   const roleDialog = page
     .getByRole("dialog")
     .filter({ has: page.getByRole("heading", { name: "分配人员角色" }) });
-  await roleDialog.getByPlaceholder("输入姓名或工号").fill("WEB" + suffix);
-  await roleDialog.getByRole("button", { name: "查找" }).click();
+  const employeeSelect = roleDialog.getByRole("combobox", { name: "选择人员" });
+  await employeeSelect.click();
+  await employeeSelect.fill("WEB" + suffix);
   await roleDialog
-    .getByRole("button", { name: new RegExp("网页验收人员" + suffix) })
+    .getByRole("option", { name: `网页验收人员${suffix}（WEB${suffix}）`, exact: true })
     .click();
-  await roleDialog.getByRole("checkbox", { name: "职员", exact: true }).check();
-  await roleDialog.getByLabel("批准依据").fill("WEB-QA");
-  await roleDialog.getByLabel("调整原因").fill("隔离浏览器验收");
+  // 新员工自动取得公盘职员角色，额外授予周会组织人员才能验证任职发生变化。
+  await expect(roleDialog.getByRole("radio", { name: "职员", exact: true })).toBeChecked();
+  await roleDialog.getByRole("heading", { name: "分配人员角色", exact: true }).click();
+  const organizer = roleDialog.getByRole("checkbox", { name: "周会组织人员", exact: true });
+  await expect(organizer).not.toBeChecked();
+  await organizer.check();
   await roleDialog.getByRole("button", { name: "保存角色" }).click();
+  const assignment = page.waitForResponse(response =>
+    response.request().method() === "PUT" && /\/admin\/users\/[^/]+\/roles$/.test(response.url()));
   await verify(page);
+  const saved = await assignment;
+  expect(saved.ok()).toBeTruthy();
   await expect(roleDialog).not.toBeVisible();
-  await page.getByRole("button", { name: "查看权限" }).first().click();
-  await expect(page.getByRole("heading", { name: /权限配置/ })).toBeVisible();
+  const assignedRoles = await page.request.get(saved.url());
+  expect(assignedRoles.ok()).toBeTruthy();
+  expect((await assignedRoles.json()).data.roles).toEqual(expect.arrayContaining([
+    expect.objectContaining({ module: "DRIVE", code: "STAFF" }),
+    expect.objectContaining({ module: "PLATFORM", code: "MEETING_ORGANIZER" }),
+  ]));
+  await page.getByRole("article").filter({
+    has: page.getByRole("heading", { name: "周会组织人员", exact: true }),
+  }).getByRole("button", { name: /查看权限/ }).click();
+  await expect(page.getByRole("heading", { name: "周会组织人员 · 权限配置" })).toBeVisible();
   await page.getByRole("button", { name: "关闭", exact: true }).click();
   await page.getByRole("link", { name: "操作记录", exact: true }).click();
+  await page.getByLabel("请求编号").fill(saved.headers()["x-request-id"]!);
+  await page.getByRole("button", { name: "查询", exact: true }).click();
   await expect(
     page.getByRole("cell", { name: "分配角色", exact: true }).first(),
   ).toBeVisible();
@@ -214,7 +338,7 @@ test("电脑浏览器排版、Cookie 与浏览器存储边界", async ({ page })
   // 用户确认本批仅验收电脑端；不继续手机端专项适配或验收。
   for (const width of [1440, 1280, 1920]) {
     await page.setViewportSize({ width, height: 1000 });
-    await page.getByRole("link", { name: "工作台", exact: true }).click();
+    await page.getByRole("banner").getByRole("link", { name: /信息管理系统/ }).click();
     await expect(
       page.getByRole("heading", { name: /好，平台管理员/ }),
     ).toBeVisible();
@@ -227,7 +351,7 @@ test("电脑浏览器排版、Cookie 与浏览器存储边界", async ({ page })
       path: resolve(screenshots, `workspace-${width}.png`),
       fullPage: true,
     });
-    await page.getByRole("link", { name: "组织与人员", exact: true }).click();
+    await page.getByRole("navigation", { name: "我的应用" }).getByRole("link", { name: /管理中心/ }).click();
     await expect(
       page.getByRole("heading", { name: "组织与人员" }),
     ).toBeVisible();
@@ -241,15 +365,21 @@ test("电脑浏览器排版、Cookie 与浏览器存储边界", async ({ page })
       fullPage: true,
     });
   }
-  const storage = await page.evaluate(() => ({
+  const profile = await (await page.request.get("/api/v1/auth/me")).json();
+  const lastQuoteKey = `ims-home-quote-last:${profile.data.user.id}`;
+  const storage = await page.evaluate(key => ({
     local: Object.keys(localStorage),
     session: Object.keys(sessionStorage),
-    cookie: document.cookie,
-  }));
+    validQuoteMarker: /^[0-9a-f]{1,8}$/.test(sessionStorage.getItem(key) ?? ""),
+    sessionCookieVisible: document.cookie.includes("IMS_SESSION"),
+  }), lastQuoteKey);
   expect(storage.local).toEqual([]);
-  expect(storage.session).toEqual([]);
-  expect(storage.cookie).not.toContain("IMS_SESSION");
-  await page.getByRole("button", { name: "退出", exact: true }).click();
+  // 首页仅暂存本人的上一条首页词指纹，其他键或内容仍会使验收失败。
+  expect(storage.session).toEqual([lastQuoteKey]);
+  expect(storage.validQuoteMarker).toBe(true);
+  expect(storage.sessionCookieVisible).toBe(false);
+  await page.getByRole("button", { name: /账号菜单$/ }).click();
+  await page.getByRole("button", { name: "退出登录", exact: true }).click();
   await expect(page.getByRole("heading", { name: "欢迎回来" })).toBeVisible();
   expect(errors).toEqual([]);
 });
