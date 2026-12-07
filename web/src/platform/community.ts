@@ -1,0 +1,52 @@
+/** 话题代码由接口持久化，名称和表情用于发帖及浏览入口。 */
+export const channels = [
+  { code: 'TEA', name: '茶水间八卦', icon: '🍉' },
+  { code: 'TECH', name: '技术与工艺互助', icon: '🧪' },
+  { code: 'CAMPUS', name: '食堂与园区生活', icon: '🍱' },
+  { code: 'IDEAS', name: '吐槽与回音壁', icon: '📣' },
+  { code: 'MARKET', name: '闲置转让与拼单', icon: '🛍️' },
+] as const;
+/** 社区提交与展示共用服务端审核状态。 */
+export type ForumStatus = 'PUBLISHED' | 'PENDING' | 'REJECTED' | 'HIDDEN';
+/** 作者本人查看的审核状态说明。 */
+export const forumStatuses: Record<ForumStatus, string> = {
+  PUBLISHED: '已发布', PENDING: '待审核', REJECTED: '未通过', HIDDEN: '已下架',
+};
+/** 员工能看到的评论；匿名时接口仅返回该条内容的独立马甲。 */
+export interface ForumComment {
+  /** 公开内容标识。 */ id: string;
+  /** 评论正文。 */ body: string;
+  /** 是否使用马甲。 */ anonymous: boolean;
+  /** 本条实名或随机花名。 */ displayName: string;
+  /** 实名发言可展示的部门。 */ departmentName: string | null;
+  /** 服务端记录的发表时刻。 */ createdAt: string;
+  /** 当前审核结果。 */ status: ForumStatus;
+}
+/** 员工动态页所需的汇总，评论单独分页读取。 */
+export interface ForumPost extends ForumComment {
+  /** 当前员工是否能查看这条动态的配图。 */ hasImage: boolean;
+  /** 所属话题。 */ channel: string;
+  /** 员工选填的标题。 */ title: string;
+  /** 公开评论数量。 */ commentCount: number;
+  /** 各类表态计数及本人的选择。 */ reactions: { code: keyof typeof reactionLabels; count: number; selected: boolean }[];
+  /** 本帖投票选项、统计与本人选票。 */ options: { id: string; label: string; votes: number; selected: boolean }[];
+}
+/** 左侧话题统计及右侧公开榜单。 */
+export interface ForumOverview {
+  /** 各话题当前公开动态总数。 */ channels: { code: string; count: number }[];
+  /** 热度排序的帖子。 */ hot: { id: string; channel: string; title: string; heat: number }[];
+  /** 管理员已办结的建议与反馈。 */ echo: { id: string; channel: string; title: string; resolution: string }[];
+}
+/** 发帖或评论后确认当前展示身份与审核结果。 */
+export type ForumReceipt = Pick<ForumComment, 'id' | 'status' | 'displayName'>;
+/** 有界列表查询。 */
+export interface ForumPage<T> {
+  /** 本页内容。 */ items: T[];
+  /** 当前条件下的总数。 */ total: number;
+}
+/** 允许的三种表态与对应读屏名称。 */
+export const reactionLabels = {
+  MELON: { emoji: '🍉', text: '吃瓜' },
+  LIKE: { emoji: '👍', text: '赞同' },
+  LAUGH: { emoji: '😂', text: '好笑' },
+} as const;

@@ -46,6 +46,12 @@ final class AuditOperationLabels {
         Map.entry("/admin/account-messages", "账号消息投递记录"),
         Map.entry("/admin/operations/service-health", "服务运行状态"),
         Map.entry("/admin/archive/notification-deliveries", "通知投递队列"),
+        Map.entry("/admin/community/content", "社区审核内容"),
+        Map.entry("/admin/community/content/{id}/image", "社区审核配图"),
+        Map.entry("/admin/community/content/{id}/review", "社区内容审核结果"),
+        Map.entry("/admin/community/content/{id}/resolve", "社区建议办理结果"),
+        Map.entry("/admin/community/terms", "社区敏感词库"),
+        Map.entry("/admin/community/terms/{id}", "社区敏感词"),
         Map.entry("/portal/home", "工作台"),
         Map.entry("/portal/dashboard-tasks", "工作台待办"),
         Map.entry("/portal/tasks", "审批待办"),
@@ -194,6 +200,10 @@ final class AuditOperationLabels {
 
     /** 常见业务事件已有明确对象时，补充人可读的动作描述。 */
     private static final Map<String,String> EVENTS = Map.ofEntries(
+        Map.entry("REVIEW_COMMUNITY_CONTENT", "审核社区内容"),
+        Map.entry("RESOLVE_COMMUNITY_IDEA", "办结社区建议"),
+        Map.entry("CREATE_COMMUNITY_TERM", "新增社区敏感词"),
+        Map.entry("SET_COMMUNITY_TERM", "更新社区敏感词启用状态"),
         Map.entry("CREATE_BOX", "登记档案盒"),
         Map.entry("CREATE_RECORD", "登记档案文件"),
         Map.entry("CREATE_FOLDER", "新建公盘文件夹"),

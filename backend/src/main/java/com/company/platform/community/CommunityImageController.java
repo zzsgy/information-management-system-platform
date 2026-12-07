@@ -1,0 +1,37 @@
+package com.company.platform.community;
+
+import com.company.platform.Actor;
+import com.company.platform.HttpBoundary;
+import com.company.platform.InlineImages;
+import com.company.platform.Inputs;
+import org.springframework.http.CacheControl;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.*;
+
+/** 社区附图按已登录会话读取，响应禁止缓存，查询不会泄露投稿账号。 */
+@RestController
+@RequestMapping("/api/v1")
+public class CommunityImageController {
+    private final CommunityImages images;
+
+    public CommunityImageController(CommunityImages images) { this.images = images; }
+
+    /** 员工只能查看已公开帖子或本人帖子的图片。无权和缺失均返回 404。 */
+    @GetMapping("/community/posts/{id}/image")
+    public ResponseEntity<byte[]> image(@RequestAttribute(HttpBoundary.ACTOR) Actor actor, @PathVariable String id) {
+        return response(images.read(actor, Inputs.uuid(id), false));
+    }
+
+    /** 审核人员可查看待审原帖的处理后图片，权限不符返回 403。 */
+    @GetMapping("/admin/community/content/{id}/image")
+    public ResponseEntity<byte[]> reviewImage(@RequestAttribute(HttpBoundary.ACTOR) Actor actor, @PathVariable String id) {
+        return response(images.read(actor, Inputs.uuid(id), true));
+    }
+
+    /** 只使用实际解码所得媒体类型。 */
+    private ResponseEntity<byte[]> response(InlineImages.Image image) {
+        return ResponseEntity.ok().contentType(MediaType.parseMediaType(image.mediaType()))
+                .cacheControl(CacheControl.noStore()).body(image.bytes());
+    }
+}

@@ -32,7 +32,9 @@ public final class InlineImages {
     }
 
     /** 先读尺寸再解码，编码时去掉附带信息，整个过程中不写临时文件。 */
-    private static Image decode(String data) {
+    public static Image decode(String data) {
+        if (data == null || data.isEmpty() || data.length() > (MAX_BYTES + 2) / 3 * 4)
+            throw ApiFault.invalid("截图为空或超过 2 MB");
         try {
             byte[] bytes = Base64.getDecoder().decode(data);
             if (bytes.length > MAX_BYTES) throw ApiFault.invalid("每张截图最大 2 MB");

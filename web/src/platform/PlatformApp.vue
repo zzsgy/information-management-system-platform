@@ -45,6 +45,9 @@ const PortalFeedback = defineAsyncComponent(
   () => import("./PortalFeedback.vue"),
 );
 const PortalAdmin = defineAsyncComponent(() => import("./PortalAdmin.vue"));
+/** 社区和审核台分别按需加载，管理入口只向具有社区管理权限的人员展示。 */
+const CommunityForum = defineAsyncComponent(() => import("./CommunityForum.vue"));
+const CommunityAdmin = defineAsyncComponent(() => import("./CommunityAdmin.vue"));
 import PortalTasks from "./PortalTasks.vue";
 /** 会议业务按需加载，统一待办保留会议与事项深链接。 */
 const Meetings = defineAsyncComponent(() => import("./Meetings.vue"));
@@ -159,6 +162,8 @@ const tabs = computed(() =>
     { code: "todos", name: "我的待办", visible: true },
     { code: "inbox", name: "我的消息", visible: true },
     { code: "feedback", name: "意见反馈", visible: true },
+    { code: "community", name: "百林社区 · 同事圈", visible: true },
+    { code: "community-admin", name: "社区管理", visible: can("PLATFORM.COMMUNITY_MANAGE") },
     {
       code: "portal-admin",
       name: "首页管理",
@@ -265,6 +270,7 @@ const tabs = computed(() =>
 /** 左侧管理导航排除员工业务与个人入口，模块权限仍由服务端执行。 */
 const workspaceCodes = new Set([
   "home",
+  "community",
   "drive",
   "archive",
   "meetings",
@@ -285,6 +291,7 @@ const managementGroups = computed(() =>
       name: "业务管理",
       codes: [
         "portal-admin",
+        "community-admin",
         "meeting-config",
         "catalog",
         "imports",
@@ -845,6 +852,8 @@ onUnmounted(() => {
         :key="route"
       >
         <PortalSearchResults v-if="allowedRoute === 'search'" />
+        <CommunityForum v-else-if="allowedRoute === 'community'" />
+        <CommunityAdmin v-else-if="allowedRoute === 'community-admin'" />
         <PortalAnnouncements
           v-else-if="allowedRoute === 'announcements'"
         /><PortalFeedback v-else-if="allowedRoute === 'feedback'" /><PortalAdmin

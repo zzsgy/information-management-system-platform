@@ -114,6 +114,9 @@ public class ApiController {
         if(actor.actions().contains("DRIVE.ACCESS")) apps.add(Sql.map("code","DRIVE","name","企业公盘","entry","#/drive","canManage",actor.actions().contains("DRIVE.ROLES_MANAGE")));
         if(actor.actions().contains("ARCHIVE.ACCESS")) {apps.add(Sql.map("code","ARCHIVE","name","档案中心","entry","#/archive","canManage",actor.actions().contains("ARCHIVE.CATALOG_MANAGE")));apps.add(Sql.map("code","WORKFLOW","name","流程中心","entry","#/workflow","canManage",false));}
         apps.add(Sql.map("code","MEETINGS","name","会议预约","entry","#/meetings","canManage",false));
+        // 所有已完成账号设置的员工都可进入同事圈，审核入口单独鉴权。
+        apps.add(Sql.map("code","COMMUNITY","name","百林社区 · 同事圈","entry","#/community","canManage",actor.actions().contains("PLATFORM.COMMUNITY_MANAGE")));
+        if(actor.actions().contains("PLATFORM.COMMUNITY_MANAGE")) apps.add(Sql.map("code","COMMUNITY_ADMIN","name","社区管理","entry","#/community-admin","canManage",true));
         if(actor.actions().contains("PLATFORM.USERS_MANAGE")) apps.add(Sql.map("code","PEOPLE","name","组织与人员","entry","#/people","canManage",true));
         if(!directory.managedModules(actor).isEmpty()) apps.add(Sql.map("code","ROLES","name","角色与权限","entry","#/roles","canManage",true));
         if(actor.systemAdministrator()) apps.add(Sql.map("code","AUDIT","name","操作记录","entry","#/audit","canManage",true));
