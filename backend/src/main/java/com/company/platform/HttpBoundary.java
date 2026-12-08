@@ -58,10 +58,11 @@ public class HttpBoundary extends OncePerRequestFilter {
                         ||path.matches("/api/v1/admin/portal/feedback/[0-9a-f-]+/replies"));
                 boolean announcement=method.equals("POST")&&path.equals("/api/v1/admin/portal/announcements")
                         ||method.equals("PUT")&&path.matches("/api/v1/admin/portal/announcements/[0-9a-f-]+");
-                // 社区发帖可随正文提交一张 2 MiB 图片，额外空间用于 Base64 和投票选项。
-                boolean communityPost=method.equals("POST")&&path.equals("/api/v1/community/posts");
+                // 发帖配图及图片收藏上传均可携带 2 MiB 图片，额外空间用于 Base64 及正文。
+                boolean communityImageUpload=method.equals("POST")&&path.equals("/api/v1/community/posts")
+                        ||method.equals("PUT")&&path.matches("/api/v1/community/emoji-favorites/images/[0-9a-f-]{36}");
                 long limit=weeklyWorkbook?com.company.platform.intake.WeeklySummaryWorkbook.MAX_BYTES:
-                        communityPost?3L*1024*1024:feedback||announcement||meetingMaterials?9L*1024*1024:employeeWorkbook||meetingWorkbook?6L*1024*1024:minutes?16L*1024*1024:part?8L*1024*1024:meetingReply?1024L*1024:importBatch?512L*1024:65536;
+                        communityImageUpload?3L*1024*1024:feedback||announcement||meetingMaterials?9L*1024*1024:employeeWorkbook||meetingWorkbook?6L*1024*1024:minutes?16L*1024*1024:part?8L*1024*1024:meetingReply?1024L*1024:importBatch?512L*1024:65536;
                 if (request.getContentLengthLong()>limit || (request.getContentLengthLong()<0 && request.getHeader("Transfer-Encoding")!=null)) throw ApiFault.invalid("请求正文超过该接口上限");
             }
             // 托盘助手不依赖浏览器会话，仅这一条 POST 由提醒服务校验专用凭据。

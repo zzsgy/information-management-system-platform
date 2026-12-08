@@ -86,7 +86,7 @@ public class CommunityFeed {
         String from = " FROM portal.community_content WHERE parent_id=? AND (status='PUBLISHED' OR author_id=?)";
         List<Object> args = new ArrayList<>(List.of(post, actor.userId()));
         long total = db.count("SELECT count(*)" + from, args.toArray());
-        String fields = "id,body,anonymous,display_name,department_name,created_at,status";
+        String fields = "id,body,has_image,anonymous,display_name,department_name,created_at,status";
         var rows = page("SELECT " + fields + from, args, query, 20);
         return Sql.map("items", rows.stream().map(row -> Sql.view(row, fields)).toList(), "total", total);
     }

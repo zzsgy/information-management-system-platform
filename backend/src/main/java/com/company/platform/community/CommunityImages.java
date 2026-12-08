@@ -17,6 +17,13 @@ public class CommunityImages {
 
     /** 在新帖事务内校验单张图片的声明、实际格式、字节与尺寸；失败时帖子一并回滚。 */
     public void save(UUID postId, String image) {
+        InlineImages.Image decoded = decodeDataUrl(image);
+        db.update("INSERT INTO portal.community_image(post_id,media_type,pixels) VALUES(?,?,?)",
+                postId, decoded.mediaType(), decoded.bytes());
+    }
+
+    /** 投稿配图与个人图片收藏共用格式检查和重编码，避免两处接收的格式产生差异。 */
+    static InlineImages.Image decodeDataUrl(String image) {
         int comma = image.indexOf(',');
         if (comma < 0 || comma > 24) throw ApiFault.invalid("请选择 PNG 或 JPEG 图片");
         String header = image.substring(0, comma);
@@ -25,18 +32,25 @@ public class CommunityImages {
         InlineImages.Image decoded = InlineImages.decode(image.substring(comma + 1));
         if (!header.equals("data:" + decoded.mediaType() + ";base64"))
             throw ApiFault.invalid("图片内容与格式不一致");
-        db.update("INSERT INTO portal.community_image(post_id,media_type,pixels) VALUES(?,?,?)",
-                postId, decoded.mediaType(), decoded.bytes());
+        return decoded;
     }
 
-    /** 在同一条查询内检查帖子可见性，避免在下架或驳回后仍从旧链接取得附图。 */
-    public InlineImages.Image read(Actor actor, UUID postId, boolean moderation) {
+    /** 路由在服务端指定用途，员工图片链接不能代替管理审核入口。 */
+    enum View { POST, COMMENT, MODERATION }
+
+    /** 读取时同时检查发言和上级主帖。管理员查看送审图使用单独权限。 */
+    InlineImages.Image read(Actor actor, UUID contentId, View view) {
+        boolean moderation = view == View.MODERATION;
         if (moderation) actor.require("PLATFORM.COMMUNITY_MANAGE");
         Map<String,Object> row = db.required("""
             SELECT i.media_type, i.pixels FROM portal.community_image i
               JOIN portal.community_content c ON c.id=i.post_id
-             WHERE c.id=? AND (? OR c.status='PUBLISHED' OR c.author_id=?)
-            """, postId, moderation, actor.userId());
+              LEFT JOIN portal.community_content p ON p.id=c.parent_id
+             WHERE c.id=? AND (? OR (
+                     (c.parent_id IS NOT NULL)=?
+                 AND (c.status='PUBLISHED' OR c.author_id=?)
+                 AND (c.parent_id IS NULL OR p.status='PUBLISHED' OR p.author_id=?)))
+            """, contentId, moderation, view == View.COMMENT, actor.userId(), actor.userId());
         return new InlineImages.Image((String)row.get("media_type"), (byte[])row.get("pixels"));
     }
 }

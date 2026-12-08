@@ -137,7 +137,7 @@ onBeforeUnmount(() => { clearTimeout(searchTimer); ++generation; ++overviewGener
           <div class="forum-id forum-id-anon"><span class="forum-id-icon">🎭</span><div><strong>匿名马甲</strong><small>每条发言独立分配</small></div></div>
         </section>
         <p v-if="overviewError" role="alert" class="form-error">{{ overviewError }} <button class="forum-text" @click="loadOverview">重试</button></p>
-        <section class="forum-card forum-section"><h2><span aria-hidden="true">🔥</span> 社区热议榜</h2>
+        <section class="forum-card forum-section"><h2><span aria-hidden="true">🔥</span> 热议吃瓜榜</h2>
           <ol v-if="overview?.hot.length" class="forum-ranking"><li v-for="(p, index) in overview.hot" :key="p.id">
             <button @click="openPost(p.id)"><b>{{ index + 1 }}</b><span>{{ p.title }}</span><small>{{ p.heat }}</small></button>
           </li></ol><p v-else-if="overview" class="forum-side-empty">暂无热议动态</p>

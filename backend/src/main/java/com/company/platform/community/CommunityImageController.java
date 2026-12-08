@@ -20,13 +20,19 @@ public class CommunityImageController {
     /** 员工只能查看已公开帖子或本人帖子的图片。无权和缺失均返回 404。 */
     @GetMapping("/community/posts/{id}/image")
     public ResponseEntity<byte[]> image(@RequestAttribute(HttpBoundary.ACTOR) Actor actor, @PathVariable String id) {
-        return response(images.read(actor, Inputs.uuid(id), false));
+        return response(images.read(actor, Inputs.uuid(id), CommunityImages.View.POST));
+    }
+
+    /** 评论图片继承主帖的访问边界；待审时只有本人和获授权的审核员可见。 */
+    @GetMapping("/community/comments/{id}/image")
+    public ResponseEntity<byte[]> commentImage(@RequestAttribute(HttpBoundary.ACTOR) Actor actor, @PathVariable String id) {
+        return response(images.read(actor, Inputs.uuid(id), CommunityImages.View.COMMENT));
     }
 
     /** 审核人员可查看待审原帖的处理后图片，权限不符返回 403。 */
     @GetMapping("/admin/community/content/{id}/image")
     public ResponseEntity<byte[]> reviewImage(@RequestAttribute(HttpBoundary.ACTOR) Actor actor, @PathVariable String id) {
-        return response(images.read(actor, Inputs.uuid(id), true));
+        return response(images.read(actor, Inputs.uuid(id), CommunityImages.View.MODERATION));
     }
 
     /** 只使用实际解码所得媒体类型。 */

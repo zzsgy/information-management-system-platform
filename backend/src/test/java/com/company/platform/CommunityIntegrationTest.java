@@ -63,7 +63,7 @@ class CommunityIntegrationTest {
         var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:"+port+"/api/v1"+path));
         if (who != null) request.header("Cookie","IMS_SESSION="+who.cookie()).header("X-CSRF-Token",who.csrf());
         headers.forEach(request::header);
-        if (payload == null) request.GET();
+        if (payload == null) request.method(method,HttpRequest.BodyPublishers.noBody());
         else request.header("Content-Type","application/json").method(method,HttpRequest.BodyPublishers.ofString(Crypto.json(payload)));
         return client.send(request.build(),HttpResponse.BodyHandlers.ofString());
     }
@@ -170,5 +170,126 @@ class CommunityIntegrationTest {
         manage(review,"POST",Map.of("status","HIDDEN"),id,"COMMUNITY_CONTENT","REVIEW_COMMUNITY_CONTENT",version+2);
         assertEquals(404,request(reader,url+"/image","GET",null,Map.of()).statusCode());
         assertFalse(read(reader,"/community/overview").toString().contains(id));
+    }
+
+    /** 从列表按业务字段找出当前记录，不依赖频道顺序或管理队列中的其他测试内容。 */
+    JsonNode findRow(JsonNode rows, String field, String value) {
+        return rows.valueStream().filter(row -> value.equals(row.path(field).asString())).findFirst().orElseThrow();
+    }
+
+    /** 四个新频道均能独立发表、统计与筛选；重复设置、取消围观不会改变其他人的表态。 */
+    @Test void newChannelsAndWatchReflectPublishedActivity() throws Exception {
+        var channels = List.of("DAILY","TIPS","HOBBY","EVENT");
+        var before = read(reader,"/community/overview").path("channels");
+        String keyword = "交流"+UUID.randomUUID().toString().substring(0,8);
+        var ids = new HashMap<String,String>();
+        for (String channel : channels) {
+            var body = post(keyword); body.put("channel",channel);
+            ids.put(channel,ok(submit(posts,body)).path("id").asString());
+        }
+        var after = read(reader,"/community/overview").path("channels");
+        for (String channel : channels) {
+            long baseline = findRow(before,"code",channel).path("count").asLong();
+            assertEquals(baseline+1,findRow(after,"code",channel).path("count").asLong());
+            var result = read(reader,posts+"?channel="+channel+"&q="+java.net.URLEncoder.encode(keyword,java.nio.charset.StandardCharsets.UTF_8));
+            assertEquals(1,result.path("total").asInt());
+            assertEquals(ids.get(channel),result.path("items").get(0).path("id").asString());
+        }
+        String url = posts+"/"+ids.get("HOBBY"), watch = url+"/reactions/WATCH";
+        ok(request(author,watch,"PUT",Map.of("selected",true),Map.of()));
+        for (boolean selected : List.of(true,true,false,false)) {
+            ok(request(reader,watch,"PUT",Map.of("selected",selected),Map.of()));
+            var reaction = findRow(read(reader,url).path("reactions"),"code","WATCH");
+            assertEquals(selected,reaction.path("selected").asBoolean());
+            assertEquals(selected ? 2 : 1,reaction.path("count").asInt());
+        }
+        assertTrue(findRow(read(author,url).path("reactions"),"code","WATCH").path("selected").asBoolean());
+    }
+
+    /** 使用同一账号的第二次登录验证收藏在服务器保存，新会话有独立的会话及 CSRF 凭据。 */
+    Session loginAgain(Session employee) {
+        String token = identity.login(Sql.map("employeeNo","QA-"+employee.id(),"password",employee.password()),
+                UUID.randomUUID(),"community-session-"+UUID.randomUUID()).get("token").toString();
+        return new Session(employee.id(),employee.name(),employee.password(),token,identity.authenticate(token).csrfToken());
+    }
+
+    /** 生成有效的微型彩色样图，由真正的图片校验与重编码流程读取。 */
+    String imageData(String format) throws Exception {
+        var pixels = new BufferedImage(4,4,BufferedImage.TYPE_INT_RGB);
+        pixels.setRGB(0,0,0x45a382);
+        var bytes = new ByteArrayOutputStream();
+        assertTrue(ImageIO.write(pixels,format,bytes));
+        return "data:image/"+format+";base64,"+Base64.getEncoder().encodeToString(bytes.toByteArray());
+    }
+
+    /** 当前账号的字符及图片收藏在重新登录后可读，而同一图片标识不能读到其他人的文件。 */
+    @Test void favoriteCollectionsAreAccountScopedAcrossSessions() throws Exception {
+        String favorites = "/community/emoji-favorites", symbol = "👀";
+        String emoji = favorites+"/"+java.net.URLEncoder.encode(symbol,java.nio.charset.StandardCharsets.UTF_8);
+        String id = UUID.randomUUID().toString(), picture = favorites+"/images/"+id;
+        assertEquals(401,request(null,favorites,"GET",null,Map.of()).statusCode());
+        for (int i=0;i<2;i++) ok(request(author,emoji,"PUT",null,Map.of()));
+        ok(request(author,picture,"PUT",Map.of("image",imageData("jpeg")),Map.of()));
+        author = loginAgain(author);
+        var saved = read(author,favorites);
+        assertEquals(1,saved.path("items").size());
+        assertEquals(symbol,saved.path("items").get(0).asString());
+        assertEquals(id,saved.path("images").get(0).path("id").asString());
+        var own = request(author,picture,"GET",null,Map.of());
+        assertEquals(200,own.statusCode());
+        assertEquals("image/jpeg",own.headers().firstValue("Content-Type").orElseThrow());
+        assertTrue(own.headers().firstValue("Cache-Control").orElseThrow().contains("no-store"));
+        assertEquals(0,read(reader,favorites).path("images").size());
+        assertEquals(0,read(reader,favorites).path("items").size());
+        assertEquals(404,request(reader,picture,"GET",null,Map.of()).statusCode());
+        ok(request(reader,emoji,"PUT",null,Map.of()));
+        ok(request(author,emoji,"DELETE",null,Map.of()));
+        ok(request(author,picture,"DELETE",null,Map.of()));
+        assertEquals(404,request(author,picture,"GET",null,Map.of()).statusCode());
+        assertEquals(0,read(author,favorites).path("items").size());
+        assertEquals(symbol,read(reader,favorites).path("items").get(0).asString());
+        assertEquals(0,read(author,favorites).path("images").size());
+    }
+
+    /** 从管理端取得实际版本，避免帖子与评论之间误用版本号。 */
+    void review(String id, String oldState, String nextState) throws Exception {
+        var items = read(admin,manage+"/content?status="+oldState+"&pageSize=50").path("items");
+        int version = findRow(items,"id",id).path("rowVersion").asInt();
+        manage("/content/"+id+"/review","POST",Map.of("status",nextState),id,"COMMUNITY_CONTENT","REVIEW_COMMUNITY_CONTENT",version);
+    }
+
+    /** 从私人收藏复制的图片独立送审；删除原件和隐藏父帖分别验证内容副本与读取边界。 */
+    @Test void favoriteImagesFollowPostAndCommentModeration() throws Exception {
+        String id = UUID.randomUUID().toString(), picture = "/community/emoji-favorites/images/"+id;
+        ok(request(author,picture,"PUT",Map.of("image",imageData("png")),Map.of()));
+        var body = post(""); body.put("favoriteImageId",id);
+        var reply = Map.of("anonymous",true,"body","","favoriteImageId",id);
+        var headers = Map.of("X-Operation-Id",UUID.randomUUID().toString());
+        assertEquals(400,submit(posts,post("")).statusCode());
+        assertEquals(404,request(reader,posts,"POST",body,headers).statusCode());
+        var receipt = ok(submit(posts,body)); String postId = receipt.path("id").asString(), url = posts+"/"+postId;
+        assertEquals("PENDING",receipt.path("status").asString());
+        assertEquals(404,request(reader,url+"/image","GET",null,Map.of()).statusCode());
+        review(postId,"PENDING","PUBLISHED");
+        assertEquals(200,request(reader,url+"/image","GET",null,Map.of()).statusCode());
+        assertEquals(400,submit(url+"/comments",Map.of("body"," ","anonymous",true)).statusCode());
+        assertEquals(404,request(reader,url+"/comments","POST",reply,headers).statusCode());
+        var comment = ok(submit(url+"/comments",reply)); String commentId = comment.path("id").asString();
+        String image = "/community/comments/"+commentId+"/image";
+        assertEquals("PENDING",comment.path("status").asString());
+        assertEquals(0,read(reader,url+"/comments").path("total").asInt());
+        assertEquals(404,request(reader,image,"GET",null,Map.of()).statusCode());
+        assertEquals(200,request(admin,manage+"/content/"+commentId+"/image","GET",null,Map.of()).statusCode());
+        ok(request(author,picture,"DELETE",null,Map.of()));
+        assertEquals(404,request(author,picture,"GET",null,Map.of()).statusCode());
+        review(commentId,"PENDING","PUBLISHED");
+        assertTrue(findRow(read(reader,url+"/comments").path("items"),"id",commentId).path("hasImage").asBoolean());
+        assertEquals(200,request(reader,url+"/image","GET",null,Map.of()).statusCode());
+        var publishedImage = request(reader,image,"GET",null,Map.of());
+        assertEquals(200,publishedImage.statusCode());
+        assertEquals("image/png",publishedImage.headers().firstValue("Content-Type").orElseThrow());
+        review(postId,"PUBLISHED","HIDDEN");
+        assertEquals(404,request(reader,url+"/comments","GET",null,Map.of()).statusCode());
+        assertEquals(404,request(reader,image,"GET",null,Map.of()).statusCode());
     }
 }

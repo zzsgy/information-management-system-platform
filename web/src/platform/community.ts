@@ -5,6 +5,10 @@ export const channels = [
   { code: 'CAMPUS', name: '食堂与园区生活', icon: '🍱' },
   { code: 'IDEAS', name: '吐槽与回音壁', icon: '📣' },
   { code: 'MARKET', name: '闲置转让与拼单', icon: '🛍️' },
+  { code: 'DAILY', name: '工作日常', icon: '☕' },
+  { code: 'TIPS', name: '经验分享', icon: '💡' },
+  { code: 'HOBBY', name: '兴趣搭子', icon: '🎨' },
+  { code: 'EVENT', name: '活动约伴', icon: '🗓️' },
 ] as const;
 /** 社区提交与展示共用服务端审核状态。 */
 export type ForumStatus = 'PUBLISHED' | 'PENDING' | 'REJECTED' | 'HIDDEN';
@@ -16,6 +20,7 @@ export const forumStatuses: Record<ForumStatus, string> = {
 export interface ForumComment {
   /** 公开内容标识。 */ id: string;
   /** 评论正文。 */ body: string;
+  /** 帖子或评论是否有随内容一起审核的图片。 */ hasImage: boolean;
   /** 是否使用马甲。 */ anonymous: boolean;
   /** 本条实名或随机花名。 */ displayName: string;
   /** 实名发言可展示的部门。 */ departmentName: string | null;
@@ -24,7 +29,6 @@ export interface ForumComment {
 }
 /** 员工动态页所需的汇总，评论单独分页读取。 */
 export interface ForumPost extends ForumComment {
-  /** 当前员工是否能查看这条动态的配图。 */ hasImage: boolean;
   /** 所属话题。 */ channel: string;
   /** 员工选填的标题。 */ title: string;
   /** 公开评论数量。 */ commentCount: number;
@@ -44,9 +48,10 @@ export interface ForumPage<T> {
   /** 本页内容。 */ items: T[];
   /** 当前条件下的总数。 */ total: number;
 }
-/** 允许的三种表态与对应读屏名称。 */
+/** 帖子快捷表态及其读屏名称，顺序来自服务端。 */
 export const reactionLabels = {
   MELON: { emoji: '🍉', text: '吃瓜' },
   LIKE: { emoji: '👍', text: '赞同' },
   LAUGH: { emoji: '😂', text: '好笑' },
+  WATCH: { emoji: '👀', text: '观望' },
 } as const;

@@ -84,7 +84,7 @@
 .forum-section h2 { margin-bottom: 14px; }
 .forum-channels { padding: 18px 10px 12px; }
 .forum-channels h2 { padding: 0 9px; }
-.forum-channels button,.forum-ranking button,.forum-echo,.forum-text,.forum-tool,.forum-react,.forum-feed-tabs button,.forum-segment button,.forum-emoji-menu button {
+.forum-channels button,.forum-ranking button,.forum-echo,.forum-text,.forum-tool,.forum-react,.forum-feed-tabs button,.forum-segment button {
   border: 1px solid transparent;
   background: transparent;
   color: var(--ink);
@@ -156,10 +156,6 @@
 .forum-publish { gap: 7px; }
 .forum-text { padding: 3px 1px; color: var(--brand); }
 .forum-text:hover { text-decoration: underline; }
-.forum-emoji-wrap { position: relative; }
-.forum-emoji-menu { position: absolute; z-index: 3; bottom: calc(100% + 6px); left: 0; display: grid; grid-template-columns: repeat(4,32px); background: var(--surface); border: 1px solid var(--line); box-shadow: var(--shadow-panel); padding: 4px; border-radius: 8px; }
-.forum-emoji-menu button { font-size: 16px; height: 32px; padding: 0; }
-.forum-emoji-menu button:hover { background: var(--brand-soft); }
 .forum-preview,.forum-poll-edit,.forum-poll,.forum-discussion { background: var(--surface-muted); padding: 12px; border-radius: 9px; }
 .forum-preview { display: flex; align-items: center; gap: 10px; margin-top: 8px; }
 .forum-preview img { width: 48px; height: 48px; object-fit: cover; border-radius: 5px; }

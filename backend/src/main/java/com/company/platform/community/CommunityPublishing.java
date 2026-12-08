@@ -10,9 +10,9 @@ import java.util.*;
 /** 员工投稿、表态及投票事务。每次写入重验会话，对主帖的操作受即时公开状态约束。 */
 @Service
 public class CommunityPublishing {
-    /** 五个话题区及表态代码由服务端白名单约束，与界面和迁移中的枚举对应。 */
-    static final String[] CHANNELS = {"TEA", "TECH", "CAMPUS", "IDEAS", "MARKET"};
-    static final List<String> REACTIONS = List.of("MELON", "LIKE", "LAUGH");
+    /** 话题与快捷表态代码同时用于投稿校验、前端展示顺序及统计。 */
+    static final String[] CHANNELS = {"TEA", "TECH", "CAMPUS", "IDEAS", "MARKET", "DAILY", "TIPS", "HOBBY", "EVENT"};
+    static final List<String> REACTIONS = List.of("MELON", "LIKE", "LAUGH", "WATCH");
     /** 两个词库随机组合，好读的短花名优先使用；已用过的名字须换名后才能入库。 */
     private static final SecureRandom RANDOM = new SecureRandom();
     private static final List<String> PLACES = List.of("茶水间", "山谷里", "窗台边", "星河里", "午后", "月光下",
@@ -23,21 +23,28 @@ public class CommunityPublishing {
     private final IdentityService identity;
     private final CommunityText moderation;
     private final CommunityImages images;
+    private final CommunityFavorites favorites;
 
-    public CommunityPublishing(Sql db, IdentityService identity, CommunityText moderation, CommunityImages images) {
+    public CommunityPublishing(Sql db, IdentityService identity, CommunityText moderation, CommunityImages images,
+                               CommunityFavorites favorites) {
         this.db = db;
         this.identity = identity;
         this.moderation = moderation;
         this.images = images;
+        this.favorites = favorites;
     }
 
     /** 登录员工新建主帖或评论；同一账号同一操作号重试返回原回执，异载荷返回 409。 */
     @Transactional
     public Map<String,Object> publish(Actor actor, UUID operation, UUID parent, Map<String,Object> request) {
         boolean post = parent == null;
-        if (post) Inputs.only(request, "channel", "title", "body", "anonymous", "options", "image");
-        else Inputs.only(request, "body", "anonymous");
-        String body = CommunityText.text(request.get("body"), post ? 3000 : 1000, post ? "帖子" : "评论");
+        if (post) Inputs.only(request, "channel", "title", "body", "anonymous", "options", "image", "favoriteImageId");
+        else Inputs.only(request, "body", "anonymous", "favoriteImageId");
+        UUID favoriteId = request.containsKey("favoriteImageId") ? Inputs.uuid(request.get("favoriteImageId")) : null;
+        if (favoriteId != null && request.containsKey("image")) throw ApiFault.invalid("每条发言只能使用一张图片");
+        boolean hasImage = favoriteId != null || request.containsKey("image");
+        Object rawBody = request.get("body");
+        String body = hasImage && "".equals(rawBody) ? "" : CommunityText.text(rawBody, post ? 3000 : 1000, post ? "帖子" : "评论");
         boolean anonymous = flag(request.get("anonymous"));
         String title = post ? title(request, body) : null;
         List<String> options = options(request.getOrDefault("options", List.of()));
@@ -65,7 +72,7 @@ public class CommunityPublishing {
         moderation.requireAllowed(fields);
 
         UUID id = UUID.randomUUID();
-        String status = image == null ? "PUBLISHED" : "PENDING";
+        String status = hasImage ? "PENDING" : "PUBLISHED";
         // 实名仅冻结姓名和部门。匿名分支不读取工号、姓名或部门。
         var persona = anonymous ? Map.<String,Object>of() : db.required("""
                 SELECT u.name,d.name AS department FROM iam.user_account u JOIN iam.department d ON u.department_id=d.id
@@ -85,13 +92,14 @@ public class CommunityPublishing {
                     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
                     ON CONFLICT(display_name) WHERE anonymous DO NOTHING
                     """, id, parent, channel, actor.userId(), anonymous, name, persona.get("department"),
-                    title, body, image != null, status, operation, digest);
+                    title, body, hasImage, status, operation, digest);
             nameTaken = inserted == 0;
         } while (inserted == 0);
         for (int i = 0; i < options.size(); i++)
             db.update("INSERT INTO portal.community_option(id,post_id,label,position) VALUES(?,?,?,?)",
                     UUID.randomUUID(), id, options.get(i), i + 1);
         if (image != null) images.save(id, image);
+        if (favoriteId != null) favorites.attach(actor, id, favoriteId);
         return Sql.map("id", id, "status", status, "displayName", name);
     }
 
@@ -105,6 +113,7 @@ public class CommunityPublishing {
     private static String title(Map<String,Object> request, String body) {
         if (request.containsKey("title") && !"".equals(request.get("title")))
             return CommunityText.text(request.get("title"), 120, "标题");
+        if (body.isEmpty()) return "图片动态";
         String line = body.lines().findFirst().orElse(body);
         int end = Math.min(56, line.length());
         if (Character.isHighSurrogate(line.charAt(end - 1))) end--;
