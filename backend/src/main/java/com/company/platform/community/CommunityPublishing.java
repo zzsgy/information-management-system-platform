@@ -11,7 +11,7 @@ import java.util.*;
 @Service
 public class CommunityPublishing {
     /** 话题与快捷表态代码同时用于投稿校验、前端展示顺序及统计。 */
-    static final String[] CHANNELS = {"TEA", "TECH", "CAMPUS", "IDEAS", "MARKET", "DAILY", "TIPS", "HOBBY", "EVENT"};
+    static final String[] CHANNELS = {"TEA", "TECH", "CAMPUS", "HOBBY", "MARKET", "IDEAS"};
     static final List<String> REACTIONS = List.of("MELON", "LIKE", "LAUGH", "WATCH");
     /** 两个词库随机组合，好读的短花名优先使用；已用过的名字须换名后才能入库。 */
     private static final SecureRandom RANDOM = new SecureRandom();
@@ -24,21 +24,24 @@ public class CommunityPublishing {
     private final CommunityText moderation;
     private final CommunityImages images;
     private final CommunityFavorites favorites;
+    /** 主帖标签按所属分类归一和去重，评论继承主帖分类。 */
+    private final CommunityTags tags;
 
     public CommunityPublishing(Sql db, IdentityService identity, CommunityText moderation, CommunityImages images,
-                               CommunityFavorites favorites) {
+                               CommunityFavorites favorites, CommunityTags tags) {
         this.db = db;
         this.identity = identity;
         this.moderation = moderation;
         this.images = images;
         this.favorites = favorites;
+        this.tags = tags;
     }
 
     /** 登录员工新建主帖或评论；同一账号同一操作号重试返回原回执，异载荷返回 409。 */
     @Transactional
     public Map<String,Object> publish(Actor actor, UUID operation, UUID parent, Map<String,Object> request) {
         boolean post = parent == null;
-        if (post) Inputs.only(request, "channel", "title", "body", "anonymous", "options", "image", "favoriteImageId");
+        if (post) Inputs.only(request, "channel", "tags", "title", "body", "anonymous", "options", "image", "favoriteImageId");
         else Inputs.only(request, "body", "anonymous", "favoriteImageId");
         UUID favoriteId = request.containsKey("favoriteImageId") ? Inputs.uuid(request.get("favoriteImageId")) : null;
         if (favoriteId != null && request.containsKey("image")) throw ApiFault.invalid("每条发言只能使用一张图片");
@@ -66,7 +69,10 @@ public class CommunityPublishing {
             return Sql.view(prior, "id,status,display_name");
         }
         String channel = post ? Inputs.choice(request.get("channel"), CHANNELS) : publicPost(parent);
+        // 幂等回执先于新校验读取，升级前已成功的请求仍能重放。
+        List<String> tagNames = post ? CommunityTags.names(request.get("tags")) : List.of();
         List<String> fields = new ArrayList<>(options);
+        fields.addAll(tagNames);
         fields.add(body);
         if (post) fields.add(title);
         moderation.requireAllowed(fields);
@@ -100,6 +106,7 @@ public class CommunityPublishing {
                     UUID.randomUUID(), id, options.get(i), i + 1);
         if (image != null) images.save(id, image);
         if (favoriteId != null) favorites.attach(actor, id, favoriteId);
+        if (post) tags.attach(id, channel, tagNames);
         return Sql.map("id", id, "status", status, "displayName", name);
     }
 

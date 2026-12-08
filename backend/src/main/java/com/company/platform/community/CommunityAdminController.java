@@ -12,9 +12,27 @@ public class CommunityAdminController {
     /** 业务数据与平台统一管理命令边界。 */
     private final CommunityModeration moderation;
     private final Commands commands;
-    public CommunityAdminController(CommunityModeration moderation, Commands commands) {
+    /** 标签管理沿用社区管理权限及一次性本人再验证。 */
+    private final CommunityTags tags;
+    public CommunityAdminController(CommunityModeration moderation, Commands commands, CommunityTags tags) {
         this.moderation = moderation;
         this.commands = commands;
+        this.tags = tags;
+    }
+
+    /** 管理员按分类分页读取全部已用标签；包括仅见于待审或下架主帖的标签。 */
+    @GetMapping("/tags")
+    public Object tags(@RequestParam Map<String,String> query, HttpServletRequest r) {
+        return ok(tags.managed(actor(r), query), r);
+    }
+
+    /** 合并本分类同义标签，绑定源标签再验证、版本和操作号；版本过期返回 409。 */
+    @PostMapping("/tags/{id}/merge")
+    public Object merge(@PathVariable UUID id, @RequestBody Map<String,Object> body, HttpServletRequest r) {
+        var ctx = context(r);
+        return ok(commands.run(ctx, body, "COMMUNITY_TAG", id, "MERGE_COMMUNITY_TAG",
+                () -> ctx.actor().require(CommunityModeration.MANAGE), () -> tags.merge(ctx, id, body),
+                key -> tags.receipt(ctx.actor(), key)), r);
     }
 
     /** 有权限的管理员按状态读取有界内容列表，匿名帖始终仅返回马甲。 */

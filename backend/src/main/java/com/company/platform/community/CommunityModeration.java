@@ -16,10 +16,12 @@ public class CommunityModeration {
         SELECT c.id,c.parent_id,c.channel,c.title,c.body,c.status,c.display_name,c.anonymous,
                c.has_image,c.created_at,c.resolved_at,c.resolved_response,c.row_version,
                coalesce(nullif(p.title,''),left(p.body,80)) AS parent_title, ARRAY(SELECT o.label FROM portal.community_option o
-                   WHERE o.post_id=c.id ORDER BY o.position) AS options
+                   WHERE o.post_id=c.id ORDER BY o.position) AS options,
+               ARRAY(SELECT t.name FROM portal.community_post_tag pt JOIN portal.community_tag t ON t.id=pt.tag_id
+                   WHERE pt.post_id=c.id ORDER BY pt.position) AS tags
         FROM portal.community_content c LEFT JOIN portal.community_content p ON p.id=c.parent_id
         """;
-    private static final String CONTENT_FIELDS = "id,parent_id,channel,title,body,status,display_name,anonymous,has_image,created_at,resolved_at,resolved_response,row_version,parent_title,options";
+    private static final String CONTENT_FIELDS = "id,parent_id,channel,tags,title,body,status,display_name,anonymous,has_image,created_at,resolved_at,resolved_response,row_version,parent_title,options";
     private static final String TERM_FIELDS = "id,term,enabled,row_version";
     /** 共享事务数据库及员工端使用的敏感词检测器。 */
     private final Sql db;
@@ -96,10 +98,11 @@ public class CommunityModeration {
         if ("PUBLISHED".equals(next)) {
             if (item.get("parent_id") != null && db.one("SELECT id FROM portal.community_content WHERE id=? AND status='PUBLISHED' FOR SHARE", item.get("parent_id")) == null)
                 throw ApiFault.conflict("主帖当前未公开，无法发布该评论");
-            // 送审与批准之间词库可能变化。公开前按最新词库复核标题、正文、选项及既有办理说明。
+            // 送审与批准之间词库可能变化，公开前复核标签、标题、正文、选项及既有办理说明。
             List<String> parts = new ArrayList<>();
             for (String key : List.of("title", "body", "resolved_response")) if (item.get(key) instanceof String value) parts.add(value);
-            if (item.get("options") instanceof List<?> options) for (Object label : options) parts.add((String) label);
+            for (String key : List.of("options", "tags"))
+                if (item.get(key) instanceof List<?> values) for (Object label : values) parts.add((String) label);
             text.requireAllowed(parts);
         }
         db.update("UPDATE portal.community_content SET status=?,row_version=row_version+1 WHERE id=?", next, id);

@@ -201,7 +201,8 @@
 .forum-comment p { font-size: 14px; }
 .forum-reply { display: grid; gap: 6px; }
 .forum-reply textarea { width: 100%; min-height: 55px; color: var(--ink); background: var(--surface); }
-.forum-anon-toggle { font-size: 13px; color: var(--text-secondary); gap: 7px; }
+.forum-reply label.forum-anon-toggle { display: inline-flex; flex: none; flex-flow: row nowrap; align-items: center; gap: 6px; min-height: 32px; width: auto; margin: 0; white-space: nowrap; font-size: 13px; color: var(--text-secondary); cursor: pointer; }
+.forum-reply .forum-anon-toggle input[type=checkbox] { flex: none; width: 16px; height: 16px; min-height: 0; margin: 0; padding: 0; accent-color: var(--brand); }
 .forum-pager { justify-content: center; font-size: 13px; gap: 14px; color: var(--text-secondary); }
 .community-forum .forum-success { display: flex; align-items: center; justify-content: space-between; padding: 8px 10px; background: var(--success-soft); color: var(--success); border-radius: 6px; font-size: 13px; }
 .forum-post :is(.form-error,.forum-success),.forum-composer .form-error { margin-top: 10px; }

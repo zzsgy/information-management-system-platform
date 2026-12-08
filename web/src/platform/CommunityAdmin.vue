@@ -1,6 +1,8 @@
 <script setup lang="ts">
+import CommunityMessageBody from './CommunityMessageBody.vue';
 import { computed, inject, onMounted, ref } from "vue";
 import EmptyState from "./EmptyState.vue";
+import CommunityTagAdmin from "./CommunityTagAdmin.vue";
 import { channels } from "./community";
 import { api, COLLECTION, dateTime, mutate, query, type Page } from "./api";
 
@@ -15,6 +17,7 @@ interface ReviewItem {
   title: string | null;
   body: string;
   options: string[];
+  /** 审核时可核对帖子所属的标签。 */ tags: string[];
   hasImage: boolean;
   parentTitle: string | null;
   createdAt: string;
@@ -29,12 +32,13 @@ interface Term {
   enabled: boolean;
   rowVersion: number;
 }
-/** 三个视图共用分页和请求提示；切换视图不保留上次的页号。 */
-type Tab = "review" | "echo" | "terms";
+/** 审核、建议和词库共用分页；分类标签由独立管理面板处理。 */
+type Tab = "review" | "echo" | "terms" | "tags";
 const tabs: { key: Tab; label: string }[] = [
   { key: "review", label: "内容审核" },
-  { key: "echo", label: "吐槽回音壁" },
+  { key: "echo", label: "建议回音壁" },
   { key: "terms", label: "敏感词库" },
+  { key: "tags", label: "分类标签" },
 ];
 const states: Record<string, string> = {
   PENDING: "待审核",
@@ -72,6 +76,7 @@ let generation = 0;
 /** 从服务端读取当前分类，若最后一条被办结则返回剩余的最后一页。 */
 async function load() {
   const current = ++generation;
+  if (tab.value === "tags") { loading.value = false; error.value = ""; return; }
   loading.value = true;
   error.value = "";
   try {
@@ -234,7 +239,8 @@ onMounted(load);
         {{ item.label }}
       </button>
     </nav>
-    <div class="review-panel" :aria-busy="loading || saving">
+    <CommunityTagAdmin v-if="tab === 'tags'" @busy="saving = $event" />
+    <div v-else class="review-panel" :aria-busy="loading || saving">
       <div class="review-toolbar">
         <div v-if="tab === 'review'" class="controls">
           <label
@@ -289,7 +295,7 @@ onMounted(load);
           </button>
         </form>
         <small
-          >帖子、评论及投票选项命中启用词时将直接拒发。通过文字检查的配图帖仍须人工审核。</small
+          >帖子、标签、评论及投票选项命中启用词时将直接拒发。通过文字检查的配图帖仍须人工审核。</small
         >
       </div>
       <p v-if="error" class="form-error" role="alert">{{ error }}</p>
@@ -329,10 +335,13 @@ onMounted(load);
             ><time>{{ dateTime(item.createdAt) }}</time>
           </div>
           <h3 v-if="item.title">{{ item.title }}</h3>
+          <div v-if="item.tags?.length" class="review-tags" aria-label="帖子标签">
+            <span v-for="name in item.tags" :key="name"># {{ name }}</span>
+          </div>
           <p v-if="item.parentId && item.parentTitle" class="muted">
             评论于「{{ item.parentTitle }}」
           </p>
-          <p class="content-text">{{ item.body }}</p>
+          <CommunityMessageBody class="content-text" :body="item.body"/>
           <ul
             v-if="item.options.length"
             class="poll-options"
@@ -514,6 +523,8 @@ onMounted(load);
   gap: 9px;
   overflow-wrap: anywhere;
 }
+.review-tags { display: flex; flex-wrap: wrap; gap: 5px; }
+.review-tags span { padding: 3px 8px; border-radius: 6px; background: var(--brand-soft); color: var(--brand); font-size: 13px; }
 .review-item:first-of-type,
 .term-list {
   margin-top: 16px;

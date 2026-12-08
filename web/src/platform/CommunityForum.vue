@@ -4,8 +4,10 @@ import Icon from '../preview/PlatformIcon.vue';
 import { api, profile } from './api';
 import CommunityComposer from './CommunityComposer.vue';
 import CommunityPost from './CommunityPost.vue';
-import { channels, type ForumOverview, type ForumPage, type ForumPost, type ForumReceipt } from './community';
+import CommunityTagFilters from './CommunityTagFilters.vue';
+import { channels, type CommunityTag, type ForumOverview, type ForumPage, type ForumPost, type ForumReceipt } from './community';
 import './community.css';
+import './communityTags.css';
 
 /** 公开动态按频道和发言身份组合筛选，本人动态可查看审核状态。 */
 const tabs = [
@@ -13,6 +15,12 @@ const tabs = [
   { id: 'real', label: '只看实名' }, { id: 'mine', label: '我的动态' },
 ] as const;
 const tab = ref<typeof tabs[number]['id']>('all'), channel = ref(''), search = ref('');
+/** 标签仅作用于其所属分类，切换大类时恢复浏览该分类的全部动态。 */
+const selectedTag = ref<CommunityTag | null>(null);
+function selectChannel(code: string) {
+  channel.value = code; selectedTag.value = null; void loadPosts();
+}
+function selectTag(tag: CommunityTag | null) { selectedTag.value = tag; void loadPosts(); }
 /** 帖流、榜单及当前单帖详情分别加载，以便独立重试。 */
 const posts = ref<ForumPost[]>([]), overview = ref<ForumOverview>(), detail = ref<ForumPost | null>(null);
 const loading = ref(true), error = ref(''), overviewError = ref(''), notice = ref('');
@@ -40,6 +48,7 @@ async function loadPosts(target = 1) {
   const params = new URLSearchParams({ page: String(target), pageSize: String(pageSize),
     identity: tab.value === 'mine' ? 'all' : tab.value, scope: tab.value === 'mine' ? 'mine' : 'all' });
   if (channel.value) params.set('channel', channel.value);
+  if (selectedTag.value) params.set('tagId', selectedTag.value.id);
   if (search.value.trim()) params.set('q', search.value.trim());
   try {
     const result = await api<ForumPage<ForumPost>>('/community/posts?' + params.toString());
@@ -71,7 +80,7 @@ async function openPost(id: string) {
 /** 发帖后让当前作者立即看到发布或待审结果。 */
 function published(receipt: ForumReceipt) {
   notice.value = receipt.status === 'PENDING' ? '含图动态已提交审核，可在「我的动态」查看进度。' : '动态已发布。';
-  tab.value = receipt.status === 'PENDING' ? 'mine' : 'all'; search.value = ''; channel.value = '';
+  tab.value = receipt.status === 'PENDING' ? 'mine' : 'all'; search.value = ''; channel.value = ''; selectedTag.value = null;
   void loadPosts(); void loadOverview();
 }
 /** 局部替换交互后的帖子，保留回复草稿及当前展开状态。 */
@@ -98,15 +107,15 @@ onBeforeUnmount(() => { clearTimeout(searchTimer); ++generation; ++overviewGener
       <aside class="forum-left">
         <nav class="forum-card forum-section forum-channels" aria-label="话题广场">
           <h2>话题广场</h2>
-          <button type="button" :aria-pressed="!channel" @click="channel = ''; loadPosts()"><span class="forum-chan-icon">🔥</span><span>全部动态</span><small v-if="overview">{{ allCount }}</small></button>
-          <button v-for="c in channels" :key="c.code" type="button" :aria-pressed="channel === c.code" @click="channel = c.code; loadPosts()">
+          <button type="button" :aria-pressed="!channel" @click="selectChannel('')"><span class="forum-chan-icon">🔥</span><span>全部动态</span><small v-if="overview">{{ allCount }}</small></button>
+          <button v-for="c in channels" :key="c.code" type="button" :aria-pressed="channel === c.code" @click="selectChannel(c.code)">
             <span class="forum-chan-icon">{{ c.icon }}</span><span>{{ c.name }}</span><small v-if="overview">{{ channelCounts[c.code] ?? 0 }}</small>
           </button>
         </nav>
         <div class="forum-card forum-section forum-privacy"><Icon name="shield" :size="23"/><h2>匿名马甲保护</h2><p>每次匿名发帖或评论都会分配一个新马甲。其他同事看到的是这次发言的花名。</p></div>
       </aside>
       <div class="forum-center">
-        <CommunityComposer :channel="channel" @published="published"/>
+        <CommunityComposer @published="published"/>
         <p v-if="notice" class="forum-success" role="status">{{ notice }}<button type="button" class="forum-text" aria-label="关闭提示" @click="notice = ''"><Icon name="close" :size="14"/></button></p>
         <div ref="feedStart" tabindex="-1" class="forum-feed-nav">
           <nav v-if="!detail" class="forum-feed-tabs" aria-label="动态筛选">
@@ -114,6 +123,7 @@ onBeforeUnmount(() => { clearTimeout(searchTimer); ++generation; ++overviewGener
           </nav>
           <button v-else type="button" class="forum-text" @click="loadPosts(page)">← 返回动态列表</button>
         </div>
+        <CommunityTagFilters v-if="channel && !detail" :key="channel" :channel="channel" :selected="selectedTag" @select="selectTag"/>
         <p v-if="error" role="alert" class="form-error">{{ error }} <button class="forum-text" type="button" @click="loadPosts(page)">重新读取动态</button></p>
         <CommunityPost v-if="detail" :key="detail.id" :post="detail" @updated="updatePost"/>
         <div v-else-if="loading" class="forum-card forum-empty" role="status">正在读取动态…</div>
@@ -142,7 +152,7 @@ onBeforeUnmount(() => { clearTimeout(searchTimer); ++generation; ++overviewGener
             <button @click="openPost(p.id)"><b>{{ index + 1 }}</b><span>{{ p.title }}</span><small>{{ p.heat }}</small></button>
           </li></ol><p v-else-if="overview" class="forum-side-empty">暂无热议动态</p>
         </section>
-        <section class="forum-card forum-section"><h2><span aria-hidden="true">📣</span> 吐槽回音壁</h2>
+        <section class="forum-card forum-section"><h2><span aria-hidden="true">📣</span> 建议回音壁</h2>
           <button v-for="p in overview?.echo" :key="p.id" type="button" class="forum-echo" @click="openPost(p.id)">
             <strong>{{ p.title }}</strong><small><Icon name="check" :size="13"/>已办结</small><span>{{ p.resolution }}</span>
           </button><p v-if="overview && !overview.echo.length" class="forum-side-empty">暂无已办结的建议</p>

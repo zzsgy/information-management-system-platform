@@ -1,17 +1,18 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue';
 import CommunityEmojiPicker from './CommunityEmojiPicker.vue';
+import CommunityTagPicker from './CommunityTagPicker.vue';
 import { favoriteImages, favoriteImageSource } from './communityFavorites';
 import Icon from '../preview/PlatformIcon.vue';
 import { api, ApiError, profile } from './api';
 import { channels, type ForumReceipt } from './community';
 
-/** 从左侧话题切入时，发布区预选同一话题。 */
-const props = defineProps<{ channel: string }>();
 /** 发布成功后由父级刷新动态与话题统计。 */
 const emit = defineEmits<{ published: [receipt: ForumReceipt] }>();
 /** 当前草稿归属话题、展示身份与文字。 */
-const category = ref('TEA'), anonymous = ref(false), title = ref(''), body = ref('');
+const category = ref(''), anonymous = ref(false), title = ref(''), body = ref('');
+/** 发布分类和标签由作者明确选择，独立于当前浏览筛选。 */
+const tags = ref<string[]>([]), categoryField = ref<HTMLSelectElement>(), tagPicker = ref<InstanceType<typeof CommunityTagPicker>>();
 /** 投票入口打开时至少提供两个选项。 */
 const voting = ref(false), options = ref(['', '']);
 /** 表情选择及正文插入位置。 */
@@ -28,7 +29,7 @@ watch(favoriteImages, images => {
 const reading = ref(false), busy = ref(false), error = ref('');
 /** 网络重试沿用上一次同内容的操作号。 */
 let attempt: { json: string; id: string } | undefined;
-watch(() => props.channel, value => { if (value) category.value = value; }, { immediate: true });
+watch(category, () => { tags.value = []; }, { flush: 'sync' });
 
 /** 只读取员工选择的一张本地 JPEG/PNG，服务端会再次校验图片。 */
 async function pickImage() {
@@ -58,6 +59,8 @@ async function pickImage() {
 async function submit() {
   if (busy.value || reading.value) return;
   error.value = '';
+  if (!category.value) { error.value = '请选择发布分类。'; categoryField.value?.focus(); return; }
+  if (!tags.value.length || tags.value.length > 3) { error.value = '请选择或添加 1–3 个标签。'; tagPicker.value?.focus(); return; }
   if (!body.value.trim() && !image.value && !favoriteImageId.value) {
     error.value = '请写下想分享的内容，或添加一张图片。'; editor.value?.focus(); return;
   }
@@ -67,7 +70,7 @@ async function submit() {
     return;
   }
   const json = JSON.stringify({
-    channel: category.value, title: title.value.trim(), body: body.value.trim(), anonymous: anonymous.value,
+    channel: category.value, tags: tags.value, title: title.value.trim(), body: body.value.trim(), anonymous: anonymous.value,
     options: choices, ...(image.value ? { image: image.value } : {}), ...(favoriteImageId.value ? { favoriteImageId: favoriteImageId.value } : {}),
   });
   if (attempt?.json !== json) attempt = { json, id: crypto.randomUUID() };
@@ -78,10 +81,10 @@ async function submit() {
     });
     title.value = ''; body.value = ''; image.value = ''; imageName.value = ''; favoriteImageId.value = '';
     voting.value = false; options.value = ['', '']; picking.value = false; attempt = undefined;
-    emit('published', receipt);
+    category.value = ''; tags.value = []; emit('published', receipt);
   } catch (e) {
     error.value = e instanceof ApiError && e.code === 'COMMUNITY_TERM_BLOCKED'
-      ? '动态包含敏感词，请检查标题、正文和投票选项后重新提交。' : (e as Error).message;
+      ? '动态包含敏感词，请检查标签、标题、正文和投票选项后重新提交。' : (e as Error).message;
   } finally { busy.value = false; }
 }
 </script>
@@ -112,11 +115,17 @@ async function submit() {
         </div>
         <button v-if="options.length < 6" type="button" class="forum-text" @click="options.push('')"><Icon name="plus" :size="14"/>添加选项</button>
       </div>
-      <div class="forum-composer-footer">
-        <div class="forum-inline">
-          <select v-model="category" class="forum-channel-select" aria-label="发布话题">
+      <div class="forum-post-classification">
+        <label class="forum-category-field"><strong>发布分类</strong>
+          <select ref="categoryField" v-model="category" required aria-label="发布分类">
+            <option value="" disabled>请选择分类</option>
             <option v-for="c in channels" :key="c.code" :value="c.code">{{ c.icon }} {{ c.name }}</option>
           </select>
+        </label>
+        <CommunityTagPicker v-if="category" :key="category" ref="tagPicker" v-model="tags" :channel="category"/>
+      </div>
+      <div class="forum-composer-footer">
+        <div class="forum-inline">
           <button ref="emojiTrigger" type="button" class="forum-tool" :aria-expanded="picking" @click="picking = !picking">😊 表情</button>
           <input ref="fileInput" hidden type="file" accept="image/png,image/jpeg" @change="pickImage"/>
           <button type="button" class="forum-tool" @click="fileInput?.click()"><Icon name="upload" :size="15"/>图片</button>

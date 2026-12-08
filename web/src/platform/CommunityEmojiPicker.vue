@@ -3,6 +3,8 @@ import { computed, onMounted, ref } from 'vue';
 import Icon from '../preview/PlatformIcon.vue';
 import { profile } from './api';
 import { communityEmoji } from './communityEmoji';
+import CommunitySticker from './CommunitySticker.vue';
+import { communityStickers } from './communityStickers';
 import { emojiFavorites as favorites, favoriteImages, favoriteImageSource, favoritesReady as loaded,
   favoritesLoading as loading, favoritesSaving as saving, favoritesError as loadError,
   readFavorites as loadFavorites, writeFavorite } from './communityFavorites';
@@ -10,13 +12,17 @@ import { emojiFavorites as favorites, favoriteImages, favoriteImageSource, favor
 /** 两种编辑器共用选择器，目标文本框原生的选区及 maxlength 决定插入位置和字数上限。 */
 const props = defineProps<{ editor?: HTMLTextAreaElement; trigger?: HTMLButtonElement }>();
 const emit = defineEmits<{ close: []; image: [id: string] }>();
-const view = ref<'all' | 'favorites'>('all'), managing = ref(false);
+const view = ref<'all' | 'stickers' | 'favorites'>('all'), managing = ref(false);
 /** 选择与读取本地图片的状态仅属于当前编辑面板。 */
 const error = ref(''), status = ref(''), reading = ref(false);
 const fileInput = ref<HTMLInputElement>();
 /** 同一张图片遇到不确定的网络错误时重复选取仍沿用本次编号。 */
 let uploadAttempt: { data: string; id: string } | undefined;
-const symbols = computed(() => view.value === 'all' ? Object.keys(communityEmoji) : favorites.value);
+/** 账号收藏同时包含 Unicode 表情和原创贴纸，仅在各自对应的网格中显示。 */
+const symbols = computed(() => view.value === 'all' ? Object.keys(communityEmoji)
+  : view.value === 'favorites' ? favorites.value.filter(symbol => symbol in communityEmoji) : []);
+const stickers = computed(() => view.value === 'stickers' ? communityStickers
+  : view.value === 'favorites' ? communityStickers.filter(sticker => favorites.value.includes(sticker.token)) : []);
 const firstTab = ref<HTMLButtonElement>();
 
 onMounted(() => { firstTab.value?.focus({ preventScroll: true }); void loadFavorites(); });
@@ -33,7 +39,8 @@ async function toggleFavorite(symbol: string) {
   status.value = ''; error.value = '';
   const remove = favorites.value.includes(symbol);
   if (await writeFavorite('/' + encodeURIComponent(symbol), remove ? 'DELETE' : 'PUT')) {
-    status.value = (remove ? '已取消收藏' : '已收藏') + '「' + communityEmoji[symbol] + '」';
+    const name = communityEmoji[symbol] ?? communityStickers.find(sticker => sticker.token === symbol)?.label;
+    status.value = (remove ? '已取消收藏' : '已收藏') + '「' + name + '」';
   }
 }
 
@@ -91,7 +98,8 @@ function choose(symbol: string) {
   <section class="forum-emoji-panel" aria-label="表情选择器" @keydown.esc.stop.prevent="close">
     <div class="picker-head">
       <div class="picker-views" role="group" aria-label="表情来源">
-        <button ref="firstTab" type="button" :aria-pressed="view === 'all'" @click="view = 'all'">全部表情</button>
+        <button ref="firstTab" type="button" :aria-pressed="view === 'all'" @click="view = 'all'">常用表情</button>
+        <button type="button" :aria-pressed="view === 'stickers'" @click="view = 'stickers'">社区贴纸</button>
         <button type="button" :aria-pressed="view === 'favorites'" @click="view = 'favorites'">我的收藏</button>
       </div>
       <button type="button" class="picker-close" aria-label="关闭表情面板" @click="close"><Icon name="close" :size="15"/></button>
@@ -111,6 +119,14 @@ function choose(symbol: string) {
         <span>{{ symbol }}</span><small v-if="favorites.includes(symbol)" aria-hidden="true">★</small>
       </button>
     </div>
+    <div v-if="stickers.length" class="picker-stickers">
+      <button v-for="sticker in stickers" :key="sticker.token" type="button" class="picker-cell" :disabled="managing && saving"
+        :aria-pressed="managing ? favorites.includes(sticker.token) : undefined"
+        :aria-label="(managing ? (favorites.includes(sticker.token) ? '取消收藏贴纸' : '收藏贴纸') : '插入贴纸') + sticker.label"
+        @click="choose(sticker.token)">
+        <CommunitySticker :sticker="sticker"/><small v-if="favorites.includes(sticker.token)" aria-hidden="true">★</small>
+      </button>
+    </div>
     <template v-if="view === 'favorites'">
       <div class="picker-toolbar">
         <strong>图片表情</strong>
@@ -127,7 +143,7 @@ function choose(symbol: string) {
         </button>
       </div>
       <p v-if="loading && !loaded" role="status">正在读取收藏…</p>
-      <p v-else-if="loaded && !favoriteImages.length && !symbols.length">还没有收藏。可上传图片，或在「全部表情」中管理收藏。</p>
+      <p v-else-if="loaded && !favoriteImages.length && !favorites.length">还没有收藏。可上传图片，或收藏喜欢的表情和贴纸。</p>
     </template>
     <p v-if="loadError" class="form-error" role="alert">{{ loadError }} <button class="forum-text" type="button" @click="loadFavorites">重新读取</button></p>
     <p v-if="error" class="form-error" role="alert">{{ error }}</p>
@@ -151,6 +167,9 @@ function choose(symbol: string) {
 .picker-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(34px, 100%), 1fr)); gap: 3px; }
 .picker-grid .picker-cell { position: relative; padding: 4px; min-height: 34px; font-size: 20px; line-height: 1; }
 .picker-cell[aria-pressed=true] { background: var(--brand-soft); }
+.picker-stickers { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+.picker-stickers .picker-cell { display: grid; place-items: center; position: relative; padding: 4px; }
+.picker-stickers .community-sticker { width: 100%; }
 .picker-cell small { position: absolute; right: 1px; top: 1px; color: var(--brand); font: 10px/1 sans-serif; }
 .picker-images { display: grid; grid-template-columns: repeat(auto-fill, minmax(48px, 1fr)); gap: 5px; max-height: 200px; overflow: auto; }
 .picker-images button { position: relative; display: grid; place-items: center; padding: 4px; aspect-ratio: 1; background: var(--surface-muted); }

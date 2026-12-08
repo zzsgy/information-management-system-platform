@@ -17,14 +17,16 @@ public class CommunityFeed {
     }
 
     /** 主帖字段清单中不含工号、账号、幂等标识或请求摘要。 */
-    private static final String POST_FIELDS = "id,channel,title,body,has_image,anonymous,display_name,department_name,created_at,status";
+    private static final String POST_FIELDS = "id,channel,tags,title,body,has_image,anonymous,display_name,department_name,created_at,status";
     private static final String POST_SELECT = "SELECT p.id,p.channel,p.title,p.body,p.has_image,p.anonymous,p.display_name,p.department_name,p.created_at,p.status,"
+            + "ARRAY(SELECT t.name FROM portal.community_post_tag pt JOIN portal.community_tag t ON t.id=pt.tag_id "
+            + "WHERE pt.post_id=p.id ORDER BY pt.position) AS tags,"
             + "(SELECT count(*) FROM portal.community_content c WHERE c.parent_id=p.id AND c.status='PUBLISHED') AS comment_count";
     private static final String FROM_POSTS = " FROM portal.community_content p WHERE p.parent_id IS NULL";
 
     /** 员工按实名/匿名、频道及文本查已发布主帖；个人页也包含本人主帖和本人参与过的公开主帖。 */
     public Map<String,Object> posts(Actor actor, Map<String,String> query) {
-        Inputs.only(query, "page", "pageSize", "channel", "q", "scope", "identity");
+        Inputs.only(query, "page", "pageSize", "channel", "tagId", "q", "scope", "identity");
         String scope = Inputs.choice(query.getOrDefault("scope", "all"), "all", "mine");
         String mode = Inputs.choice(query.getOrDefault("identity", "all"), "all", "anon", "real");
         String from = FROM_POSTS;
@@ -40,6 +42,12 @@ public class CommunityFeed {
         }
         from += new ListConditions(query, args).choice("channel", "p.channel", CommunityPublishing.CHANNELS)
                 .contains("q", "concat_ws(' ',p.title,p.body)").sql();
+        if (query.containsKey("tagId")) {
+            // 老页面中已选择的标签在管理员合并后仍指向正式标签；原有可见性条件仍限制结果。
+            from += " AND EXISTS (SELECT 1 FROM portal.community_post_tag pt JOIN portal.community_tag t "
+                    + "ON pt.tag_id=coalesce(t.merged_into,t.id) WHERE pt.post_id=p.id AND t.id=?)";
+            args.add(Inputs.uuid(query.get("tagId")));
+        }
         long total = db.count("SELECT count(*)" + from, args.toArray());
         var page = page(POST_SELECT + from, args, query, 12);
         return Sql.map("items", postViews(page, actor), "total", total);

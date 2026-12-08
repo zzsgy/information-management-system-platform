@@ -4,6 +4,7 @@ import { api, ApiError } from './api';
 import { portalTime } from './portal';
 import Icon from '../preview/PlatformIcon.vue';
 import CommunityEmojiPicker from './CommunityEmojiPicker.vue';
+import CommunityMessageBody from './CommunityMessageBody.vue';
 import { favoriteImages, favoriteImageSource } from './communityFavorites';
 import { channels, forumStatuses, reactionLabels, type ForumComment, type ForumPage, type ForumPost, type ForumReceipt } from './community';
 
@@ -104,10 +105,13 @@ function toggleComments() {
     <div class="forum-post-copy">
       <span v-if="!published" class="forum-status">{{ forumStatuses[post.status] }}</span>
       <h3 v-if="post.title && post.title !== post.body">{{ post.title }}</h3>
-      <p>{{ post.body }}</p>
+      <CommunityMessageBody :body="post.body"/>
       <a v-if="post.hasImage" class="forum-post-image" :href="'/api/v1/community/posts/' + post.id + '/image'" target="_blank" rel="noopener" aria-label="打开动态配图">
         <img :src="'/api/v1/community/posts/' + post.id + '/image'" loading="lazy" alt="动态配图"/>
       </a>
+    </div>
+    <div v-if="post.tags?.length" class="forum-post-tags" aria-label="帖子标签">
+      <span v-for="name in post.tags" :key="name"># {{ name }}</span>
     </div>
     <section v-if="post.options.length" class="forum-poll">
       <div class="forum-line"><strong><Icon name="chart" :size="16"/> 单选投票</strong><small>{{ voteCount }} 人参与</small></div>
@@ -132,7 +136,7 @@ function toggleComments() {
       <div v-for="c in rows" :key="c.id" class="forum-comment">
         <div class="forum-comment-meta"><strong>{{ c.displayName }}</strong><small>{{ c.anonymous ? '匿名马甲' : c.departmentName }}</small><time :datetime="c.createdAt">{{ portalTime(c.createdAt) }}</time></div>
         <span v-if="c.status !== 'PUBLISHED'" class="forum-status">{{ forumStatuses[c.status] }}</span>
-        <p v-if="c.body">{{ c.body }}</p>
+        <CommunityMessageBody v-if="c.body" :body="c.body"/>
         <a v-if="c.hasImage" class="forum-post-image" :href="'/api/v1/community/comments/' + c.id + '/image'" target="_blank" rel="noopener" aria-label="打开评论配图">
           <img :src="'/api/v1/community/comments/' + c.id + '/image'" alt="评论配图" loading="lazy"/>
         </a>
@@ -152,7 +156,7 @@ function toggleComments() {
         <div class="forum-line">
           <div class="forum-inline">
             <button ref="emojiTrigger" class="forum-tool" type="button" :aria-expanded="picking" :disabled="busy" @click="picking = !picking">😊 表情</button>
-            <label class="forum-anon-toggle"><input v-model="anonymous" type="checkbox" :disabled="busy"/> 匿名评论</label>
+            <label class="forum-anon-toggle"><input v-model="anonymous" type="checkbox" :disabled="busy"/><span>匿名评论</span></label>
           </div>
           <button class="primary" type="submit" :disabled="busy || (!draft.trim() && !favoriteImageId)">发表评论</button>
         </div>

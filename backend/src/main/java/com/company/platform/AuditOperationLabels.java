@@ -201,6 +201,7 @@ final class AuditOperationLabels {
     /** 常见业务事件已有明确对象时，补充人可读的动作描述。 */
     private static final Map<String,String> EVENTS = Map.ofEntries(
         Map.entry("REVIEW_COMMUNITY_CONTENT", "审核社区内容"),
+        Map.entry("MERGE_COMMUNITY_TAG", "合并社区标签"),
         Map.entry("RESOLVE_COMMUNITY_IDEA", "办结社区建议"),
         Map.entry("CREATE_COMMUNITY_TERM", "新增社区敏感词"),
         Map.entry("SET_COMMUNITY_TERM", "更新社区敏感词启用状态"),

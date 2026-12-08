@@ -12,10 +12,19 @@ import java.util.Map;
 public class CommunityController {
     private final CommunityFeed feed;
     private final CommunityPublishing publishing;
+    /** 员工端只提供已公开使用的标签目录。 */
+    private final CommunityTags tags;
 
-    public CommunityController(CommunityFeed feed, CommunityPublishing publishing) {
+    public CommunityController(CommunityFeed feed, CommunityPublishing publishing, CommunityTags tags) {
         this.feed = feed;
         this.publishing = publishing;
+        this.tags = tags;
+    }
+
+    /** 员工按分类和可选关键词分页取标签，未知分类或无效页码返回 400。 */
+    @GetMapping("/tags")
+    public Map<String,Object> tags(@RequestParam Map<String,String> query, HttpServletRequest request) {
+        return ok(tags.published(query), request);
     }
 
     /** 读取公开内容的频道计数、24 小时热议与已办结建议。 */
@@ -36,7 +45,7 @@ public class CommunityController {
         return ok(feed.post(actor(request), Inputs.uuid(id)), request);
     }
 
-    /** 创建主帖，纯文本或可带选项/单图。必需操作号，受限词返回 422；图片待审。 */
+    /** 创建主帖须选择分类和一至三个标签；受限词返回 422，图片先待审，同一操作号可重试。 */
     @PostMapping("/posts")
     public Map<String,Object> publish(@RequestBody Map<String,Object> body, HttpServletRequest request) {
         return ok(publishing.publish(actor(request), operation(request), null, body), request);

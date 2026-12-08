@@ -15,6 +15,7 @@ import java.io.ByteArrayOutputStream;
 import java.net.URI;
 import java.net.http.*;
 import java.util.*;
+import java.util.concurrent.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 /** 在独立 PostgreSQL 上使用员工、另一位员工和管理员的真实会话，验证同事圈的公开边界。 */
@@ -87,7 +88,8 @@ class CommunityIntegrationTest {
         var body = Sql.map("password",admin.password(),"purpose","MANAGE","objectIds",List.of(target),"scopeItems",List.of(scope));
         return ok(request(admin,"/auth/reauthentications","POST",body,Map.of())).path("verificationToken").asString();
     }
-    Map<String,Object> post(String body) { return Sql.map("channel","IDEAS","body",body,"anonymous",true); }
+    /** 常规测试提交完整的分类及标签；校验失败用例单独覆盖相关字段。 */
+    Map<String,Object> post(String body) { return Sql.map("channel","IDEAS","tags",List.of("园区建议"),"body",body,"anonymous",true); }
     /** 列表和管理端的匿名内容均不能带出作者姓名、账号标识或部门。 */
     void anonymousView(JsonNode row) {
         assertTrue(row.path("anonymous").asBoolean());
@@ -133,16 +135,18 @@ class CommunityIntegrationTest {
         var parent=ok(submit(posts,post("会议时间征集")));
         var badOption=post("投票"); badOption.put("options",List.of("时间待定",term));
         var badTitle=post("记录"); badTitle.put("title",term);
+        var badTag=post("记录"); badTag.put("tags",List.of(term));
         String replyPath=posts+"/"+parent.path("id").asString()+"/comments";
         long before=db.count("SELECT count(*) FROM portal.community_content WHERE author_id=?",author.id());
         String variant=term.replace("QA样例词","ｑａ样　例·词");
-        for(var response:List.of(submit(posts,post(variant)),submit(posts,badTitle),submit(posts,badOption),
+        for(var response:List.of(submit(posts,post(variant)),submit(posts,badTitle),submit(posts,badOption),submit(posts,badTag),
                 submit(replyPath,Map.of("body",term,"anonymous",false)))) {
             assertEquals(422,response.statusCode(),response::body);
             assertEquals("COMMUNITY_TERM_BLOCKED",Crypto.JSON.readTree(response.body()).path("code").asString());
             assertFalse(response.body().contains(term));
         }
         assertEquals(before,db.count("SELECT count(*) FROM portal.community_content WHERE author_id=?",author.id()));
+        assertEquals(0, tags(admin, "IDEAS", term).path("total").asInt());
         ok(submit(replyPath,Map.of("body","已更新，欢迎报名","anonymous",false)));
     }
 
@@ -177,10 +181,113 @@ class CommunityIntegrationTest {
         return rows.valueStream().filter(row -> value.equals(row.path(field).asString())).findFirst().orElseThrow();
     }
 
-    /** 四个新频道均能独立发表、统计与筛选；重复设置、取消围观不会改变其他人的表态。 */
-    @Test void newChannelsAndWatchReflectPublishedActivity() throws Exception {
-        var channels = List.of("DAILY","TIPS","HOBBY","EVENT");
+    /** 真实员工看公开标签，管理员在管理入口另可查看未公开使用的标签。 */
+    JsonNode tags(Session who, String channel, String keyword) throws Exception {
+        String base = who == admin ? manage : "/community";
+        String term = java.net.URLEncoder.encode(keyword,java.nio.charset.StandardCharsets.UTF_8);
+        return read(who,base+"/tags?channel="+channel+"&q="+term);
+    }
+
+    /** 验证标签必须属于一次实际发布，同时覆盖草稿误发与接口直接提交。 */
+    @Test void requiresCategoryAndOneToThreeDistinctLabels() throws Exception {
+        var candidate = post("标签校验");
+        candidate.remove("channel");
+        assertEquals(400,submit(posts,candidate).statusCode());
+        candidate.put("channel","DAILY");
+        assertEquals(400,submit(posts,candidate).statusCode());
+        candidate.put("channel","TECH"); candidate.remove("tags");
+        assertEquals(400,submit(posts,candidate).statusCode());
+        for (var invalid : List.of(List.of(), List.of(" "), List.of("甲","乙","丙","丁"),
+                List.of("摄".repeat(25)), List.of("ＡＩ","ai"))) {
+            candidate.put("tags",invalid);
+            assertEquals(400,submit(posts,candidate).statusCode(), invalid.toString());
+        }
+        candidate.put("tags",List.of("电脑","摄影","构图"));
+        String id = ok(submit(posts,candidate)).path("id").asString();
+        assertEquals(Set.of("电脑","摄影","构图"),new HashSet<>(read(reader,posts+"/"+id).path("tags")
+                .valueStream().map(JsonNode::asString).toList()));
+    }
+
+    /** 从图片送审到放行再下架，检查标签名称、数量与帖子过滤结果严格遵从公开状态。 */
+    @Test void tagDirectoryCountsOnlyPublishedPosts() throws Exception {
+        String label = "球友"+UUID.randomUUID().toString().substring(0,8);
+        var body = post("周末羽毛球活动"); body.put("channel","HOBBY");
+        body.put("tags",List.of(label)); body.put("image",imageData("png"));
+        String id = ok(submit(posts,body)).path("id").asString();
+        assertEquals(label,read(author,posts+"/"+id).path("tags").get(0).asString());
+        assertEquals(0,tags(reader,"HOBBY",label).path("total").asInt());
+        assertEquals(0,tags(author,"HOBBY",label).path("total").asInt());
+        JsonNode tag = findRow(tags(admin,"HOBBY",label).path("items"),"name",label);
+        String filter = posts+"?channel=HOBBY&tagId="+tag.path("id").asString();
+        assertEquals(0,read(reader,filter).path("total").asInt());
+        JsonNode queued = findRow(read(admin,manage+"/content?status=PENDING").path("items"),"id",id);
+        assertEquals(label,queued.path("tags").get(0).asString());
+        review(id,"PENDING","PUBLISHED");
+        assertEquals(1,findRow(tags(reader,"HOBBY",label).path("items"),"name",label).path("count").asInt());
+        assertEquals(0,tags(reader,"TECH",label).path("total").asInt());
+        assertEquals(id,read(reader,filter).path("items").get(0).path("id").asString());
+        review(id,"PUBLISHED","HIDDEN");
+        assertEquals(0,tags(reader,"HOBBY",label).path("total").asInt());
+        assertEquals(0,read(reader,filter).path("total").asInt());
+    }
+
+    /** 管理员合并凭据与来源标签、动作和期望版本绑定，使用独立操作号测试各个命令。 */
+    HttpResponse<String> merge(JsonNode source, JsonNode target) throws Exception {
+        return merge(source,target,readProof(source.path("id").asString(),"COMMUNITY_TAG","MERGE_COMMUNITY_TAG"));
+    }
+
+    /** 使用预先取得的独立凭据，允许并发用例在同一时刻提交合并和发帖。 */
+    HttpResponse<String> merge(JsonNode source, JsonNode target, String proof) throws Exception {
+        String id = source.path("id").asString();
+        return request(admin,manage+"/tags/"+id+"/merge","POST",Map.of("targetId",target.path("id").asString()),
+                Map.of("X-Reauth-Token",proof,"X-Operation-Id",UUID.randomUUID().toString(),
+                        "X-Expected-Version",source.path("rowVersion").asString()));
+    }
+
+    /** 合并与旧名称发帖同时进行时，重叠关系只计一次，另一分类同名标签独立保留。 */
+    @Test void mergeKeepsExistingPostsAndConcurrentContributionsUnderTheCanonicalTag() throws Exception {
+        String suffix = UUID.randomUUID().toString().substring(0,8);
+        String oldName = "影友"+suffix, newName = "摄影"+suffix;
+        var body = post("摄影交流"); body.put("channel","TECH"); body.put("tags",List.of(oldName));
+        String original = ok(submit(posts,body)).path("id").asString();
+        body.put("tags",List.of(oldName,newName));
+        String overlapping = ok(submit(posts,body)).path("id").asString();
+        var source = findRow(tags(admin,"TECH",oldName).path("items"),"name",oldName);
+        var target = findRow(tags(admin,"TECH",newName).path("items"),"name",newName);
+        body.put("tags",List.of(oldName)); body.put("channel","HOBBY");
+        ok(submit(posts,body));
+        var other = findRow(tags(admin,"HOBBY",oldName).path("items"),"name",oldName);
+        assertEquals(400,merge(source,other).statusCode());
+        assertEquals(400,merge(source,source).statusCode());
+        body.put("channel","TECH");
+        // 两个真实 HTTP 请求同时开始，两种提交顺序都必须落到相同的标签集合。
+        var gate = new CountDownLatch(1);
+        String proof = readProof(source.path("id").asString(),"COMMUNITY_TAG","MERGE_COMMUNITY_TAG");
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            var merging = pool.submit(() -> { gate.await(); return merge(source,target,proof); });
+            var publishing = pool.submit(() -> { gate.await(); return submit(posts,body); });
+            gate.countDown();
+            ok(merging.get(30,TimeUnit.SECONDS));
+            ok(publishing.get(30,TimeUnit.SECONDS));
+        }
+        String after = ok(submit(posts,body)).path("id").asString();
+        for (String postId : List.of(original,overlapping,after)) {
+            var labels = read(reader,posts+"/"+postId).path("tags");
+            assertEquals(1,labels.size()); assertEquals(newName,labels.get(0).asString());
+        }
+        var merged = findRow(tags(reader,"TECH",newName).path("items"),"name",newName);
+        assertEquals(4,merged.path("count").asInt());
+        assertEquals(4,read(reader,posts+"?channel=TECH&tagId="+target.path("id").asString()).path("total").asInt());
+        assertEquals(4,read(reader,posts+"?channel=TECH&tagId="+source.path("id").asString()).path("total").asInt());
+        assertEquals(1,findRow(tags(reader,"HOBBY",oldName).path("items"),"name",oldName).path("count").asInt());
+        assertEquals(409,merge(source,target).statusCode());
+    }
+
+    /** 广场六类按约定排序且均支持发帖与独立计数，观望仍按人去重。 */
+    @Test void sixChannelsAndWatchReflectPublishedActivity() throws Exception {
+        var channels = List.of("TEA","TECH","CAMPUS","HOBBY","MARKET","IDEAS");
         var before = read(reader,"/community/overview").path("channels");
+        assertEquals(channels,before.valueStream().map(c -> c.path("code").asString()).toList());
         String keyword = "交流"+UUID.randomUUID().toString().substring(0,8);
         var ids = new HashMap<String,String>();
         for (String channel : channels) {
