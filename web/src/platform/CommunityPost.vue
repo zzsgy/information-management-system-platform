@@ -4,6 +4,7 @@ import { api, ApiError } from './api';
 import { portalTime } from './portal';
 import Icon from '../preview/PlatformIcon.vue';
 import CommunityEmojiPicker from './CommunityEmojiPicker.vue';
+import CommunityAnimatedEmoji from './CommunityAnimatedEmoji.vue';
 import CommunityMessageBody from './CommunityMessageBody.vue';
 import { favoriteImages, favoriteImageSource } from './communityFavorites';
 import { channels, forumStatuses, reactionLabels, type ForumComment, type ForumPage, type ForumPost, type ForumReceipt } from './community';
@@ -124,7 +125,7 @@ function toggleComments() {
       <div class="forum-inline">
         <button v-for="r in post.reactions" :key="r.code" class="forum-react" type="button" :disabled="busy" :aria-pressed="r.selected"
           :aria-label="reactionLabels[r.code].text + ' ' + r.count" @click="participate('reactions/' + r.code, { selected: !r.selected })">
-          {{ reactionLabels[r.code].emoji }} <span>{{ reactionLabels[r.code].text }}</span> {{ r.count }}
+          <CommunityAnimatedEmoji :symbol="reactionLabels[r.code].emoji"/><span class="forum-react-label">{{ reactionLabels[r.code].text }}</span> {{ r.count }}
         </button>
       </div>
       <button class="forum-text" type="button" :aria-expanded="expanded" @click="toggleComments"><Icon name="message" :size="15"/>评论 {{ post.commentCount }}</button>

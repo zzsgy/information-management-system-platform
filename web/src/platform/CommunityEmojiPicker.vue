@@ -4,7 +4,8 @@ import Icon from '../preview/PlatformIcon.vue';
 import { profile } from './api';
 import { communityEmoji } from './communityEmoji';
 import CommunitySticker from './CommunitySticker.vue';
-import { communityStickers } from './communityStickers';
+import CommunityAnimatedEmoji from './CommunityAnimatedEmoji.vue';
+import { communityStickers, stickerPacks, type CommunityStickerItem } from './communityStickers';
 import { emojiFavorites as favorites, favoriteImages, favoriteImageSource, favoritesReady as loaded,
   favoritesLoading as loading, favoritesSaving as saving, favoritesError as loadError,
   readFavorites as loadFavorites, writeFavorite } from './communityFavorites';
@@ -13,6 +14,8 @@ import { emojiFavorites as favorites, favoriteImages, favoriteImageSource, favor
 const props = defineProps<{ editor?: HTMLTextAreaElement; trigger?: HTMLButtonElement }>();
 const emit = defineEmits<{ close: []; image: [id: string] }>();
 const view = ref<'all' | 'stickers' | 'favorites'>('all'), managing = ref(false);
+/** 单次打开面板记住所选图包，收藏页仍展示本账号在所有图包中的收藏。 */
+const pack = ref<CommunityStickerItem['pack']>('daily');
 /** 选择与读取本地图片的状态仅属于当前编辑面板。 */
 const error = ref(''), status = ref(''), reading = ref(false);
 const fileInput = ref<HTMLInputElement>();
@@ -20,8 +23,8 @@ const fileInput = ref<HTMLInputElement>();
 let uploadAttempt: { data: string; id: string } | undefined;
 /** 账号收藏同时包含 Unicode 表情和原创贴纸，仅在各自对应的网格中显示。 */
 const symbols = computed(() => view.value === 'all' ? Object.keys(communityEmoji)
-  : view.value === 'favorites' ? favorites.value.filter(symbol => symbol in communityEmoji) : []);
-const stickers = computed(() => view.value === 'stickers' ? communityStickers
+  : view.value === 'favorites' ? favorites.value.filter(symbol => Object.hasOwn(communityEmoji, symbol)) : []);
+const stickers = computed(() => view.value === 'stickers' ? communityStickers.filter(sticker => sticker.pack === pack.value)
   : view.value === 'favorites' ? communityStickers.filter(sticker => favorites.value.includes(sticker.token)) : []);
 const firstTab = ref<HTMLButtonElement>();
 
@@ -116,10 +119,15 @@ function choose(symbol: string) {
         :aria-pressed="managing ? favorites.includes(symbol) : undefined"
         :aria-label="(managing ? (favorites.includes(symbol) ? '取消收藏' : '收藏') : '插入') + (communityEmoji[symbol] || symbol)"
         @click="choose(symbol)">
-        <span>{{ symbol }}</span><small v-if="favorites.includes(symbol)" aria-hidden="true">★</small>
+        <CommunityAnimatedEmoji :symbol="symbol"/><small v-if="favorites.includes(symbol)" aria-hidden="true">★</small>
       </button>
     </div>
-    <div v-if="stickers.length" class="picker-stickers">
+    <div v-if="view === 'stickers'" class="picker-packs" role="group" aria-label="贴纸分组">
+      <button v-for="group in stickerPacks" :key="group.id" type="button" :aria-pressed="pack === group.id"
+        @click="pack = group.id">{{ group.name }}</button>
+    </div>
+    <div v-if="stickers.length" class="picker-stickers"
+      :class="{ 'lion-pack': view === 'stickers' && pack !== 'sprouts', 'favorite-stickers': view === 'favorites' }">
       <button v-for="sticker in stickers" :key="sticker.token" type="button" class="picker-cell" :disabled="managing && saving"
         :aria-pressed="managing ? favorites.includes(sticker.token) : undefined"
         :aria-label="(managing ? (favorites.includes(sticker.token) ? '取消收藏贴纸' : '收藏贴纸') : '插入贴纸') + sticker.label"
@@ -154,12 +162,13 @@ function choose(symbol: string) {
 .forum-emoji-panel { box-sizing: border-box; width: min(100%, 344px); min-width: 0; margin-block-start: 8px; padding: 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); color: var(--ink); }
 .picker-head, .picker-toolbar, .picker-views, .picker-toolbar button { display: flex; align-items: center; gap: 5px; }
 .picker-head, .picker-toolbar { justify-content: space-between; flex-wrap: wrap; }
+.picker-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
 .forum-emoji-panel button { border: 0; border-radius: 6px; background: transparent; color: inherit; font: inherit; cursor: pointer; }
 .forum-emoji-panel button:focus-visible { outline: 2px solid var(--brand); outline-offset: 1px; }
 .forum-emoji-panel button:hover { background: var(--brand-soft); }
 .forum-emoji-panel button:disabled { opacity: .55; cursor: default; }
-.picker-views { padding: 3px; border-radius: 8px; background: var(--surface-muted); }
-.picker-views button { padding: 4px 9px; font-size: 13px; }
+.picker-views { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1px; padding: 3px; border-radius: 8px; background: var(--surface-muted); }
+.picker-views button { min-width: 0; padding: 4px 2px; font-size: 13px; white-space: nowrap; }
 .picker-views button[aria-pressed=true] { color: var(--brand); background: var(--surface); font-weight: 650; }
 .picker-close { padding: 5px; display: grid; place-items: center; }
 .picker-toolbar { margin-block: 8px 5px; color: var(--text-secondary); font-size: 12px; }
@@ -167,9 +176,15 @@ function choose(symbol: string) {
 .picker-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(34px, 100%), 1fr)); gap: 3px; }
 .picker-grid .picker-cell { position: relative; padding: 4px; min-height: 34px; font-size: 20px; line-height: 1; }
 .picker-cell[aria-pressed=true] { background: var(--brand-soft); }
+.picker-packs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 3px; margin-block: 6px 8px; border-bottom: 1px solid var(--line); }
+.picker-packs button { padding: 5px 1px; border-bottom: 2px solid transparent; border-radius: 4px 4px 0 0; font-size: 12px; color: var(--text-secondary); }
+.picker-packs button[aria-pressed=true] { color: var(--brand); border-bottom-color: var(--brand); font-weight: 650; }
 .picker-stickers { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+.picker-stickers.lion-pack { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.favorite-stickers { max-height: min(16rem, 40vh); overflow-y: auto; padding: 2px; }
 .picker-stickers .picker-cell { display: grid; place-items: center; position: relative; padding: 4px; }
 .picker-stickers .community-sticker { width: 100%; }
+.lion-pack .community-sticker { max-width: 4.5rem; }
 .picker-cell small { position: absolute; right: 1px; top: 1px; color: var(--brand); font: 10px/1 sans-serif; }
 .picker-images { display: grid; grid-template-columns: repeat(auto-fill, minmax(48px, 1fr)); gap: 5px; max-height: 200px; overflow: auto; }
 .picker-images button { position: relative; display: grid; place-items: center; padding: 4px; aspect-ratio: 1; background: var(--surface-muted); }

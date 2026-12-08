@@ -1,0 +1,111 @@
+/* 图像与帧序分别运动，短句和点击区域始终留在原处。每次滚入播放两轮，查看时可以继续播放。 */
+@media screen and (prefers-reduced-motion: no-preference) {
+  [data-motion-visible] > .community-motion,
+  .community-motion[data-motion-visible] { transform-origin: 50% 76%; animation: var(--community-action) 2.4s ease-in-out 2; }
+  .community-sticker:where([data-motion-visible]):not([data-pack=sprouts]) .sticker-art { animation: community-frames 2.4s step-end 2; }
+  :is(.community-sticker:hover, button:focus-visible, button:hover) :is(.community-motion, .sticker-art),
+  .community-animated-emoji:hover { animation-iteration-count: infinite; }
+
+  .motion-wave { --community-action: community-wave; }
+  .motion-nod { --community-action: community-nod; }
+  .motion-bow { --community-action: community-bow; }
+  .motion-heart { --community-action: community-heart; }
+  .motion-hop { --community-action: community-hop; }
+  .motion-breathe { --community-action: community-breathe; }
+  .motion-munch { --community-action: community-munch; }
+  .motion-peek { --community-action: community-peek; }
+  .motion-laugh { --community-action: community-laugh; }
+  .motion-dash { --community-action: community-dash; }
+  .motion-freeze { --community-action: community-freeze; }
+  .motion-spin { --community-action: community-spin; }
+  .motion-float { --community-action: community-float; }
+  .motion-zigzag { --community-action: community-zigzag; }
+  .motion-tilt { --community-action: community-tilt; }
+  .motion-lift { --community-action: community-lift; }
+  .motion-flatten { --community-action: community-flatten; }
+}
+
+/* 图集第一列为休息帧，第二列为动作帧。阶跃切换避免显示相邻两帧之间的拼接缝。 */
+@keyframes community-frames {
+  0%, 72%, 100% { background-position-x: 0%; }
+  28% { background-position-x: 100%; }
+}
+@keyframes community-wave {
+  0%, 75%, 100% { transform: none; }
+  20%, 50% { transform: rotate(-7deg); }
+  35% { transform: rotate(6deg); }
+}
+@keyframes community-nod {
+  0%, 70%, 100% { transform: none; }
+  25%, 52% { transform: translateY(3%) scale(.99,.94); }
+  39% { transform: translateY(-2%); }
+}
+@keyframes community-bow {
+  0%, 78%, 100% { transform: none; }
+  33%, 50% { transform: translateY(4%) rotate(6deg) scale(1.015,.91); }
+}
+@keyframes community-heart {
+  0%, 72%, 100% { transform: none; }
+  24%, 47% { transform: scale(1.065); }
+  36% { transform: scale(.985); }
+}
+@keyframes community-hop {
+  0%, 72%, 100% { transform: none; }
+  20%, 56% { transform: scale(1.04,.95); }
+  36% { transform: translateY(-7%) scale(.97,1.03); }
+}
+@keyframes community-breathe {
+  0%, 92%, 100% { transform: none; }
+  48% { transform: translateY(-2%) scale(1.03); }
+}
+@keyframes community-munch {
+  0%, 68%, 100% { transform: none; }
+  20%, 44% { transform: scale(1.04,.955) rotate(-2deg); }
+  32% { transform: scale(.99,1.02); }
+}
+@keyframes community-peek {
+  0%, 78%, 100% { transform: none; }
+  32%, 52% { transform: translateX(5%) rotate(6deg); }
+}
+@keyframes community-laugh {
+  0%, 75%, 100% { transform: none; }
+  20%, 45% { transform: rotate(-6deg) scale(1.01,.96); }
+  32%, 57% { transform: rotate(5deg) translateY(-3%); }
+}
+@keyframes community-dash {
+  0%, 72%, 100% { transform: none; }
+  22% { transform: translateX(-4%) rotate(-4deg); }
+  42% { transform: translateX(6%) rotate(6deg); }
+}
+@keyframes community-freeze {
+  0%, 82%, 100% { transform: none; }
+  17% { transform: translateY(-4%) rotate(-3deg); }
+  29%, 65% { transform: translateY(1%) rotate(3deg) scale(1.02,.98); }
+}
+@keyframes community-spin {
+  0%, 78%, 100% { transform: none; }
+  24% { transform: rotate(-9deg); }
+  45% { transform: rotate(10deg); }
+}
+@keyframes community-float {
+  0%, 88%, 100% { transform: none; }
+  44% { transform: translate(2%,-6%) rotate(-3deg); }
+}
+@keyframes community-zigzag {
+  0%, 76%, 100% { transform: none; }
+  22%, 51% { transform: translate(-5%,-3%) rotate(-5deg); }
+  36% { transform: translate(5%,-3%) rotate(5deg); }
+}
+@keyframes community-tilt {
+  0%, 76%, 100% { transform: none; }
+  32%, 53% { transform: rotate(-7deg); }
+}
+@keyframes community-lift {
+  0%, 78%, 100% { transform: none; }
+  19% { transform: translateY(3%) scale(1.03,.96); }
+  43% { transform: translate(3%,-8%) rotate(4deg); }
+}
+@keyframes community-flatten {
+  0%, 86%, 100% { transform: none; }
+  30%, 56% { transform: translateY(4%) scale(1.055,.88) rotate(5deg); }
+}

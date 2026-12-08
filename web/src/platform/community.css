@@ -192,7 +192,7 @@
 .forum-ballot:disabled { opacity: 1; }
 .forum-ballot.chosen,.forum-tool[aria-pressed=true],.forum-react[aria-pressed=true] { background: var(--brand-soft); border-color: var(--brand); color: var(--brand); }
 .forum-post-actions { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
-.forum-react { font-size: 12px; }
+.forum-react { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; }
 .forum-discussion { display: grid; gap: 10px; margin-top: 13px; }
 .forum-comment { border-top: 1px solid var(--line); padding-top: 9px; }
 .forum-comment-meta { display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 8px; margin-bottom: 4px; }
@@ -227,7 +227,7 @@
   .forum-composer-top { justify-content: flex-start; }
   .forum-composer-footer .forum-inline { width: 100%; }
   .forum-publish { margin-left: auto; }
-  .forum-react span { display: none; }
+  .forum-react .forum-react-label { display: none; }
   .forum-post-head { flex-wrap: wrap; }
   .forum-topic-badge { font-size: 11px; }
 }
