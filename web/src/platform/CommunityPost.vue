@@ -4,21 +4,20 @@ import { api, ApiError } from './api';
 import { portalTime } from './portal';
 import Icon from '../preview/PlatformIcon.vue';
 import CommunityEmojiPicker from './CommunityEmojiPicker.vue';
+import CommunityBallot from './CommunityBallot.vue';
 import CommunityAnimatedEmoji from './CommunityAnimatedEmoji.vue';
 import CommunityMessageBody from './CommunityMessageBody.vue';
 import { favoriteImages, favoriteImageSource } from './communityFavorites';
 import { channels, forumStatuses, reactionLabels, type ForumComment, type ForumPage, type ForumPost, type ForumReceipt } from './community';
 
 /** 当前已通过权限过滤的动态，数据由上层随筛选刷新。 */
-const props = defineProps<{ post: ForumPost }>();
+const props = defineProps<{ post: ForumPost; inPolls?: boolean }>();
 /** 写操作后传回最新动态，供所在列表和热议榜更新。 */
 const emit = defineEmits<{ updated: [post: ForumPost] }>();
 /** 只允许在可公开参与的帖子上发表评论、投票、表态。 */
 const published = computed(() => props.post.status === 'PUBLISHED');
 /** 话题和本人是否投过票均以当前服务端记录为准。 */
 const topic = computed(() => channels.find(item => item.code === props.post.channel));
-const voted = computed(() => props.post.options.some(option => option.selected));
-const voteCount = computed(() => props.post.options.reduce((sum, option) => sum + option.votes, 0));
 /** 每篇动态独立保存评论编辑身份及草稿。 */
 const expanded = ref(false), anonymous = ref(false), draft = ref('');
 /** 评论可附一张本人收藏图，文字和图片均由服务端共同审核。 */
@@ -101,12 +100,12 @@ function toggleComments() {
         <strong>{{ post.displayName }}</strong>
         <small>{{ post.anonymous ? '匿名马甲' : (post.departmentName || '实名动态') }}<span class="forum-dot">·</span><time :datetime="post.createdAt">{{ portalTime(post.createdAt) }}</time></small>
       </div>
-      <span class="forum-topic-badge">{{ topic?.icon }} {{ topic?.name }}</span>
+      <span class="forum-topic-badge">{{ post.kind==='POLL'?'社区投票':topic?.icon+' '+topic?.name }}</span>
     </header>
     <div class="forum-post-copy">
       <span v-if="!published" class="forum-status">{{ forumStatuses[post.status] }}</span>
-      <h3 v-if="post.title && post.title !== post.body">{{ post.title }}</h3>
-      <CommunityMessageBody :body="post.body"/>
+      <h3 v-if="post.title && (inPolls || post.title !== post.body)">{{ post.title }}</h3>
+      <CommunityMessageBody v-if="!inPolls || post.body!==post.title" :body="post.body"/>
       <a v-if="post.hasImage" class="forum-post-image" :href="'/api/v1/community/posts/' + post.id + '/image'" target="_blank" rel="noopener" aria-label="打开动态配图">
         <img :src="'/api/v1/community/posts/' + post.id + '/image'" loading="lazy" alt="动态配图"/>
       </a>
@@ -114,13 +113,8 @@ function toggleComments() {
     <div v-if="post.tags?.length" class="forum-post-tags" aria-label="帖子标签">
       <span v-for="name in post.tags" :key="name"># {{ name }}</span>
     </div>
-    <section v-if="post.options.length" class="forum-poll">
-      <div class="forum-line"><strong><Icon name="chart" :size="16"/> 单选投票</strong><small>{{ voteCount }} 人参与</small></div>
-      <button v-for="option in post.options" :key="option.id" type="button" :disabled="busy || voted || !published"
-        class="forum-ballot" :class="{ chosen: option.selected }" @click="participate('vote', { optionId: option.id })">
-        <span>{{ option.label }}</span><small>{{ option.selected ? '已选 · ' : '' }}{{ option.votes }} 票</small>
-      </button>
-    </section>
+    <CommunityBallot v-if="post.maxChoices && inPolls" :post="post" @updated="emit('updated',$event)"/>
+    <a v-else-if="post.maxChoices" class="forum-tool" :href="'#/community?section=polls&poll='+post.id"><Icon name="chart" :size="16"/>查看投票 · {{ post.voters }} 人参与</a>
     <footer v-if="published" class="forum-post-actions">
       <div class="forum-inline">
         <button v-for="r in post.reactions" :key="r.code" class="forum-react" type="button" :disabled="busy" :aria-pressed="r.selected"

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import CommunityMessageBody from './CommunityMessageBody.vue';
+import MarkdownImageView from './MarkdownImageView.vue';
 import { computed, inject, onMounted, ref } from "vue";
 import EmptyState from "./EmptyState.vue";
 import CommunityTagAdmin from "./CommunityTagAdmin.vue";
@@ -8,6 +9,11 @@ import { api, COLLECTION, dateTime, mutate, query, type Page } from "./api";
 
 /** 管理接口只投影公开名和内容，匿名记录也使用独立马甲。 */
 interface ReviewItem {
+  kind: 'BLOG' | 'POLL' | 'POST';
+  /** 送审记录如有关联投票，可同时复核选项来源、数量和截止时间。 */
+  maxChoices: number|null;
+  allowOptions: boolean|null;
+  closesAt: string|null;
   id: string;
   parentId: string | null;
   channel: string;
@@ -52,6 +58,7 @@ const channelNames: Record<string, string> = Object.fromEntries(
 const tab = ref<Tab>("review"),
   status = ref("PENDING"),
   echo = ref("OPEN");
+const kind = ref('');
 const rows = ref<ReviewItem[]>([]),
   terms = ref<Term[]>([]);
 const page = ref(1),
@@ -83,7 +90,7 @@ async function load() {
     const params = { page: page.value, pageSize };
     const isTerms = tab.value === "terms";
     const filter =
-      tab.value === "echo" ? { echo: echo.value } : { status: status.value };
+      tab.value === "echo" ? { echo: echo.value } : { status: status.value, ...(kind.value ? {kind:kind.value} : {}) };
     const result = isTerms
       ? await api<Page<Term>>(
           `${base}/terms?${query({ ...params, search: search.value })}`,
@@ -223,7 +230,7 @@ onMounted(load);
     <header class="portal-heading">
       <div>
         <h1>社区管理</h1>
-        <p class="muted">审核同事圈内容，维护敏感词与建议办理结果。</p>
+        <p class="muted">审核社区文章和动态，管理投票、敏感词与建议办理结果。</p>
       </div>
     </header>
     <nav class="module-tabs" aria-label="社区管理分类">
@@ -243,6 +250,10 @@ onMounted(load);
     <div v-else class="review-panel" :aria-busy="loading || saving">
       <div class="review-toolbar">
         <div v-if="tab === 'review'" class="controls">
+          <label>内容类型<select v-model="kind" :disabled="saving" @change="change(tab)">
+            <option value="">全部类型</option><option value="POST">同事动态与评论</option>
+            <option value="POLL">投票</option><option value="BLOG">博客文章</option>
+          </select></label>
           <label
             >审核状态
             <select v-model="status" :disabled="saving" @change="change(tab)">
@@ -330,18 +341,19 @@ onMounted(load);
               }"
               >{{ states[item.status] }}</span
             ><span
-              >{{ channelNames[item.channel] }} ·
-              {{ item.parentId ? "评论" : "帖子" }}</span
+              >{{ item.kind==='BLOG' ? '博客文章' : item.kind==='POLL' ? '社区投票' : channelNames[item.channel] + ' · ' + (item.parentId ? '评论' : '帖子') }}</span
             ><time>{{ dateTime(item.createdAt) }}</time>
           </div>
           <h3 v-if="item.title">{{ item.title }}</h3>
+          <p v-if="item.maxChoices" class="muted">{{ item.allowOptions?'开放征集':'固定选项' }} · {{ item.maxChoices===1?'单选':'最多选 '+item.maxChoices+' 项' }} · {{ item.closesAt?dateTime(item.closesAt)+' 截止':'长期开放' }}</p>
           <div v-if="item.tags?.length" class="review-tags" aria-label="帖子标签">
             <span v-for="name in item.tags" :key="name"># {{ name }}</span>
           </div>
           <p v-if="item.parentId && item.parentTitle" class="muted">
             评论于「{{ item.parentTitle }}」
           </p>
-          <CommunityMessageBody class="content-text" :body="item.body"/>
+          <MarkdownImageView v-if="item.kind==='BLOG'" :value="item.body"/>
+          <CommunityMessageBody v-else class="content-text" :body="item.body"/>
           <ul
             v-if="item.options.length"
             class="poll-options"

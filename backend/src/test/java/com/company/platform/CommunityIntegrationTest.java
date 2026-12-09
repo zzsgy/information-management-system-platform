@@ -99,6 +99,74 @@ class CommunityIntegrationTest {
         assertFalse(row.toString().contains("社区验收部门"));
     }
 
+    /** 固定和开放投票均经过真实员工入口；同一人的多项选择仅计为一人，老入口不能重复投票。 */
+    @Test void independentPollsSupportOpenNominationsAndOneWholeBallot() throws Exception {
+        var rules=Sql.map("title","活动候选"+UUID.randomUUID(),"allowOptions",true,"maxChoices",2,"options",List.of());
+        String id=ok(submit("/community/polls",rules)).path("id").asString();
+        String base="/community/polls/"+id;
+        for(String label:List.of("篮球","羽毛球","网球","篮球"))
+            ok(request(reader,base+"/options","POST",Map.of("label",label),Map.of()));
+        var options=read(reader,posts+"/"+id).path("options");
+        assertEquals(3,options.size());
+        var selected=List.of(options.get(0).path("id").asString(),options.get(1).path("id").asString());
+        for(int i=0;i<2;i++) ok(request(reader,base+"/ballot","PUT",Map.of("optionIds",selected),Map.of()));
+        assertEquals(1,read(reader,posts+"/"+id).path("voters").asInt());
+        assertEquals(409,request(reader,posts+"/"+id+"/vote","PUT",Map.of("optionId",selected.get(0)),Map.of()).statusCode());
+        assertTrue(read(reader,posts+"?section=polls&pollState=joined").toString().contains(id));
+        assertFalse(read(reader,posts+"?q="+rules.get("title").toString().substring(4)).toString().contains(id));
+        db.update("UPDATE portal.community_poll SET closes_at=now()-interval '1 minute' WHERE post_id=?",UUID.fromString(id));
+        assertEquals(409,request(author,base+"/ballot","PUT",Map.of("optionIds",selected),Map.of()).statusCode());
+        assertEquals(409,request(author,base+"/options","POST",Map.of("label","游泳"),Map.of()).statusCode());
+        rules.put("allowOptions",false);rules.put("maxChoices",1);rules.put("options",List.of("甲","乙"));
+        String fixed=ok(submit("/community/polls",rules)).path("id").asString();
+        assertEquals(409,request(reader,"/community/polls/"+fixed+"/options","POST",Map.of("label","丙"),Map.of()).statusCode());
+        assertEquals(400,request(reader,"/community/polls/"+fixed+"/ballot","PUT",Map.of("optionIds",selected),Map.of()).statusCode());
+    }
+
+    /** 私有草稿跨版本修改，提交的长篇 Markdown 经管理员审核后才可读取。 */
+    @Test void blogDraftsStayPrivateAndRevisionsUseModeration() throws Exception {
+        String id=UUID.randomUUID().toString(),path="/community/blogs/"+id+"/draft";
+        String markdown="## 实验笔记\n"+"文".repeat(25000);
+        var body=Sql.map("title","实践笔记","body",markdown,"version",0,"publish",false);
+        ok(request(author,path,"PUT",body,Map.of()));
+        assertEquals(404,request(reader,path,"GET",null,Map.of()).statusCode());
+        assertEquals(404,request(reader,path,"PUT",body,Map.of()).statusCode());
+        assertEquals(404,request(reader,posts+"/"+id,"GET",null,Map.of()).statusCode());
+        body.put("title","另一窗口");
+        assertEquals(409,request(author,path,"PUT",body,Map.of()).statusCode());
+        body.put("version",1);body.put("publish",true);
+        ok(request(author,path,"PUT",body,Map.of()));
+        assertEquals(404,request(reader,posts+"/"+id,"GET",null,Map.of()).statusCode());
+        assertTrue(read(admin,manage+"/content?kind=BLOG&status=PENDING").toString().contains(id));
+        manage("/content/"+id+"/review","POST",Map.of("status","PUBLISHED"),id,"COMMUNITY_CONTENT","REVIEW_COMMUNITY_CONTENT",1);
+        assertEquals(markdown,read(reader,posts+"/"+id).path("body").asString());
+        body.put("version",2);body.put("publish",false);body.put("body","## 修改中的草稿");
+        ok(request(author,path,"PUT",body,Map.of()));
+        assertEquals(markdown,read(reader,posts+"/"+id).path("body").asString());
+        body.put("version",3);body.put("publish",true);
+        ok(request(author,path,"PUT",body,Map.of()));
+        manage("/content/"+id+"/review","POST",Map.of("status","PUBLISHED"),id,"COMMUNITY_CONTENT","REVIEW_COMMUNITY_CONTENT",3);
+        assertEquals(body.get("body"),read(reader,posts+"/"+id).path("body").asString());
+    }
+
+    /** 新板块共用即时拒发规则，失败的送审事务不能覆盖上一次成功保存的草稿。 */
+    @Test void blogAndPollModerationRejectsSensitiveTextBeforeWriting() throws Exception {
+        String term="验收"+UUID.randomUUID().toString().substring(0,8);
+        manage("/terms","POST",Map.of("term",term),ApiController.COLLECTION.toString(),"COMMUNITY_TERM","CREATE_COMMUNITY_TERM",null);
+        var config=Sql.map("title","活动安排","allowOptions",true,"maxChoices",1,"options",List.of(term));
+        assertEquals(422,submit("/community/polls",config).statusCode());
+        config.put("options",List.of());String id=ok(submit("/community/polls",config)).path("id").asString();
+        assertEquals(422,request(reader,"/community/polls/"+id+"/options","POST",Map.of("label",term),Map.of()).statusCode());
+        assertEquals(0,read(reader,posts+"/"+id).path("options").size());
+        id=UUID.randomUUID().toString();String path="/community/blogs/"+id+"/draft";
+        var draft=Sql.map("title","安全标题","body","已存草稿","version",0,"publish",false);
+        ok(request(author,path,"PUT",draft,Map.of()));
+        draft.put("body",term);draft.put("version",1);draft.put("publish",true);
+        assertEquals(422,request(author,path,"PUT",draft,Map.of()).statusCode());
+        assertEquals("已存草稿",read(author,path).path("body").asString());
+        assertEquals(404,request(reader,posts+"/"+id,"GET",null,Map.of()).statusCode());
+    }
+
     @Test void aliasesArePerContributionAndRetriesAreStable() throws Exception {
         assertEquals(401,request(null,posts,"GET",null,Map.of()).statusCode());
         assertEquals(403,request(reader,manage+"/content","GET",null,Map.of()).statusCode());

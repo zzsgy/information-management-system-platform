@@ -101,6 +101,8 @@ public class CommunityPublishing {
                     title, body, hasImage, status, operation, digest);
             nameTaken = inserted == 0;
         } while (inserted == 0);
+        // 兼容旧版客户端的附投票动态，同一份选票同时在独立投票页可见。
+        if (!options.isEmpty()) db.update("INSERT INTO portal.community_poll(post_id) VALUES(?)",id);
         for (int i = 0; i < options.size(); i++)
             db.update("INSERT INTO portal.community_option(id,post_id,label,position) VALUES(?,?,?,?)",
                     UUID.randomUUID(), id, options.get(i), i + 1);
@@ -157,21 +159,5 @@ public class CommunityPublishing {
                 post, actor.userId(), code);
         else db.update("DELETE FROM portal.community_reaction WHERE post_id=? AND user_id=? AND code=?", post, actor.userId(), code);
         return Sql.map("selected", selected);
-    }
-
-    /** 投票限制在本帖的合法选项，每人一票；相同选项的重复请求安全重放，改投返回 409。 */
-    @Transactional
-    public Map<String,Object> vote(Actor actor, UUID post, Map<String,Object> request) {
-        Inputs.only(request, "optionId");
-        UUID option = Inputs.uuid(request.get("optionId"));
-        identity.lockActor(actor);
-        publicPost(post);
-        if (db.count("SELECT count(*) FROM portal.community_option WHERE post_id=? AND id=?", post, option) != 1)
-            throw ApiFault.invalid("选项不属于该帖");
-        int inserted = db.update("INSERT INTO portal.community_vote(post_id,user_id,option_id) VALUES(?,?,?) ON CONFLICT DO NOTHING",
-                post, actor.userId(), option);
-        if (inserted == 0 && db.count("SELECT count(*) FROM portal.community_vote WHERE post_id=? AND user_id=? AND option_id=?",
-                post, actor.userId(), option) == 0) throw ApiFault.conflict("你已经投过票了");
-        return Sql.map("optionId", option);
     }
 }

@@ -13,15 +13,16 @@ public class CommunityModeration {
     private static final int MAX_ACTIVE_TERMS = 1000;
     /** 管理投影明确排除作者账号、部门和原始图片，只暴露发布时的展示名。 */
     private static final String CONTENT_SELECT = """
-        SELECT c.id,c.parent_id,c.channel,c.title,c.body,c.status,c.display_name,c.anonymous,
-               c.has_image,c.created_at,c.resolved_at,c.resolved_response,c.row_version,
+        SELECT c.id,c.parent_id,c.kind,c.channel,c.title,c.body,c.status,c.display_name,c.anonymous,
+               c.has_image,c.created_at,c.resolved_at,c.resolved_response,c.row_version,r.max_choices,r.allow_options,r.closes_at,
                coalesce(nullif(p.title,''),left(p.body,80)) AS parent_title, ARRAY(SELECT o.label FROM portal.community_option o
                    WHERE o.post_id=c.id ORDER BY o.position) AS options,
                ARRAY(SELECT t.name FROM portal.community_post_tag pt JOIN portal.community_tag t ON t.id=pt.tag_id
                    WHERE pt.post_id=c.id ORDER BY pt.position) AS tags
         FROM portal.community_content c LEFT JOIN portal.community_content p ON p.id=c.parent_id
+        LEFT JOIN portal.community_poll r ON r.post_id=c.id
         """;
-    private static final String CONTENT_FIELDS = "id,parent_id,channel,tags,title,body,status,display_name,anonymous,has_image,created_at,resolved_at,resolved_response,row_version,parent_title,options";
+    private static final String CONTENT_FIELDS = "id,parent_id,kind,channel,tags,title,body,status,display_name,anonymous,has_image,created_at,resolved_at,resolved_response,row_version,parent_title,options,max_choices,allow_options,closes_at";
     private static final String TERM_FIELDS = "id,term,enabled,row_version";
     /** 共享事务数据库及员工端使用的敏感词检测器。 */
     private final Sql db;
@@ -31,7 +32,7 @@ public class CommunityModeration {
     /** 按审核状态或建议办理状态查询，服务端先验权，再计数与分页。 */
     public Map<String,Object> contents(Actor actor, Map<String,String> query) {
         actor.require(MANAGE);
-        Inputs.only(query, "status", "echo", "page", "pageSize");
+        Inputs.only(query, "status", "echo", "page", "pageSize","kind");
         String where;
         List<Object> args = new ArrayList<>();
         if (query.containsKey("echo")) {
@@ -42,6 +43,11 @@ public class CommunityModeration {
         } else {
             where = " WHERE c.status=?";
             args.add(Inputs.choice(query.getOrDefault("status", "PENDING"), "PENDING", "PUBLISHED", "REJECTED", "HIDDEN"));
+            if (query.containsKey("kind")) {
+                String kind=Inputs.choice(query.get("kind"),"POST","POLL","BLOG");
+                if (kind.equals("POLL")) where += " AND EXISTS (SELECT 1 FROM portal.community_poll r WHERE r.post_id=c.id)";
+                else { where += " AND c.kind=?"; args.add(kind); }
+            }
         }
         return page(query, " FROM portal.community_content c", CONTENT_SELECT, where,
                 " ORDER BY c.created_at DESC,c.id", args, CONTENT_FIELDS);

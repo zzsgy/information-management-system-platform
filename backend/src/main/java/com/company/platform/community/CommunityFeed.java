@@ -17,25 +17,42 @@ public class CommunityFeed {
     }
 
     /** 主帖字段清单中不含工号、账号、幂等标识或请求摘要。 */
-    private static final String POST_FIELDS = "id,channel,tags,title,body,has_image,anonymous,display_name,department_name,created_at,status";
-    private static final String POST_SELECT = "SELECT p.id,p.channel,p.title,p.body,p.has_image,p.anonymous,p.display_name,p.department_name,p.created_at,p.status,"
+    private static final String POST_FIELDS = "id,kind,channel,tags,title,body,has_image,anonymous,display_name,department_name,created_at,status,max_choices,allow_options,closes_at,closed,voters";
+    private static final String POST_SELECT = "SELECT p.id,p.kind,p.channel,p.title,p.body,p.has_image,p.anonymous,p.display_name,p.department_name,p.created_at,p.status,"
+            + "r.max_choices,r.allow_options,r.closes_at,coalesce(r.closes_at<=now(),false) AS closed,"
+            + "CASE WHEN r.post_id IS NOT NULL THEN (SELECT count(DISTINCT v.user_id) FROM portal.community_vote v WHERE v.post_id=p.id) ELSE 0 END AS voters,"
             + "ARRAY(SELECT t.name FROM portal.community_post_tag pt JOIN portal.community_tag t ON t.id=pt.tag_id "
             + "WHERE pt.post_id=p.id ORDER BY pt.position) AS tags,"
             + "(SELECT count(*) FROM portal.community_content c WHERE c.parent_id=p.id AND c.status='PUBLISHED') AS comment_count";
-    private static final String FROM_POSTS = " FROM portal.community_content p WHERE p.parent_id IS NULL";
+    private static final String FROM_POSTS = " FROM portal.community_content p LEFT JOIN portal.community_poll r ON r.post_id=p.id WHERE p.parent_id IS NULL";
 
     /** 员工按实名/匿名、频道及文本查已发布主帖；个人页也包含本人主帖和本人参与过的公开主帖。 */
     public Map<String,Object> posts(Actor actor, Map<String,String> query) {
-        Inputs.only(query, "page", "pageSize", "channel", "tagId", "q", "scope", "identity");
+        Inputs.only(query, "page", "pageSize", "channel", "tagId", "q", "scope", "identity","section","pollState");
         String scope = Inputs.choice(query.getOrDefault("scope", "all"), "all", "mine");
         String mode = Inputs.choice(query.getOrDefault("identity", "all"), "all", "anon", "real");
         String from = FROM_POSTS;
         List<Object> args = new ArrayList<>();
+        String section=Inputs.choice(query.getOrDefault("section","forum"),"forum","polls","blogs");
+        from += switch(section) {
+            case "polls" -> " AND r.post_id IS NOT NULL";
+            case "blogs" -> " AND p.kind='BLOG'";
+            default -> " AND p.kind='POST'";
+        };
+        if (query.containsKey("pollState")) {
+            if (!section.equals("polls")) throw ApiFault.invalid("投票筛选仅适用于投票区");
+            switch(Inputs.choice(query.get("pollState"),"open","closed","joined","created","all")) {
+                case "open" -> from += " AND (r.closes_at IS NULL OR r.closes_at>now())";
+                case "closed" -> from += " AND r.closes_at<=now()";
+                case "joined" -> { from += " AND EXISTS(SELECT 1 FROM portal.community_vote v WHERE v.post_id=p.id AND v.user_id=?)"; args.add(actor.userId()); }
+                case "created" -> { from += " AND p.author_id=?"; args.add(actor.userId()); }
+            }
+        }
         if (scope.equals("mine")) {
             from += " AND (p.author_id=? OR (p.status='PUBLISHED' AND EXISTS (SELECT 1 FROM portal.community_content c WHERE c.parent_id=p.id AND c.author_id=?)))";
             args.add(actor.userId());
             args.add(actor.userId());
-        } else from += " AND p.status='PUBLISHED'";
+        } else if (!"created".equals(query.get("pollState"))) from += " AND p.status='PUBLISHED'";
         if (!mode.equals("all")) {
             from += " AND p.anonymous=?";
             args.add(mode.equals("anon"));
@@ -49,7 +66,9 @@ public class CommunityFeed {
             args.add(Inputs.uuid(query.get("tagId")));
         }
         long total = db.count("SELECT count(*)" + from, args.toArray());
-        var page = page(POST_SELECT + from, args, query, 12);
+        // 长文列表只加载摘要，读者打开时再取完整 Markdown。
+        var projection=section.equals("blogs") ? POST_SELECT.replace("p.body,p.has_image","left(p.body,180) AS body,p.has_image") : POST_SELECT;
+        var page = page(projection + from, args, query, 12);
         return Sql.map("items", postViews(page, actor), "total", total);
     }
 
@@ -112,7 +131,7 @@ public class CommunityFeed {
     public Map<String,Object> overview() {
         var counts = db.rows("""
                 SELECT channel,count(*) AS count FROM portal.community_content
-                WHERE parent_id IS NULL AND status='PUBLISHED' GROUP BY channel
+                WHERE parent_id IS NULL AND kind='POST' AND status='PUBLISHED' GROUP BY channel
                 """).stream().collect(Collectors.toMap(row -> row.get("channel"), row -> row.get("count")));
         var channels = Arrays.stream(CommunityPublishing.CHANNELS)
                 .map(code -> Sql.map("code", code, "count", counts.getOrDefault(code, 0))).toList();
@@ -124,7 +143,7 @@ public class CommunityFeed {
                     UNION ALL SELECT post_id FROM portal.community_reaction WHERE created_at>=CURRENT_TIMESTAMP-INTERVAL '24 hours'
                 )
                 SELECT p.id,p.channel,p.title,count(*) AS heat FROM activity a JOIN portal.community_content p ON p.id=a.post_id
-                WHERE p.parent_id IS NULL AND p.status='PUBLISHED'
+                WHERE p.parent_id IS NULL AND p.kind='POST' AND p.status='PUBLISHED'
                 GROUP BY p.id ORDER BY heat DESC,p.created_at DESC,p.id DESC LIMIT 5
                 """);
         var echo = db.rows("""

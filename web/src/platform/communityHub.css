@@ -1,0 +1,206 @@
+/* 三个版面共享标题和主题色；博客正文限制行长，投票选项与操作保持同组。 */
+.community-hub {
+  max-width: 1480px;
+  margin-inline: auto;
+  color: var(--ink);
+}
+.hub-header h1 {
+  font-size: clamp(20px, 2vw, 26px);
+  margin: 0;
+}
+.hub-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 10px;
+  background: var(--surface-muted);
+}
+.hub-tabs a {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 14px;
+  color: var(--text-secondary);
+  text-decoration: none;
+  border-radius: 7px;
+}
+.hub-tabs a[aria-current="page"] {
+  background: var(--surface);
+  color: var(--brand);
+  font-weight: 650;
+  box-shadow: var(--shadow-panel);
+}
+.hub-library {
+  display: grid;
+  grid-template-columns: minmax(150px, 205px) minmax(0, 1fr);
+  align-items: start;
+  gap: clamp(12px, 2vw, 26px);
+}
+.hub-rail,
+.hub-main,
+.hub-summary,
+.hub-editor fieldset {
+  display: grid;
+  align-content: start;
+  gap: 12px;
+  min-width: 0;
+}
+.hub-rail {
+  padding: 16px;
+  gap: 4px;
+}
+.hub-rail h2,
+.hub-toolbar h2,
+.hub-article h2,
+.hub-editor h2 {
+  margin: 0;
+  font-size: 1.2rem;
+}
+.hub-rail h2 {
+  margin: 0 4px 10px;
+  font-size: 1rem;
+}
+.hub-rail button {
+  padding: 9px 12px;
+  text-align: start;
+  color: var(--text-secondary);
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+}
+.hub-rail button[aria-pressed="true"] {
+  color: var(--brand);
+  background: var(--brand-soft);
+  font-weight: 650;
+}
+.hub-main {
+  width: 100%;
+}
+.hub-toolbar,
+.hub-summary,
+.hub-empty,
+.hub-editor,
+.hub-article {
+  padding: clamp(16px, 2vw, 30px);
+}
+.hub-toolbar,
+.hub-actions,
+.hub-inline {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.hub-toolbar {
+  justify-content: space-between;
+}
+.hub-toolbar p,
+.hub-summary small,
+.hub-article > .muted,
+.hub-empty,
+.hub-editor small {
+  color: var(--text-secondary);
+}
+.hub-toolbar p,
+.hub-summary p {
+  margin: 6px 0 0;
+}
+.hub-summary {
+  gap: 5px;
+}
+.hub-summary p {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  color: var(--text-secondary);
+}
+.hub-title {
+  color: var(--ink);
+  text-decoration: none;
+  background: none;
+  border: 0;
+  padding: 0;
+  text-align: start;
+  font: inherit;
+  font-size: 1.12rem;
+  font-weight: 700;
+}
+.hub-title:hover {
+  color: var(--brand);
+  text-decoration: underline;
+}
+.hub-summary,
+.hub-article {
+  overflow-wrap: anywhere;
+}
+.hub-article .markdown-with-images {
+  max-width: 78ch;
+  margin: 26px auto 4px;
+}
+.hub-editor fieldset {
+  padding: 0;
+  border: 0;
+  margin: 0;
+}
+.hub-editor legend {
+  font-weight: 700;
+  font-size: 1.2rem;
+  padding: 0 0 12px;
+}
+.hub-editor label {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+}
+.hub-editor :is(input, textarea, select) {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+.hub-editor textarea {
+  resize: vertical;
+}
+.hub-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(160px, 100%), 1fr));
+  gap: 12px;
+}
+.hub-preview {
+  padding: 16px;
+  min-height: 12rem;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.hub-actions {
+  justify-content: flex-end;
+}
+.hub-inline input {
+  width: min(100%, 22rem);
+  flex: 1 1 12rem;
+  min-width: 0;
+}
+.ballot-submit {
+  justify-self: start;
+}
+@media (max-width: 760px) {
+  .hub-tabs { display:grid; width:100%; grid-template-columns:repeat(3,minmax(0,1fr)); white-space:nowrap; }
+  .hub-tabs a { justify-content:center; }
+  .hub-library {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .hub-rail {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+    padding: 8px;
+  }
+  .hub-rail h2 {
+    margin: 0 8px;
+  }
+  .hub-tabs a {
+    padding: 7px 10px;
+  }
+}

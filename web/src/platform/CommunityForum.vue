@@ -94,15 +94,7 @@ onBeforeUnmount(() => { clearTimeout(searchTimer); ++generation; ++overviewGener
 </script>
 <template>
   <section class="community-forum">
-    <header class="forum-header forum-card">
-      <div class="forum-brand">
-        <span class="forum-logo"><Icon name="message" :size="26"/></span>
-        <div><a href="#/home" class="forum-home">返回工作台首页 <span aria-hidden="true">↗</span></a><h1>百林社区 <span>·</span> 同事圈</h1></div>
-      </div>
-      <form role="search" class="forum-search" @submit.prevent="loadPosts()">
-        <Icon name="search" :size="17"/><input v-model="search" type="search" maxlength="100" aria-label="搜索社区动态" placeholder="搜索话题、经验或新鲜事" @input="scheduleSearch"/>
-      </form>
-    </header>
+
     <div class="forum-layout">
       <aside class="forum-left">
         <nav class="forum-card forum-section forum-channels" aria-label="话题广场">
@@ -116,6 +108,7 @@ onBeforeUnmount(() => { clearTimeout(searchTimer); ++generation; ++overviewGener
       </aside>
       <div class="forum-center">
         <CommunityComposer @published="published"/>
+        <form role="search" class="forum-search" @submit.prevent="loadPosts()"><Icon name="search" :size="17"/><input v-model="search" type="search" maxlength="100" aria-label="搜索社区动态" placeholder="搜索同事圈动态" @input="scheduleSearch"/></form>
         <p v-if="notice" class="forum-success" role="status">{{ notice }}<button type="button" class="forum-text" aria-label="关闭提示" @click="notice = ''"><Icon name="close" :size="14"/></button></p>
         <div ref="feedStart" tabindex="-1" class="forum-feed-nav">
           <nav v-if="!detail" class="forum-feed-tabs" aria-label="动态筛选">

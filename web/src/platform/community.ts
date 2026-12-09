@@ -1,7 +1,7 @@
 /** 话题代码由接口持久化，名称和表情用于发帖及浏览入口。 */
 export const channels = [
   { code: 'TEA', name: '闲聊八卦', icon: '🍉', suggestions: ['工作日常', '趣闻', '影视闲聊'] },
-  { code: 'TECH', name: '技术与经验分享', icon: '💡', suggestions: ['电脑', '摄影', '办公技巧', '工艺经验'] },
+  { code: 'TECH', name: '技术问答', icon: '💡', suggestions: ['电脑', '摄影', '办公技巧', '工艺经验'] },
   { code: 'CAMPUS', name: '社会与生活资讯', icon: '📰', suggestions: ['园区生活', '美食', '出行', '本地资讯'] },
   { code: 'HOBBY', name: '兴趣搭子', icon: '🎨', suggestions: ['电竞', '羽毛球', '篮球', '徒步'] },
   { code: 'MARKET', name: '闲置与拼单', icon: '🛍️', suggestions: ['数码', '书籍', '家居', '美食拼单'] },
@@ -26,6 +26,13 @@ export interface ForumComment {
 }
 /** 员工动态页所需的汇总，评论单独分页读取。 */
 export interface ForumPost extends ForumComment {
+  /** 历史附投票动态仍属于 POST；投票规则由同一份选票记录提供。 */
+  kind: 'POST' | 'POLL' | 'BLOG';
+  maxChoices: number | null;
+  allowOptions: boolean | null;
+  closesAt: string | null;
+  closed: boolean;
+  voters: number;
   /** 所属话题。 */ channel: string;
   /** 所属分类中的标签，沿用服务端的显示名称。 */ tags: string[];
   /** 员工选填的标题。 */ title: string;

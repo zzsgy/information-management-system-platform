@@ -61,7 +61,9 @@ public class HttpBoundary extends OncePerRequestFilter {
                 // 发帖配图及图片收藏上传均可携带 2 MiB 图片，额外空间用于 Base64 及正文。
                 boolean communityImageUpload=method.equals("POST")&&path.equals("/api/v1/community/posts")
                         ||method.equals("PUT")&&path.matches("/api/v1/community/emoji-favorites/images/[0-9a-f-]{36}");
-                long limit=weeklyWorkbook?com.company.platform.intake.WeeklySummaryWorkbook.MAX_BYTES:
+                // 五万字的中文 Markdown 及 JSON 转义可能超过通用的 64 KiB，仅对本人草稿写入口放宽。
+                boolean blogDraft=method.equals("PUT") && path.matches("/api/v1/community/blogs/[0-9a-f-]{36}/draft");
+                long limit=blogDraft?384L*1024:weeklyWorkbook?com.company.platform.intake.WeeklySummaryWorkbook.MAX_BYTES:
                         communityImageUpload?3L*1024*1024:feedback||announcement||meetingMaterials?9L*1024*1024:employeeWorkbook||meetingWorkbook?6L*1024*1024:minutes?16L*1024*1024:part?8L*1024*1024:meetingReply?1024L*1024:importBatch?512L*1024:65536;
                 if (request.getContentLengthLong()>limit || (request.getContentLengthLong()<0 && request.getHeader("Transfer-Encoding")!=null)) throw ApiFault.invalid("请求正文超过该接口上限");
             }

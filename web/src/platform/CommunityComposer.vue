@@ -13,8 +13,6 @@ const emit = defineEmits<{ published: [receipt: ForumReceipt] }>();
 const category = ref(''), anonymous = ref(false), title = ref(''), body = ref('');
 /** 发布分类和标签由作者明确选择，独立于当前浏览筛选。 */
 const tags = ref<string[]>([]), categoryField = ref<HTMLSelectElement>(), tagPicker = ref<InstanceType<typeof CommunityTagPicker>>();
-/** 投票入口打开时至少提供两个选项。 */
-const voting = ref(false), options = ref(['', '']);
 /** 表情选择及正文插入位置。 */
 const picking = ref(false), editor = ref<HTMLTextAreaElement>(), emojiTrigger = ref<HTMLButtonElement>();
 /** 已选原图仅留在内存，页面退出即释放。 */
@@ -64,14 +62,9 @@ async function submit() {
   if (!body.value.trim() && !image.value && !favoriteImageId.value) {
     error.value = '请写下想分享的内容，或添加一张图片。'; editor.value?.focus(); return;
   }
-  const choices = voting.value ? options.value.map(value => value.trim()) : [];
-  if (voting.value && (choices.some(value => !value) || new Set(choices).size !== choices.length)) {
-    error.value = '请输入完整且互不重复的投票选项。';
-    return;
-  }
   const json = JSON.stringify({
     channel: category.value, tags: tags.value, title: title.value.trim(), body: body.value.trim(), anonymous: anonymous.value,
-    options: choices, ...(image.value ? { image: image.value } : {}), ...(favoriteImageId.value ? { favoriteImageId: favoriteImageId.value } : {}),
+    ...(image.value ? { image: image.value } : {}), ...(favoriteImageId.value ? { favoriteImageId: favoriteImageId.value } : {}),
   });
   if (attempt?.json !== json) attempt = { json, id: crypto.randomUUID() };
   busy.value = true;
@@ -80,11 +73,11 @@ async function submit() {
       method: 'POST', headers: { 'X-Operation-Id': attempt.id }, body: json,
     });
     title.value = ''; body.value = ''; image.value = ''; imageName.value = ''; favoriteImageId.value = '';
-    voting.value = false; options.value = ['', '']; picking.value = false; attempt = undefined;
+    picking.value = false; attempt = undefined;
     category.value = ''; tags.value = []; emit('published', receipt);
   } catch (e) {
     error.value = e instanceof ApiError && e.code === 'COMMUNITY_TERM_BLOCKED'
-      ? '动态包含敏感词，请检查标签、标题、正文和投票选项后重新提交。' : (e as Error).message;
+      ? '动态包含敏感词，请检查标签、标题和正文后重新提交。' : (e as Error).message;
   } finally { busy.value = false; }
 }
 </script>
@@ -106,15 +99,6 @@ async function submit() {
         <div><strong>{{ favoriteImageId ? '收藏的图片表情' : imageName }}</strong><small>含图动态经审核后展示</small></div>
         <button type="button" class="forum-tool" aria-label="移除图片" @click="image = ''; imageName = ''; favoriteImageId = ''"><Icon name="close" :size="15"/></button>
       </div>
-      <div v-if="voting" class="forum-poll-edit">
-        <div class="forum-line"><strong>单选投票</strong><button class="forum-text" type="button" @click="voting = false">移除投票</button></div>
-        <div v-for="(_, index) in options" :key="index" class="forum-option-edit">
-          <span>{{ index + 1 }}</span>
-          <input v-model="options[index]" :aria-label="'投票选项 ' + (index + 1)" :placeholder="'选项 ' + (index + 1)" maxlength="80" />
-          <button v-if="options.length > 2" class="forum-tool" type="button" :aria-label="'移除选项 ' + (index + 1)" @click="options.splice(index, 1)"><Icon name="close" :size="15"/></button>
-        </div>
-        <button v-if="options.length < 6" type="button" class="forum-text" @click="options.push('')"><Icon name="plus" :size="14"/>添加选项</button>
-      </div>
       <div class="forum-post-classification">
         <label class="forum-category-field"><strong>发布分类</strong>
           <select ref="categoryField" v-model="category" required aria-label="发布分类">
@@ -129,7 +113,6 @@ async function submit() {
           <button ref="emojiTrigger" type="button" class="forum-tool" :aria-expanded="picking" @click="picking = !picking">😊 表情</button>
           <input ref="fileInput" hidden type="file" accept="image/png,image/jpeg" @change="pickImage"/>
           <button type="button" class="forum-tool" @click="fileInput?.click()"><Icon name="upload" :size="15"/>图片</button>
-          <button type="button" class="forum-tool" :aria-pressed="voting" @click="voting = !voting"><Icon name="chart" :size="15"/>投票</button>
         </div>
         <button type="submit" class="primary forum-publish">{{ busy ? '正在提交…' : '发布动态' }}<Icon name="arrow" :size="15"/></button>
       </div>

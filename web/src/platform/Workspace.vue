@@ -221,15 +221,14 @@ onDeactivated(() => window.removeEventListener("announcement-confirmed", confirm
         </div>
         <section class="panel portal-panel planned-panel community-panel" aria-labelledby="community-title">
           <div class="planned-heading">
-            <h2 id="community-title"><Icon name="message" :size="18" />百林社区 · 同事交流角</h2>
+            <h2 id="community-title"><Icon name="message" :size="18" />百林社区</h2>
             <a class="text-button" href="#/community">进入同事圈 <Icon name="arrow" :size="15" /></a>
           </div>
           <div class="planned-showcase">
-            <p class="planned-summary">面向全员的内部自由交流广场，发帖与评论均可自主选择实名或随机匿名马甲。</p>
+            <p class="planned-summary">在同事圈交流近况和技术问题，参与社区投票，或在博客圈分享长篇文章。</p>
             <ul class="planned-feature-tags" aria-label="社区功能">
-              <li>实名 / 随机花名切换</li>
-              <li>技术经验与园区热议</li>
-              <li>表情气泡表态与投票</li>
+              <li><a href="#/community?section=polls">进入投票</a></li>
+              <li><a href="#/community?section=blogs">进入博客圈</a></li>
             </ul>
           </div>
         </section>
