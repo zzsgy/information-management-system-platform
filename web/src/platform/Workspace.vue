@@ -13,6 +13,7 @@ import {
 import PortalTasks from "./PortalTasks.vue";
 import WorkspaceRoomSchedule from "./WorkspaceRoomSchedule.vue";
 import HomeQuote from "./HomeQuote.vue";
+import HomeCommunityFeed from "./HomeCommunityFeed.vue";
 import type { HomeQuotePreferences } from "./homeQuotePreferences";
 import biolinkLogo from "./assets/biolink-logo.png";
 import dingtalkIcon from "./assets/dingtalk-site-icon.png";
@@ -222,15 +223,9 @@ onDeactivated(() => window.removeEventListener("announcement-confirmed", confirm
         <section class="panel portal-panel planned-panel community-panel" aria-labelledby="community-title">
           <div class="planned-heading">
             <h2 id="community-title"><Icon name="message" :size="18" />百林社区</h2>
-            <a class="text-button" href="#/community">进入同事圈 <Icon name="arrow" :size="15" /></a>
+            <a class="text-button" href="#/community">进入百林社区 <Icon name="arrow" :size="15" /></a>
           </div>
-          <div class="planned-showcase">
-            <p class="planned-summary">在同事圈交流近况和技术问题，参与社区投票，或在博客圈分享长篇文章。</p>
-            <ul class="planned-feature-tags" aria-label="社区功能">
-              <li><a href="#/community?section=polls">进入投票</a></li>
-              <li><a href="#/community?section=blogs">进入博客圈</a></li>
-            </ul>
-          </div>
+          <HomeCommunityFeed />
         </section>
       </div>
       <div class="workspace-column workspace-side-column">
@@ -477,7 +472,7 @@ html[data-theme="watercolor"] .workspace .welcome {
 /* 两列独立排列。待办与会议可随内容增长，无需给另一列预留相同的行高。 */
 .workspace .portal-home-grid {
   display: grid;
-  grid-template-columns: minmax(0, 7.3fr) minmax(0, 4.7fr);
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
   align-items: stretch;
   gap: 16px;
 }

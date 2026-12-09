@@ -11,8 +11,9 @@ public class CommunityBlogs {
     private final Sql db;
     private final CommunityText moderation;
     private final IdentityService identity;
-    public CommunityBlogs(Sql db, CommunityText moderation, IdentityService identity) {
-        this.db=db; this.moderation=moderation; this.identity=identity;
+    private final CommunityBlogImages images;
+    public CommunityBlogs(Sql db, CommunityText moderation, IdentityService identity, CommunityBlogImages images) {
+        this.db=db; this.moderation=moderation; this.identity=identity; this.images=images;
     }
     /** 作者可以跨设备读取自己的文章目录及最近送审状态，列表不加载长篇正文。 */
     @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
@@ -27,15 +28,18 @@ public class CommunityBlogs {
         return Sql.map("items",items.stream().map(row->Sql.view(row,"id,title,version,submitted_version,updated_at,status")).toList(),"total",total);
     }
     /** 编辑器按本人账号读取 Markdown 原文，其他账号和不存在的草稿统一返回不可见。 */
+    @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
     public Map<String,Object> draft(Actor actor, UUID id) {
-        return Sql.view(db.required("""
+        var result = Sql.view(db.required("""
                 SELECT id,title,body,version,submitted_version FROM portal.community_blog_draft WHERE id=? AND author_id=?
                 """,id,actor.userId()),"id,title,body,version,submitted_version");
+        result.put("imageKeys", images.draftKeys(id));
+        return result;
     }
     /** 使用客户端生成的稳定文章标识与草稿版本；重试同一内容成功，过期编辑返回冲突。 */
     @Transactional
     public Map<String,Object> save(Actor actor,UUID id,Map<String,Object> body) {
-        Inputs.only(body,"title","body","version","publish");
+        Inputs.only(body,"title","body","version","publish","imageKeys","images");
         identity.lockActor(actor);
         if(!(body.get("publish") instanceof Boolean publish)) throw ApiFault.invalid("请选择保存或提交");
         int version=Inputs.integer(body.get("version"),0,0,Integer.MAX_VALUE);
@@ -53,11 +57,15 @@ public class CommunityBlogs {
             int saved=(int)current.get("version");
             if(version!=saved) {
                 if(saved==version+1 && title.equals(current.get("title")) && markdown.equals(current.get("body"))
-                        && publish==(saved==(int)current.get("submitted_version"))) return draft(actor,id);
+                        && publish==(saved==(int)current.get("submitted_version"))) {
+                    images.save(id, markdown, body, publish, true);
+                    return draft(actor,id);
+                }
                 throw ApiFault.conflict("草稿已在其他窗口更新，请重新读取后编辑");
             }
             db.update("UPDATE portal.community_blog_draft SET title=?,body=?,version=version+1,updated_at=now() WHERE id=?",title,markdown,id);
         }
+        images.save(id, markdown, body, publish, false);
         if(publish) {
             moderation.requireAllowed(List.of(title,markdown));
             // 只覆盖本人的博客快照，重新送审需再次通过审核。仅保存工作稿不会改变公开版本。

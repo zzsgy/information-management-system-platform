@@ -3,7 +3,8 @@ import { computed, ref, watch } from "vue";
 import { api, query } from "./api";
 import { portalTime } from "./portal";
 import CommunityPost from "./CommunityPost.vue";
-import MarkdownImageView from "./MarkdownImageView.vue";
+import CommunityDiscussion from "./CommunityDiscussion.vue";
+import { CommunityBlogBody } from "./blogMarkdown";
 import CommunityPollEditor from "./CommunityPollEditor.vue";
 import CommunityBlogEditor from "./CommunityBlogEditor.vue";
 import {
@@ -169,7 +170,8 @@ function update(post: ForumPost) {
         <p class="muted">
           {{ detail.displayName }} · {{ portalTime(detail.createdAt) }}
         </p>
-        <MarkdownImageView :value="detail.body" />
+        <CommunityBlogBody :value="detail.body" :image-base="'/api/v1/community/blogs/' + detail.id + '/images'" />
+        <CommunityDiscussion v-if="detail.status === 'PUBLISHED'" :key="detail.id" :post="detail" @updated="update" />
       </article>
       <CommunityBlogEditor
         v-else-if="editing && !polls"

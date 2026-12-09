@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import CommunityMessageBody from './CommunityMessageBody.vue';
-import MarkdownImageView from './MarkdownImageView.vue';
+import { CommunityBlogBody } from './blogMarkdown';
+import './blogEditor.css';
 import { computed, inject, onMounted, ref } from "vue";
 import EmptyState from "./EmptyState.vue";
 import CommunityTagAdmin from "./CommunityTagAdmin.vue";
@@ -352,7 +353,7 @@ onMounted(load);
           <p v-if="item.parentId && item.parentTitle" class="muted">
             评论于「{{ item.parentTitle }}」
           </p>
-          <MarkdownImageView v-if="item.kind==='BLOG'" :value="item.body"/>
+          <CommunityBlogBody v-if="item.kind==='BLOG'" :value="item.body" :image-base="'/api/v1/admin/community/blogs/'+item.id+'/images'"/>
           <CommunityMessageBody v-else class="content-text" :body="item.body"/>
           <ul
             v-if="item.options.length"

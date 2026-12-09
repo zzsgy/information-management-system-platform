@@ -10,6 +10,7 @@ import './community.css';
 import './communityTags.css';
 
 /** 公开动态按频道和发言身份组合筛选，本人动态可查看审核状态。 */
+const props = defineProps<{ postId: string }>();
 const tabs = [
   { id: 'all', label: '综合热议' }, { id: 'anon', label: '只看匿名' },
   { id: 'real', label: '只看实名' }, { id: 'mine', label: '我的动态' },
@@ -89,7 +90,7 @@ function updatePost(post: ForumPost) {
   posts.value = posts.value.map(item => item.id === post.id ? post : item);
   void loadOverview();
 }
-onMounted(() => { void loadPosts(); void loadOverview(); });
+onMounted(() => { if (props.postId) void openPost(props.postId); else void loadPosts(); void loadOverview(); });
 onBeforeUnmount(() => { clearTimeout(searchTimer); ++generation; ++overviewGeneration; });
 </script>
 <template>

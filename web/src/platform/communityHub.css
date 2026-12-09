@@ -1,5 +1,8 @@
 /* 三个版面共享标题和主题色；博客正文限制行长，投票选项与操作保持同组。 */
 .community-hub {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
   max-width: 1480px;
   margin-inline: auto;
   color: var(--ink);

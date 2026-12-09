@@ -15,7 +15,29 @@ import org.springframework.web.bind.annotation.*;
 public class CommunityImageController {
     private final CommunityImages images;
 
-    public CommunityImageController(CommunityImages images) { this.images = images; }
+    private final CommunityBlogImages blogs;
+    public CommunityImageController(CommunityImages images, CommunityBlogImages blogs) {
+        this.images = images;
+        this.blogs = blogs;
+    }
+
+    /** 本人工作稿插图；编号必须同时属于这篇草稿和这一版正文。 */
+    @GetMapping("/community/blogs/{id}/draft/images/{key}")
+    public ResponseEntity<byte[]> draftImage(@RequestAttribute(HttpBoundary.ACTOR) Actor actor, @PathVariable String id, @PathVariable String key) {
+        return response(blogs.read(actor, Inputs.uuid(id), Inputs.uuid(key), CommunityBlogImages.View.DRAFT));
+    }
+
+    /** 已登录员工只能读取已通过审核的当前文章插图。 */
+    @GetMapping("/community/blogs/{id}/images/{key}")
+    public ResponseEntity<byte[]> articleImage(@RequestAttribute(HttpBoundary.ACTOR) Actor actor, @PathVariable String id, @PathVariable String key) {
+        return response(blogs.read(actor, Inputs.uuid(id), Inputs.uuid(key), CommunityBlogImages.View.ARTICLE));
+    }
+
+    /** 有社区审核权限的管理员可读取已送审快照中的插图。 */
+    @GetMapping("/admin/community/blogs/{id}/images/{key}")
+    public ResponseEntity<byte[]> reviewBlogImage(@RequestAttribute(HttpBoundary.ACTOR) Actor actor, @PathVariable String id, @PathVariable String key) {
+        return response(blogs.read(actor, Inputs.uuid(id), Inputs.uuid(key), CommunityBlogImages.View.REVIEW));
+    }
 
     /** 员工只能查看已公开帖子或本人帖子的图片。无权和缺失均返回 404。 */
     @GetMapping("/community/posts/{id}/image")

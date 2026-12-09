@@ -1,0 +1,16 @@
+.blog-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding-block: 6px; }
+.blog-tools .forum-tool,.blog-tools select { min-height: 34px; width:auto; padding: 4px 9px; }
+.blog-tools select { max-width: 9em; }
+.blog-body { line-height: 1.75; overflow-wrap: anywhere; }
+.blog-body > :first-child { margin-top: 0; }
+.blog-body > :last-child { margin-bottom: 0; }
+.blog-body img { display: inline-block; max-width: 100%; height: auto; border-radius: 7px; }
+.blog-body pre,.blog-body table { display: block; max-width: 100%; overflow-x: auto; }
+.blog-body pre { padding: 12px; background: var(--surface-muted); border-radius: 6px; }
+.blog-body :is(td,th) { border: 1px solid var(--line); padding: 4px 8px; }
+.blog-color-brand { color: var(--brand-hover); }
+.blog-color-warning { color: var(--warning); }
+.blog-color-danger { color: var(--danger); }
+.blog-color-success { color: var(--success); }
+.hub-article > .forum-discussion { margin-top: 24px; }
+.hub-article .forum-reply textarea { width: 100%; box-sizing: border-box; }

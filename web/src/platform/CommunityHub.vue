@@ -4,6 +4,7 @@ import Icon from "../preview/PlatformIcon.vue";
 import CommunityForum from "./CommunityForum.vue";
 import CommunityLibrary from "./CommunityLibrary.vue";
 import "./communityHub.css";
+import "./blogEditor.css";
 
 /** 三个版面共用平台入口，哈希参数保留工作台返回、浏览器后退及文章直达能力。 */
 const props = defineProps<{ route: string }>();
@@ -28,7 +29,6 @@ const detailId = computed(
       <div class="forum-brand">
         <span class="forum-logo"><Icon name="message" :size="25" /></span>
         <div>
-          <a href="#/home" class="forum-home">返回工作台首页 ↗</a>
           <h1>百林社区</h1>
         </div>
       </div>
@@ -46,7 +46,7 @@ const detailId = computed(
       </nav>
     </header>
     <KeepAlive
-      ><CommunityForum v-if="section.id === 'forum'" />
+      ><CommunityForum v-if="section.id === 'forum'" :post-id="params.get('post') || ''" />
       <CommunityLibrary
         v-else
         :key="section.id"

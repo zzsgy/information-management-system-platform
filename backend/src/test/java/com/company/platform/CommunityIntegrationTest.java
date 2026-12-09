@@ -149,6 +149,47 @@ class CommunityIntegrationTest {
         assertEquals(body.get("body"),read(reader,posts+"/"+id).path("body").asString());
     }
 
+    /** 草稿、送审、公开三种图片读权限独立；文章修订中的新图不能由公开地址读取。 */
+    @Test void blogImagesFollowDraftAndSubmittedSnapshots() throws Exception {
+        String id=UUID.randomUUID().toString(), first=UUID.randomUUID().toString(), second=UUID.randomUUID().toString();
+        String base="/community/blogs/"+id, draft=base+"/draft", publicImage=base+"/images/"+first;
+        String review="/admin/community/blogs/"+id+"/images/"+first;
+        var upload=Sql.map("id",first,"data",imageData("png").split(",")[1]);
+        var body=Sql.map("title","图文笔记","body","![旧图](inline-image/"+first+")","version",0,"publish",false,
+                "images",List.of(upload),"imageKeys",List.of(first));
+        ok(request(author,draft,"PUT",body,Map.of()));
+        ok(request(author,draft,"PUT",body,Map.of()));
+        assertEquals(first,read(author,draft).path("imageKeys").get(0).asString());
+        assertEquals(200,request(author,draft+"/images/"+first,"GET",null,Map.of()).statusCode());
+        assertEquals(404,request(reader,draft+"/images/"+first,"GET",null,Map.of()).statusCode());
+        assertEquals(404,request(admin,review,"GET",null,Map.of()).statusCode());
+        assertEquals(404,request(reader,publicImage,"GET",null,Map.of()).statusCode());
+        body.put("version",1);body.put("images",List.of());body.put("publish",true);
+        ok(request(author,draft,"PUT",body,Map.of()));
+        assertEquals(200,request(admin,review,"GET",null,Map.of()).statusCode());
+        assertEquals(403,request(reader,review,"GET",null,Map.of()).statusCode());
+        assertEquals(404,request(reader,publicImage,"GET",null,Map.of()).statusCode());
+        manage("/content/"+id+"/review","POST",Map.of("status","PUBLISHED"),id,"COMMUNITY_CONTENT","REVIEW_COMMUNITY_CONTENT",1);
+        assertEquals(200,request(reader,publicImage,"GET",null,Map.of()).statusCode());
+        var reply=ok(request(reader,posts+"/"+id+"/comments","POST",Sql.map("body","学到了[灵狮·收到啦]","anonymous",true),
+                Map.of("X-Operation-Id",UUID.randomUUID().toString())));
+        assertTrue(read(author,posts+"/"+id+"/comments").path("items").toString().contains(reply.path("id").asString()));
+        body.put("version",2);body.put("publish",false);body.put("body","![新图](inline-image/"+second+")");
+        body.put("imageKeys",List.of(second));
+        assertEquals(400,request(author,draft,"PUT",body,Map.of()).statusCode());
+        assertEquals(first,read(author,draft).path("imageKeys").get(0).asString());
+        body.put("images",List.of(Sql.map("id",second,"data",upload.get("data"))));
+        ok(request(author,draft,"PUT",body,Map.of()));
+        assertEquals(200,request(reader,publicImage,"GET",null,Map.of()).statusCode());
+        assertEquals(404,request(reader,base+"/images/"+second,"GET",null,Map.of()).statusCode());
+        assertEquals(404,request(author,draft+"/images/"+first,"GET",null,Map.of()).statusCode());
+        body.put("version",3);body.put("images",List.of());body.put("publish",true);
+        ok(request(author,draft,"PUT",body,Map.of()));
+        assertEquals(404,request(admin,review,"GET",null,Map.of()).statusCode());
+        assertEquals(404,request(reader,publicImage,"GET",null,Map.of()).statusCode());
+        assertEquals(200,request(admin,"/admin/community/blogs/"+id+"/images/"+second,"GET",null,Map.of()).statusCode());
+    }
+
     /** 新板块共用即时拒发规则，失败的送审事务不能覆盖上一次成功保存的草稿。 */
     @Test void blogAndPollModerationRejectsSensitiveTextBeforeWriting() throws Exception {
         String term="验收"+UUID.randomUUID().toString().substring(0,8);
