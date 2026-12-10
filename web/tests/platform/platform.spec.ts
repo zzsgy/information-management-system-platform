@@ -83,15 +83,14 @@ test("工作台优化回归：搜索焦点、待办入口与生产监控说明",
 
   const guidance = "查看生产批次进度、检验结果与设备报警";
   const apps = page.getByRole("navigation", { name: "我的应用" });
-  await expect(apps.getByRole("heading", { name: /生产全链路监控/ })).toBeVisible();
+  await expect(apps.getByText("生产全链路监控", { exact: true })).toBeVisible();
   await expect(apps.getByText("规划中", { exact: true })).toBeVisible();
   await expect(apps.getByText(guidance, { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: /账号菜单$/ }).click();
-  await page.getByRole("button", { name: /^布局展示/ }).click();
-  await page.getByRole("button", { name: "左侧导航", exact: true }).click();
   await expect(apps.getByRole("link", { name: "首页", exact: true })).toBeVisible();
-  await expect(apps.getByText("规划中", { exact: true })).toBeVisible();
-  await expect(apps.getByText(guidance, { exact: true })).toBeVisible();
+  await expect(apps.getByRole("link", { name: "百林社区", exact: true })).toBeVisible();
+  await apps.getByRole("link", { name: "审批中心", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "审批中心", exact: true })).toBeVisible();
+  await page.getByRole("link", { name: "返回工作台首页" }).click();
 
   const newTask = page.getByRole("button", { name: "新建待办", exact: true });
   await newTask.click();
@@ -121,9 +120,6 @@ test("清朗青按钮文字可读，图片主题侧栏能透出壁纸", async ({
   await page.emulateMedia({ reducedMotion: "reduce" });
   await signIn(page);
   const account = page.getByRole("button", { name: /账号菜单$/ });
-  await account.click();
-  await page.getByRole("button", { name: /^布局展示/ }).click();
-  await page.getByRole("button", { name: "左侧导航", exact: true }).click();
   await account.click();
   await page.getByRole("button", { name: "主题设置" }).click();
   const themes = page.getByRole("dialog", { name: "主题设置" });

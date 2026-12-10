@@ -1,9 +1,7 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, useId } from "vue";
+import { computed, ref, useId } from "vue";
 import Icon from "../preview/PlatformIcon.vue";
 
-/** 顶栏和首页沿用同一份账号布局偏好。 */
-type Layout = "cards" | "sidebar";
 const props = defineProps<{
   /** 当前登录人的显示姓名，也供窄屏头像使用。 */
   name: string;
@@ -11,15 +9,12 @@ const props = defineProps<{
   employeeNo?: string;
   /** 当前账号绑定的公司邮箱，展示于下拉菜单头部。 */
   email?: string;
-  /** 父组件已生效的工作台布局。 */
-  layout: Layout;
 }>();
 /** 个人信息、外观弹窗、偏好保存及安全退出均交由父级统一处理。 */
 const emit = defineEmits<{
   profile: [];
   appearance: [section: "themes" | "fonts"];
   quoteSettings: [];
-  layout: [value: Layout];
   signOut: [];
 }>();
 
@@ -42,30 +37,10 @@ function resolveAvatarGlyph(rawName: string): string {
 
 /** 根据当前显示名称计算的头像字符。 */
 const avatarGlyph = computed(() => resolveAvatarGlyph(props.name));
-/** 当前生效布局的中文短标签，用于在主菜单行尾即时回显。 */
-const currentLayoutLabel = computed(() => (props.layout === "cards" ? "顶部卡片" : "左侧导航"));
-
 /** 原生弹层通过唯一标识与姓名按钮关联，支持 Esc 和点击外部收起。 */
 const panelId = useId();
 const panel = ref<HTMLElement>();
 const trigger = ref<HTMLButtonElement>();
-/** 子视图返回时把焦点交回主菜单的布局入口。 */
-const layoutEntry = ref<HTMLButtonElement>();
-const showingLayouts = ref(false);
-/** 布局值与原工作台的导航模式一致。 */
-const choices = [
-  { value: "cards", label: "顶部卡片", icon: "grid" },
-  { value: "sidebar", label: "左侧导航", icon: "menu" },
-] as const;
-
-/** 在同一弹层内切换布局子视图，焦点跟随当前选择或返回入口。 */
-async function showLayouts(show: boolean) {
-  showingLayouts.value = show;
-  await nextTick();
-  if (show) panel.value?.querySelector<HTMLButtonElement>('[aria-pressed="true"]')?.focus();
-  else layoutEntry.value?.focus();
-}
-
 /** 先恢复触发按钮焦点，使原生对话框关闭时能够返回姓名按钮。 */
 function close() {
   panel.value?.hidePopover();
@@ -99,10 +74,8 @@ function onFocusOut(event: FocusEvent) {
       class="account-menu-panel"
       popover="auto"
       role="group"
-      :aria-label="showingLayouts ? '布局展示' : '账号菜单'"
-      @beforetoggle="$event.newState === 'closed' && (showingLayouts = false)"
+      aria-label="账号菜单"
     >
-      <template v-if="!showingLayouts">
         <div class="account-menu-summary">
           <strong>{{ name }}</strong>
           <small v-if="email || employeeNo">{{ email || `工号 ${employeeNo}` }}</small>
@@ -116,11 +89,6 @@ function onFocusOut(event: FocusEvent) {
         <button type="button" aria-haspopup="dialog" @click="close(); emit('appearance', 'fonts')">
           <span class="font-icon" aria-hidden="true">Aa</span>字体设置
         </button>
-        <button ref="layoutEntry" type="button" @click="showLayouts(true)">
-          <Icon name="grid" :size="16" />布局展示
-          <span class="menu-hint">{{ currentLayoutLabel }}</span>
-          <Icon class="trailing-icon" name="chevron" :size="13" />
-        </button>
         <button type="button" aria-haspopup="dialog" @click="close(); emit('quoteSettings')">
           <Icon name="edit" :size="16" />首页词设置
         </button>
@@ -128,25 +96,6 @@ function onFocusOut(event: FocusEvent) {
         <button type="button" class="account-logout-button" @click="close(); emit('signOut')">
           <Icon name="logout" :size="16" />退出登录
         </button>
-      </template>
-      <template v-else>
-        <div class="layout-heading">
-          <button type="button" aria-label="返回账号菜单" title="返回账号菜单" @click="showLayouts(false)">
-            <Icon name="chevron" :size="15" />
-          </button>
-          <strong>布局展示</strong>
-        </div>
-        <button
-          v-for="choice in choices"
-          :key="choice.value"
-          type="button"
-          :aria-pressed="layout === choice.value"
-          @click="close(); emit('layout', choice.value)"
-        >
-          <Icon :name="choice.icon" :size="16" />{{ choice.label }}
-          <Icon v-if="layout === choice.value" class="trailing-icon" name="check" :size="15" />
-        </button>
-      </template>
     </div>
   </div>
 </template>
@@ -282,32 +231,4 @@ function onFocusOut(event: FocusEvent) {
   font-weight: 700;
 }
 
-.trailing-icon {
-  margin-inline-start: auto;
-}
-
-.menu-hint + .trailing-icon {
-  margin-inline-start: 2px;
-}
-
-.layout-heading {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  margin-bottom: 4px;
-  padding-bottom: 4px;
-  border-bottom: 1px solid var(--line);
-  font-size: 13px;
-}
-
-.layout-heading button {
-  width: 32px;
-  min-height: 32px;
-  justify-content: center;
-  padding: 0;
-}
-
-.layout-heading svg {
-  transform: rotate(180deg);
-}
 </style>

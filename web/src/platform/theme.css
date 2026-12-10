@@ -306,10 +306,6 @@ button:disabled {
   padding-top: 28px;
   padding-bottom: 28px;
 }
-/* 顶部卡片首页的内容居中；顶栏的品牌与账号靠近视口两侧。 */
-.platform-shell.workspace-home:not(.with-workspace-sidebar) {
-  --page-gutter: max(clamp(14px, 2vw, 28px), calc((100% - 1360px) / 2));
-}
 .platform-shell .portal-account-link {
   display: inline-flex;
   align-items: center;
@@ -851,151 +847,50 @@ html,
   }
 }
 
-/* 左侧导航占用全局左栏，首页和业务页面共用右侧内容区。 */
+/* 所有业务页与工作台共用顶栏轨道。两侧等宽，切换页面时搜索框保持在中线。 */
+.platform-brand-area { display: flex; align-items: center; min-width: 0; gap: 8px; }
+.mobile-nav-trigger { display: none; }
+.mobile-navigation { position: fixed; inset: 0 auto 0 0; margin: 0; width: min(280px, 85vw); max-height: 100dvh; height: 100dvh; padding: 12px; border: 0; background: var(--surface); color: var(--ink); }
+.mobile-navigation::backdrop { background: rgb(12 23 36 / 35%); }
+.mobile-nav-close { display: block; margin-inline-start: auto; }
+.mobile-navigation .workspace-sidebar { padding: 8px 0; border: 0; background: var(--surface); box-shadow: none; }
 @media (min-width: 761px) {
   .platform-shell.with-workspace-sidebar {
-    --workspace-rail: clamp(170px, 13vw, 222px);
-    --page-gutter: clamp(14px, 1.1vw, 22px);
-    display: flex;
-    flex-direction: column;
-    min-width: 0;
-    min-height: 100dvh;
+    --workspace-rail: clamp(186px, 15vw, 224px);
+    --platform-header-height: 64px;
+    --page-gutter: clamp(14px, 1.4vw, 24px);
+    display: flex; flex-direction: column; min-height: 100dvh; min-width: 0;
     padding-inline-start: var(--workspace-rail);
   }
-
   .platform-shell.with-workspace-sidebar > .topbar {
-    grid-template-columns: minmax(0, 1fr) auto;
-    gap: 14px;
-    min-height: 64px;
-    padding-block: 8px;
+    margin-inline-start: calc(-1 * var(--workspace-rail)); height: var(--platform-header-height);
+    min-height: var(--platform-header-height); padding: 6px var(--page-gutter);
+    grid-template-columns: minmax(0,1fr) minmax(0,min(32vw,520px)) minmax(0,1fr);
+    gap: 12px; align-content: center;
   }
-
-  .platform-shell.with-workspace-sidebar > .topbar:has(.portal-search) > .brand,
-  .platform-shell.with-workspace-sidebar > .topbar > .brand .company-logo {
-    display: none;
-  }
-
-  .platform-shell.with-workspace-sidebar > .topbar > .brand .brand-title {
-    padding-left: 0;
-    border: 0;
-  }
-
-  .platform-shell.with-workspace-sidebar .portal-search {
-    max-width: 540px;
-    justify-self: start;
-  }
-
-  .platform-shell.with-workspace-sidebar .account-actions {
-    grid-column: 2;
-  }
-
-  .platform-shell.with-workspace-sidebar > .page-container,
-  .platform-shell.with-workspace-sidebar
-    > .page-container
-    > .platform-page-content {
-    display: flex;
-    flex: 1;
-    flex-direction: column;
-  }
-
-  .platform-shell.with-workspace-sidebar:not(.workspace-home) > .page-container {
-    padding-block: 16px;
-  }
-
-  .platform-shell.with-workspace-sidebar > .service-health {
-    margin-inline: var(--page-gutter);
-  }
-
+  .platform-shell.with-workspace-sidebar .account-actions { grid-column: 3; }
   .with-workspace-sidebar > .workspace-sidebar {
-    position: fixed;
-    inset: 0 auto 0 0;
-    z-index: 31;
-    width: var(--workspace-rail);
-    padding-block: 16px;
-    overflow-y: auto;
-    border-radius: 0;
+    position: fixed; inset: var(--platform-header-height) auto 0 0; width: var(--workspace-rail);
+    overflow-y: auto; border-radius: 0; box-shadow: none;
   }
-
-  .with-workspace-sidebar > .workspace-sidebar > * {
-    flex-shrink: 0;
-  }
-
-}
-
-/* 宽屏首页两种导航共用一条完整的品牌顶栏；侧栏从顶栏下缘开始。 */
-@media (min-width: 961px) {
-  .platform-shell.workspace-home {
-    --home-header-height: 60px;
-  }
-
-  .platform-shell.workspace-home.with-workspace-sidebar {
-    --workspace-rail: clamp(190px, 15vw, 224px);
-    --page-gutter: clamp(16px, 2vw, 28px);
-  }
-
-  .platform-shell.workspace-home > .topbar {
-    grid-template-columns: auto minmax(220px, 470px) auto;
-    min-height: var(--home-header-height);
-    gap: clamp(12px, 1.4vw, 20px);
-    padding: 7px clamp(16px, 2vw, 28px);
-  }
-
-  .platform-shell.workspace-home > .topbar:not(:has(.portal-search)) {
-    grid-template-columns: auto 1fr;
-  }
-
-  .platform-shell.workspace-home.with-workspace-sidebar > .topbar {
-    margin-inline-start: calc(-1 * var(--workspace-rail));
-  }
-
-  .platform-shell.workspace-home.with-workspace-sidebar > .topbar:has(.portal-search) > .brand {
-    display: flex;
-  }
-
-  .platform-shell.workspace-home.with-workspace-sidebar > .topbar > .brand .company-logo {
-    display: block;
-  }
-
-  .platform-shell.workspace-home.with-workspace-sidebar > .topbar > .brand .brand-title {
-    padding-inline-start: 12px;
-    border-inline-start: 1px solid var(--line);
-  }
-
-  .platform-shell.workspace-home .account-actions {
-    grid-column: -2 / -1;
-  }
-
-  .platform-shell.workspace-home.with-workspace-sidebar > .workspace-sidebar {
-    inset-block-start: var(--home-header-height);
-    gap: 3px;
-    box-shadow: none;
-  }
-
-  .workspace-home .workspace-sidebar-brand {
-    display: none;
+  .with-workspace-sidebar > .workspace-sidebar > * { flex-shrink: 0; }
+  .with-workspace-sidebar > .page-container, .with-workspace-sidebar > .page-container > .platform-page-content {
+    display: flex; flex: 1; flex-direction: column; min-width: 0;
   }
 }
-
-@media (min-width: 761px) and (max-width: 960px) {
-  .platform-shell:not(.with-workspace-sidebar) .topbar {
-    grid-template-columns: minmax(0, 1fr) auto;
-  }
-
-  .platform-shell:not(.with-workspace-sidebar) .portal-search {
-    grid-area: 2 / 1 / 3 / -1;
-  }
-
-  .platform-shell:not(.with-workspace-sidebar) .account-actions {
-    grid-column: 2;
-  }
-
+@media (min-width: 761px) and (max-width: 1399px) {
+  .platform-shell.with-workspace-sidebar:has(.topbar .portal-search) { --platform-header-height: 104px; }
+  .platform-shell.with-workspace-sidebar > .topbar { grid-template-columns: auto 1fr; row-gap: 4px; }
+  .platform-shell.with-workspace-sidebar .portal-search { grid-area: 2 / 1 / 3 / -1; width: min(100%,520px); justify-self: center; }
+  .platform-shell.with-workspace-sidebar .account-actions { grid-area: 1 / 2; }
 }
-
 @media (max-width: 760px) {
   .platform-shell {
     --page-gutter: 14px;
   }
 
+  .platform-shell > .workspace-sidebar { display: none; }
+  .mobile-nav-trigger { display: inline-grid; place-items: center; min-width: 36px; height: 36px; padding: 0; border: 1px solid var(--line); border-radius: 7px; background: var(--surface); color: var(--ink); }
   .platform-shell > .topbar {
     position: static;
     grid-template-columns: auto minmax(0, 1fr);

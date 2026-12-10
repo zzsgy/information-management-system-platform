@@ -78,6 +78,7 @@ const Drive = defineAsyncComponent(() => import("./Drive.vue"));
 /** 目录维护按独立档案维护权加载，仅电脑端。 */
 const Catalog = defineAsyncComponent(() => import("./Catalog.vue"));
 const Archive = defineAsyncComponent(() => import("./Archive.vue"));
+const ApprovalCenter = defineAsyncComponent(() => import("./ApprovalCenter.vue"));
 const Workflow = defineAsyncComponent(() => import("./Workflow.vue"));
 /** 管理配置按实际组织或档案配置能力加载，两类内容分别鉴权。 */
 /** 投递运维只按档案配置权限开放，不能由平台或公盘角色推导。 */
@@ -90,11 +91,8 @@ const meetingListView = ref<MeetingListView>();
 watch([() => profile.value?.user.id, () => route.value.split("?")[0]], ([user, section], [previousUser]) => {
   if (section !== "meetings" || user !== previousUser) meetingListView.value = undefined;
 });
-/** 窄屏模块选择器与桌面链接共用 hash 导航，因此前进和后退均可恢复模块。 */
-function navigateToModule(event: Event) {
-  const moduleCode = (event.currentTarget as HTMLSelectElement).value;
-  location.hash = "#/" + moduleCode;
-}
+/** 窄屏使用原生侧栏抽屉，关闭后焦点返回导航按钮。 */
+const navDialog = ref<HTMLDialogElement>();
 /** 批量导入入口可预选类型，导入页面再按实际权限过滤。 */
 const initialImportType = computed(
   () => new URLSearchParams(route.value.split("?")[1]).get("type") ?? undefined,
@@ -163,6 +161,7 @@ const tabs = computed(() =>
     { code: "inbox", name: "我的消息", visible: true },
     { code: "feedback", name: "意见反馈", visible: true },
     { code: "community", name: "百林社区", visible: true },
+    { code: "approvals", name: "审批中心", visible: true },
     { code: "community-admin", name: "社区管理", visible: can("PLATFORM.COMMUNITY_MANAGE") },
     {
       code: "portal-admin",
@@ -270,6 +269,7 @@ const tabs = computed(() =>
 /** 左侧管理导航排除员工业务与个人入口，模块权限仍由服务端执行。 */
 const workspaceCodes = new Set([
   "home",
+  "approvals",
   "community",
   "drive",
   "archive",
@@ -359,40 +359,6 @@ const archiveTabs = computed(() =>
 const inArchive = computed(() =>
   archiveTabs.value.some((tab) => tab.code === allowedRoute.value),
 );
-type WorkspaceLayout = "cards" | "sidebar";
-const workspaceLayout = ref<WorkspaceLayout>("cards");
-const workspaceLayoutKey = computed(() => {
-  const userId = profile.value?.user.id;
-  return userId ? "ims.workspace.layout." + userId : "";
-});
-
-/** 同一账号的布局跨首页和模块页面使用，继续读取已有浏览器偏好。 */
-watch(
-  workspaceLayoutKey,
-  (key) => {
-    workspaceLayout.value = "cards";
-    if (!key) return;
-    try {
-      if (localStorage.getItem(key) === "sidebar")
-        workspaceLayout.value = "sidebar";
-    } catch {
-      // 存储不可用时仍可在当前会话切换。
-    }
-  },
-  { immediate: true },
-);
-
-function selectWorkspaceLayout(next: WorkspaceLayout) {
-  workspaceLayout.value = next;
-  if (!workspaceLayoutKey.value) return;
-  try {
-    localStorage.setItem(workspaceLayoutKey.value, next);
-  } catch {
-    // 存储不可用时保留当前会话选择。
-  }
-}
-
-const workspaceSidebar = computed(() => workspaceLayout.value === "sidebar");
 watch(
   () => [profile.value?.user.passwordSetupRequired ? undefined : profile.value?.user.id, allowedRoute.value] as const,
   ([account, page], previous) => {
@@ -406,13 +372,15 @@ watch(
   },
   { immediate: true },
 );
-/** 顶部卡片与左侧导航共用路由已确定的可见模块。 */
+/** 首页和业务页使用同一份具备访问权限的模块清单。 */
 const workspaceApplications = computed(() => {
   const icons = {
     drive: "file",
     archive: "archive",
     meetings: "calendar",
     "data-intake": "database",
+    community: "message",
+    approvals: "check",
   };
   const apps = Object.entries(icons).flatMap(([code, icon]) =>
     tabs.value
@@ -447,7 +415,7 @@ const workspaceSubnav = computed(() =>
         }))
         .filter((group) => group.items.length)
     : currentWorkspaceModule.value === "archive"
-      ? [{ name: "", items: archiveTabs.value }]
+      ? [{ name: "档案业务", items: archiveTabs.value }]
       : [],
 );
 
@@ -535,6 +503,7 @@ async function signOut() {
 }
 /** 路由变更只影响呈现，不修改会话或权限。 */
 function onHash() {
+  navDialog.value?.close();
   route.value = location.hash.slice(2) || "home";
   // 模块切换后从页首开始，避免长列表的滚动位置遮住下一页标题。
   void nextTick(() => window.scrollTo(0, 0));
@@ -693,13 +662,15 @@ onUnmounted(() => {
   </main>
   <div
     v-else
-    class="platform-shell"
-    :class="{ 'with-workspace-sidebar': workspaceSidebar, 'workspace-home': allowedRoute === 'home' }"
+    class="platform-shell with-workspace-sidebar"
+    :class="{ 'workspace-home': allowedRoute === 'home' }"
   >
     <AnnouncementPrompt :key="profile.user.id" />
     <TodoReminderPopup :key="profile.user.id" />
     <header class="topbar">
-      <a class="brand" href="#/home"
+      <div class="platform-brand-area">
+        <button class="mobile-nav-trigger" type="button" aria-label="打开左侧导航" aria-haspopup="dialog" @click="navDialog?.showModal()"><Icon name="menu" :size="20" /></button>
+      <a class="brand" href="#/home" aria-label="返回工作台首页"
         ><img
           class="company-logo"
           :src="biolinkLogo"
@@ -711,6 +682,7 @@ onUnmounted(() => {
           <strong>信息管理系统</strong><small>企业工作平台</small>
         </div></a
       >
+      </div>
       <PortalSearch
         v-if="can('DRIVE.ACCESS') || can('ARCHIVE.ACCESS')"
         :key="profile.user.id"
@@ -743,11 +715,9 @@ onUnmounted(() => {
             :name="profile.user.name"
             :employee-no="profile.user.employeeNo"
             :email="profile.user.companyEmail"
-            :layout="workspaceLayout"
             @profile="accountDialog?.open()"
             @appearance="appearanceDialog?.open($event)"
             @quote-settings="readQuotePreferences(true)"
-            @layout="selectWorkspaceLayout"
             @sign-out="signOut"
           />
         </div>
@@ -757,91 +727,26 @@ onUnmounted(() => {
     <HomeQuoteSettings v-if="quotePreferences" :key="profile.user.id" ref="quoteDialog"
       :preferences="quotePreferences" :save-preferences="updateQuotePreferences" />
     <WorkspaceSidebar
-      v-if="workspaceSidebar"
-      :applications="allowedRoute === 'home' ? homeApplications : workspaceApplications"
+      :applications="homeApplications"
       :active-module="currentWorkspaceModule"
       :active-route="allowedRoute"
       :groups="workspaceSubnav"
     />
+    <dialog ref="navDialog" class="mobile-navigation" aria-label="系统导航" @click="($event.target as Element).closest('a') && navDialog?.close()">
+      <button type="button" class="text-button mobile-nav-close" @click="navDialog?.close()">关闭导航</button>
+      <WorkspaceSidebar :applications="homeApplications" :active-module="currentWorkspaceModule" :active-route="allowedRoute" :groups="workspaceSubnav"/>
+    </dialog>
     <ServiceHealthNotice
       v-if="
         can('PLATFORM.OPERATIONS_MANAGE') &&
         allowedRoute !== 'operations-console'
       "
     />
-    <main
-      class="page-container"
-      :class="{
-        'management-layout': !workspaceSidebar && (inManagement || inArchive),
-      }"
-    >
-      <aside
-        v-if="!workspaceSidebar && inManagement"
-        class="management-sidebar"
-        aria-label="管理中心模块"
-      >
-        <div class="management-sidebar-heading">
-          <Icon name="shield" :size="22" />
-          <h2 id="management-navigation-heading">管理中心</h2>
-        </div>
-        <select class="compact-module-picker" aria-labelledby="management-navigation-heading" :value="allowedRoute"
-          @change="navigateToModule">
-          <optgroup v-for="group in managementGroups" :key="group.name" :label="group.name">
-            <option v-for="item in group.items" :key="item.code" :value="item.code">{{ item.name }}</option>
-          </optgroup>
-        </select>
-        <nav aria-label="管理功能">
-          <section
-            v-for="group in managementGroups"
-            :key="group.name"
-            class="management-nav-group"
-          >
-            <h3>{{ group.name }}</h3>
-            <a
-              v-for="item in group.items"
-              :key="item.code"
-              :href="`#/${item.code}`"
-              :class="{ active: allowedRoute === item.code }"
-              :aria-current="allowedRoute === item.code ? 'page' : undefined"
-            >
-              <span>{{ item.name }}</span
-              ><Icon name="chevron" :size="14" />
-            </a>
-          </section>
-        </nav>
-      </aside>
-      <aside
-        v-else-if="!workspaceSidebar && inArchive"
-        class="management-sidebar"
-        aria-label="档案管理模块"
-      >
-        <div class="management-sidebar-heading">
-          <Icon name="archive" :size="22" />
-          <h2 id="archive-navigation-heading">档案管理</h2>
-        </div>
-        <select class="compact-module-picker" aria-labelledby="archive-navigation-heading" :value="allowedRoute"
-          @change="navigateToModule">
-          <option v-for="item in archiveTabs" :key="item.code" :value="item.code">{{ item.name }}</option>
-        </select>
-        <nav class="management-nav-group" aria-label="档案业务">
-          <a
-            v-for="item in archiveTabs"
-            :key="item.code"
-            :href="`#/${item.code}`"
-            :class="{ active: allowedRoute === item.code }"
-            :aria-current="allowedRoute === item.code ? 'page' : undefined"
-          >
-            <span>{{ item.name }}</span>
-            <Icon name="chevron" :size="14" />
-          </a>
-        </nav>
-      </aside>
+    <main class="page-container">
       <!-- 工作台仅在当前登录会话内保留，其他模块仍按完整路由重新挂载。 -->
       <KeepAlive :key="profile.csrfToken">
         <Workspace
           v-if="allowedRoute === 'home'"
-          :applications="homeApplications"
-          :layout="workspaceLayout"
           :quote-preferences="quotePreferences"
         />
       </KeepAlive>
@@ -852,6 +757,7 @@ onUnmounted(() => {
         :key="route"
       >
         <PortalSearchResults v-if="allowedRoute === 'search'" />
+        <ApprovalCenter v-else-if="allowedRoute === 'approvals'" :administrator="systemAdministrator" />
         <CommunityForum :route="route" v-else-if="allowedRoute === 'community'" />
         <CommunityAdmin v-else-if="allowedRoute === 'community-admin'" />
         <PortalAnnouncements

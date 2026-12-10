@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import Icon from "../preview/PlatformIcon.vue";
-import biolinkLogo from "./assets/biolink-logo.png";
 import { productionMonitorSummary } from "./portal";
 
 defineProps<{
@@ -13,11 +12,6 @@ defineProps<{
 
 <template>
   <nav class="workspace-sidebar" aria-label="我的应用">
-    <div class="workspace-sidebar-brand">
-      <span class="workspace-sidebar-logo"
-        ><img :src="biolinkLogo" alt="BIO-LINK"
-      /></span>
-    </div>
     <a
       href="#/home"
       class="workspace-module-link"
@@ -60,7 +54,6 @@ defineProps<{
       <div
         v-if="activeModule === item.code && groups.length"
         class="workspace-subnav"
-        :class="{ 'management-subnav': item.code === 'management' }"
         :aria-label="item.name + '子模块'"
       >
         <section v-for="group in groups" :key="group.name">
@@ -98,25 +91,6 @@ defineProps<{
 :root[data-wallpaper="true"] .workspace-sidebar {
   background: color-mix(in srgb, var(--surface) 72%, transparent);
   backdrop-filter: blur(14px);
-}
-
-.workspace-sidebar-brand {
-  padding: 0 4px 14px;
-  margin-bottom: 4px;
-  border-bottom: 1px solid var(--line);
-}
-
-.workspace-sidebar-logo {
-  display: block;
-  width: 86%;
-  margin-inline: auto;
-  padding: 9px 12px;
-}
-
-.workspace-sidebar-logo img {
-  display: block;
-  width: 100%;
-  height: auto;
 }
 
 .workspace-module-link {
@@ -201,20 +175,6 @@ defineProps<{
   .workspace-upcoming small { grid-column: 2; justify-self: start; }
 }
 
-.workspace-subnav {
-  margin-inline: 19px 2px;
-  padding-left: 10px;
-  border-left: 1px solid var(--line);
-}
-
-.workspace-subnav a {
-  display: block;
-  padding: 6px;
-  border-radius: 5px;
-  color: var(--ink);
-  font-size: 12px;
-}
-
 .workspace-subnav a:hover,
 .workspace-subnav a:focus-visible,
 .workspace-subnav a[aria-current="page"] {
@@ -228,7 +188,7 @@ defineProps<{
 }
 
 /* 分组标题用短线分层，可进入的页面用箭头标识。 */
-.management-subnav {
+.workspace-subnav {
   display: grid;
   gap: 12px;
   margin: 4px 0 6px 9px;
@@ -236,7 +196,7 @@ defineProps<{
   border: 0;
 }
 
-.management-subnav h2 {
+.workspace-subnav h2 {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -247,13 +207,13 @@ defineProps<{
   font-weight: 700;
 }
 
-.management-subnav h2::after {
+.workspace-subnav h2::after {
   content: "";
   flex: 1;
   border-top: 1px solid var(--line);
 }
 
-.management-subnav a {
+.workspace-subnav a {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -261,47 +221,20 @@ defineProps<{
   min-height: 36px;
   padding: 6px 8px 6px 14px;
   border-radius: 6px;
-  font-size: 15px;
+  font-size: 14px;
   line-height: 1.45;
   font-weight: 500;
   text-decoration: none;
 }
 
-.management-subnav a .p-icon {
+.workspace-subnav a .p-icon {
   flex: none;
   color: var(--text-secondary);
 }
 
-.management-subnav a[aria-current="page"] {
+.workspace-subnav a[aria-current="page"] {
   box-shadow: inset 3px 0 var(--brand);
   font-weight: 650;
 }
 
-@media (max-width: 760px) {
-  .workspace-sidebar {
-    margin: 12px var(--page-gutter) 0;
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 140px), 1fr));
-    padding: 10px;
-  }
-
-  .workspace-sidebar-brand {
-    display: none;
-  }
-
-  .workspace-subnav {
-    grid-column: 1 / -1;
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
-  }
-
-  .management-subnav {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr));
-    align-items: start;
-    gap: 12px;
-    margin-inline: 0;
-  }
-}
 </style>

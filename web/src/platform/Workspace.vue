@@ -7,7 +7,6 @@ import {
   type Announcement,
   type Site,
   portalTime,
-  productionMonitorSummary,
   siteCategories,
 } from "./portal";
 import PortalTasks from "./PortalTasks.vue";
@@ -19,9 +18,7 @@ import biolinkLogo from "./assets/biolink-logo.png";
 import dingtalkIcon from "./assets/dingtalk-site-icon.png";
 import { siteIconForHost } from "./siteIcons";
 const AnnouncementReader = defineAsyncComponent(() => import("./AnnouncementReader.vue"));
-const props = defineProps<{
-  applications: { code: string; name: string; icon: string }[];
-  layout: "cards" | "sidebar";
+defineProps<{
   /** 当前会话读取到的本人首页词设置。 */
   quotePreferences: HomeQuotePreferences | null;
 }>();
@@ -98,14 +95,6 @@ const greeting = computed(() => {
   const hour = Number(calendar.value.hour);
   return hour < 12 ? "上午好" : hour < 18 ? "下午好" : "晚上好";
 });
-const descriptions: Record<string, string> = {
-  drive: "共享资料，有序协作",
-  archive: "档案查询、审批与借还",
-  meetings: "预约会议室，处理参会邀请",
-  "data-intake": "数据源、映射与同步任务",
-  management: "组织、权限与运行维护",
-  "production-monitor": productionMonitorSummary,
-};
 /** 返回时直接显示本会话已加载的内容，并在后台获取最新数据。 */
 async function loadHome(activity = true) {
   today.value = new Date();
@@ -135,8 +124,7 @@ onDeactivated(() => window.removeEventListener("announcement-confirmed", confirm
 </script>
 <template>
   <div
-    class="platform-page-content workspace"
-    :class="layout === 'cards' ? 'workspace-with-cards' : 'workspace-with-sidebar'"
+    class="platform-page-content workspace workspace-with-sidebar"
   >
     <div class="workspace-intro">
       <section class="welcome" aria-labelledby="workspace-greeting">
@@ -155,31 +143,6 @@ onDeactivated(() => window.removeEventListener("announcement-confirmed", confirm
       <p v-if="error" class="form-error" role="alert">{{ error }}</p>
     </div>
 
-    <nav
-      v-if="props.layout === 'cards' && applications.length"
-      class="application-grid portal-applications"
-      aria-label="我的应用"
-    >
-      <component
-        :is="item.code === 'production-monitor' ? 'div' : 'a'"
-        v-for="item in applications"
-        :key="item.code"
-        class="application-card"
-        :data-module="item.code"
-        :href="item.code === 'production-monitor' ? undefined : '#/' + item.code"
-      >
-        <div class="application-copy">
-          <h2>
-            <span>{{ item.name }}</span>
-            <small v-if="item.code === 'production-monitor'" class="app-planned-tag">规划中</small>
-          </h2>
-          <p v-if="descriptions[item.code]">{{ descriptions[item.code] }}</p>
-        </div>
-        <span class="application-icon" aria-hidden="true"
-          ><Icon :name="item.icon" :size="22"
-        /></span>
-      </component>
-    </nav>
     <div class="portal-home-grid">
       <div class="workspace-column workspace-main-column">
         <div class="workspace-tasks"><PortalTasks compact /></div>
@@ -401,74 +364,6 @@ html[data-theme="watercolor"] .workspace .welcome {
   overflow-wrap: anywhere;
 }
 
-.workspace .portal-applications {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 11.2rem), 1fr));
-  gap: 12px;
-  max-width: none;
-  margin: 0;
-}
-.portal-applications .application-card {
-  --app-accent: var(--brand);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  min-width: 0;
-  min-height: 86px;
-  padding: 14px 16px;
-  border: 1px solid var(--line);
-  border-radius: 13px;
-  background: var(--surface);
-  box-shadow: var(--shadow-panel);
-  color: var(--ink);
-}
-.portal-applications .application-card h2 {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin: 0;
-  font-size: 1rem;
-  line-height: 1.45;
-}
-.app-planned-tag {
-  padding: 1px 6px;
-  border-radius: 99px;
-  background: color-mix(in srgb, var(--success) 13%, var(--surface));
-  color: var(--success);
-  font-size: .72rem;
-  font-weight: 600;
-  line-height: 1.4;
-}
-.portal-applications .application-card p { display: block; margin: 4px 0 0; font-size: .82rem; line-height: 1.5; }
-.application-copy { min-width: 0; overflow-wrap: anywhere; }
-.application-card[data-module="archive"] { --app-accent: #0284c7; }
-.application-card[data-module="meetings"] { --app-accent: #7666b7; }
-.application-card[data-module="data-intake"] { --app-accent: #6366d9; }
-.application-card[data-module="management"] { --app-accent: #bd720b; }
-.application-card[data-module="production-monitor"] {
-  --app-accent: var(--success);
-  background: linear-gradient(135deg, var(--surface) 38%, color-mix(in srgb, var(--success) 7%, var(--surface)));
-  border-color: color-mix(in srgb, var(--success) 32%, var(--line));
-  transform: none;
-  cursor: default;
-}
-.portal-applications a:is(:hover, :focus-visible) {
-  border-color: var(--brand);
-  background: color-mix(in srgb, var(--surface) 80%, var(--brand-soft));
-}
-.portal-applications .application-icon {
-  display: grid;
-  place-items: center;
-  flex: none;
-  width: 40px;
-  height: 40px;
-  border-radius: 10px;
-  background: color-mix(in srgb, var(--app-accent) 12%, var(--surface));
-  color: color-mix(in srgb, var(--app-accent) 80%, var(--ink));
-}
-
 /* 两列独立排列。待办与会议可随内容增长，无需给另一列预留相同的行高。 */
 .workspace .portal-home-grid {
   display: grid;
@@ -574,10 +469,6 @@ html[data-theme="watercolor"] .workspace .welcome {
 }
 @container workspace (max-width: 40rem) {
   .workspace-split { grid-template-columns: minmax(0, 1fr); }
-  .workspace .portal-applications { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-  .portal-applications .application-card { padding: 10px; min-height: 70px; }
-  .portal-applications .application-icon { width: 30px; height: 30px; }
-  .portal-applications .application-icon svg { width: 17px; height: 17px; }
 }
 </style>
 <style scoped src="./workspacePanels.css"></style>
