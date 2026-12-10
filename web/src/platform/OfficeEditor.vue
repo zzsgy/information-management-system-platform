@@ -200,7 +200,7 @@ onMounted(async () => {
         // 文档服务同步并不代表平台已有正式版本，两者分别提示。
         onDocumentStateChange: (event: { data: boolean }) => {
           synchronized.value = !event.data;
-          // 真正的编辑动作可续期，静默状态轮询不能让无人操作的登录永久有效。
+          // 仅实际编辑记为用户活动，静默状态轮询不计入。
           if (event.data && Date.now() - lastActivity >= 30000) {
             lastActivity = Date.now();
             void refresh(true);

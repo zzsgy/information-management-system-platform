@@ -362,10 +362,14 @@ class DriveLifecycleIntegrationTest {
         assertEquals("CLOSED",office.detail(staff,session).get("state"));assertEquals(3,db.count("SELECT count(*) FROM drive.document_version WHERE document_id=?",doc));
         assertEquals(staff.userId(),db.required("SELECT created_by FROM drive.document_version WHERE document_id=? AND version_no=3",doc).get("created_by"));
     }
-    /** 即使发起人仍在线，另一个参与者登录失效也使整个候选批次待确认。 */
-    @Test void officeParticipantExpiryStopsEditingBeforeFinalCallback()throws Exception {
+    /** 浏览器长时间闲置仍可协作，参与者重新登录撤销旧会话后候选文件须核对。 */
+    @Test void idleBrowserParticipantCanEditUntilPreviousLoginIsRevoked()throws Exception {
         UUID doc=officeDocument();access.grant(context(leader,"FOLDER",folder,"CREATE_GRANT",null),Sql.map("subjectId",staff.userId().toString(),"resourceType","DOCUMENT","resourceId",doc.toString(),"action","EDIT","effect","ALLOW","delegationId",delegation.toString(),"reason","多人登录失效验收"));staff=login(staffNo,password);
-        UUID session=openOffice(leader,doc);assertEquals(session,openOffice(staff,doc));db.update("UPDATE iam.session SET last_activity_at=CURRENT_TIMESTAMP-interval '31 minutes' WHERE id=?",staff.sessionId());
+        UUID session=openOffice(leader,doc);assertEquals(session,openOffice(staff,doc));
+        db.update("UPDATE iam.session SET issued_at=CURRENT_TIMESTAMP-interval '8 days',last_activity_at=CURRENT_TIMESTAMP-interval '7 days' WHERE id=?",staff.sessionId());
+        assertEquals("OPEN",office.detail(leader,session).get("state"));
+        assertEquals(staff.userId(),identity.background(staff.sessionId()).userId());
+        login(staffNo,password);
         assertEquals("UNKNOWN",office.detail(leader,session).get("state"));assertThrows(ApiFault.class,()->office.checkpoint(leader,session,UUID.randomUUID(),UUID.randomUUID()));
         assertEquals(0,callback(session,2,null,staff.userId()));assertEquals(1,db.count("SELECT count(*) FROM drive.document_version WHERE document_id=?",doc));
         var receipt=db.required("SELECT state,object_id FROM drive.save_receipt WHERE session_id=?",session);assertEquals("UNKNOWN",receipt.get("state"));assertNotNull(receipt.get("object_id"));

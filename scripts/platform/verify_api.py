@@ -136,10 +136,12 @@ class PlatformApiTests(unittest.TestCase):
 
     def test_01_anonymous_and_cookie_security(self):
         Client().call("GET", "/portal/home", expected=401)
-        user, client = self.create_user("cookie")
-        _, _, headers = client.login()
-        for marker in ("Secure", "HttpOnly", "SameSite=Strict", "Path=/"):
-            self.assertIn(marker, headers["Set-Cookie"])
+        _, result, headers = self.admin.login()
+        attributes = {value.strip().lower() for value in headers["Set-Cookie"].split(";")[1:]}
+        for marker in ("secure", "httponly", "samesite=strict", "path=/"):
+            self.assertIn(marker, attributes)
+        self.assertFalse(any(attr.startswith(("expires=", "max-age=")) for attr in attributes))
+        self.assertIsNone(result["data"]["sessionExpiresAt"])
         self.assertEqual(headers["Cache-Control"], "no-store")
 
     def test_02_unknown_fields_and_missing_csrf(self):
@@ -307,10 +309,11 @@ class PlatformApiTests(unittest.TestCase):
         self.assertTrue(any(row["action"] == "ASSIGN_ROLES" for row in events["data"]["items"]))
         self.admin.call("GET", "/admin/audit-events?" + params, expected=403)
 
-    def test_18_idle_expiry_and_polling_do_not_extend_session(self):
-        """只调整新建测试人员的时间，验证轮询、显式操作和超时三个分支。"""
-        user, client = self.create_user("idle")
-        identifier = str(uuid.UUID(user["id"]))
+    def test_18_browser_login_survives_idle_and_legacy_sessions_stay_expired(self):
+        """在隔离库回拨会话签发和活动时间，覆盖新旧会话及撤销。"""
+        client = self.admin
+        _, login, _ = client.login()
+        identifier = str(uuid.UUID(login["data"]["user"]["id"]))
         isolated_sql(f"UPDATE iam.session SET last_activity_at=CURRENT_TIMESTAMP-interval '2 minutes' WHERE user_id='{identifier}' AND revoked_at IS NULL")
         statement = f"SELECT last_activity_at FROM iam.session WHERE user_id='{identifier}' AND revoked_at IS NULL"
         before = isolated_sql(statement)
@@ -318,8 +321,23 @@ class PlatformApiTests(unittest.TestCase):
         self.assertEqual(isolated_sql(statement), before)
         client.call("GET", "/portal/home", headers={"X-User-Activity": "1"}, expected=200)
         self.assertNotEqual(isolated_sql(statement), before)
-        isolated_sql(f"UPDATE iam.session SET last_activity_at=CURRENT_TIMESTAMP-interval '31 minutes' WHERE user_id='{identifier}' AND revoked_at IS NULL")
-        client.call("GET", "/auth/me", expected=401)
+        active = f"user_id='{identifier}' AND revoked_at IS NULL"
+        isolated_sql(f"UPDATE iam.session SET issued_at=CURRENT_TIMESTAMP-interval '8 days', last_activity_at=CURRENT_TIMESTAMP-interval '7 days' WHERE {active}")
+        client.call("GET", "/auth/me", expected=200)
+        client.reauth(COLLECTION, "COLLECTION", "CREATE_USER")
+        try:
+            # 模拟升级前签发的有限会话，分别验证空闲和绝对期限。
+            isolated_sql(f"UPDATE iam.session SET expires_at=CURRENT_TIMESTAMP+interval '1 hour', last_activity_at=CURRENT_TIMESTAMP-interval '31 minutes' WHERE {active}")
+            client.call("GET", "/auth/me", expected=401)
+            isolated_sql(f"UPDATE iam.session SET last_activity_at=CURRENT_TIMESTAMP WHERE {active}")
+            client.call("GET", "/auth/me", expected=200)
+            isolated_sql(f"UPDATE iam.session SET expires_at=CURRENT_TIMESTAMP-interval '1 hour' WHERE {active}")
+            client.call("GET", "/auth/me", expected=401)
+            client.login()
+            client.call("POST", "/auth/logout", expected=200)
+            client.call("GET", "/auth/me", expected=401)
+        finally:
+            client.login()
 
     def test_19_database_rollback_cannot_restore_old_authorization(self):
         """模拟隔离账号授权代次回退，独立账本必须阻止重新登录取得旧权限。"""

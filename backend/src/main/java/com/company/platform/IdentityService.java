@@ -53,9 +53,9 @@ public class IdentityService {
         db.update("UPDATE iam.session SET revoked_at=CURRENT_TIMESTAMP WHERE user_id=? AND revoked_at IS NULL",userId);
         db.update("UPDATE iam.user_account SET session_version=session_version+1 WHERE id=?",userId);
         String token=Crypto.token(); UUID session=UUID.randomUUID();
-        db.update("INSERT INTO iam.session(id,user_id,token_hash,session_version,auth_version,last_activity_at,expires_at,client_summary) SELECT ?,id,?,session_version,auth_version,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP+interval '12 hours','{}'::jsonb FROM iam.user_account WHERE id=?",session,Crypto.hash(token),userId);
+        db.update("INSERT INTO iam.session(id,user_id,token_hash,session_version,auth_version,last_activity_at,client_summary) SELECT ?,id,?,session_version,auth_version,CURRENT_TIMESTAMP,'{}'::jsonb FROM iam.user_account WHERE id=?",session,Crypto.hash(token),userId);
         audit.event(userId,"PLATFORM","SESSION",session,"LOGIN","SUCCEEDED",request);
-        return Sql.map("token",token,"user",Sql.view(user,USER_FIELDS),"passwordSetupRequired",user.get("password_setup_required"),"csrfToken",csrf(token),"sessionExpiresAt",Instant.now().plusSeconds(43200).toString());
+        return Sql.map("token",token,"user",Sql.view(user,USER_FIELDS),"passwordSetupRequired",user.get("password_setup_required"),"csrfToken",csrf(token),"sessionExpiresAt",null);
     }
 
     /** 只匹配在用且已设密的唯一全名；重名时只能凭各自工号登录。 */
@@ -71,15 +71,15 @@ public class IdentityService {
     /** 全局目录安全水位仅作恢复防回退核验；正常请求为单行读取，禁止旧备份复活撤下内容。 */
     private void checkCatalogFence() {var row=db.required("SELECT id,catalog_epoch FROM platform_meta.instance");ledger.check((UUID)row.get("id"),((Number)row.get("catalog_epoch")).intValue());}
 
-    /** 请求鉴权始终读取当前用户和会话代次；后台轮询只读不续期。 */
+    /** 请求鉴权始终读取当前用户和会话代次；只读轮询不更新最近活动时间。 */
     public Actor authenticate(String token) {
         if (token==null || token.length()!=43) throw ApiFault.session();
-        var row=db.one("SELECT u.*,s.id AS session_id FROM iam.session s JOIN iam.user_account u ON u.id=s.user_id WHERE s.token_hash=? AND s.revoked_at IS NULL AND s.expires_at>CURRENT_TIMESTAMP AND s.last_activity_at>CURRENT_TIMESTAMP-interval '30 minutes' AND u.status='ACTIVE' AND s.session_version=u.session_version AND s.auth_version=u.auth_version",Crypto.hash(token));
+        var row=db.one("SELECT u.*,s.id AS session_id FROM iam.valid_login_session s JOIN iam.user_account u ON u.id=s.user_id WHERE s.token_hash=? AND u.status='ACTIVE' AND s.session_version=u.session_version AND s.auth_version=u.auth_version",Crypto.hash(token));
         return actor(row,csrf(token));
     }
-    /** 后台任务只复用其发起时的有效会话，不生成浏览器凭据，也不续期会话。 */
+    /** 后台任务只复用其发起时的有效会话，不生成浏览器凭据。 */
     public Actor background(UUID sessionId) {
-        var row=db.one("SELECT u.*,s.id AS session_id FROM iam.session s JOIN iam.user_account u ON u.id=s.user_id WHERE s.id=? AND s.revoked_at IS NULL AND s.expires_at>CURRENT_TIMESTAMP AND s.last_activity_at>CURRENT_TIMESTAMP-interval '30 minutes' AND u.status='ACTIVE' AND s.session_version=u.session_version AND s.auth_version=u.auth_version",sessionId);
+        var row=db.one("SELECT u.*,s.id AS session_id FROM iam.valid_login_session s JOIN iam.user_account u ON u.id=s.user_id WHERE s.id=? AND u.status='ACTIVE' AND s.session_version=u.session_version AND s.auth_version=u.auth_version",sessionId);
         return actor(row,"");
     }
     /** 浏览器和后台任务共享当前角色及拒绝优先逻辑，不能使用过期的角色快照。 */
@@ -109,12 +109,12 @@ public class IdentityService {
         }
         return new Actor(user,(UUID)row.get("session_id"),auth,setup,Sql.view(row,USER_FIELDS),roles,Set.copyOf(allow),csrfValue);
     }
-    /** 前端显式业务操作才续期；每三十秒最多落库一次，避免鼠标事件放大数据库写入。 */
+    /** 仅显式业务操作更新最近活动时间；每三十秒最多落库一次，避免鼠标事件放大数据库写入。 */
     public void activity(Actor actor) { db.update("UPDATE iam.session SET last_activity_at=CURRENT_TIMESTAMP WHERE id=? AND revoked_at IS NULL AND last_activity_at<CURRENT_TIMESTAMP-interval '30 seconds'",actor.sessionId()); }
     /** 管理命令在事务锁内重新检查会话，封闭读鉴权和写入间的撤权竞态。 */
     public void lockActor(Actor actor) {
         db.required("SELECT id FROM iam.user_account WHERE id=? FOR UPDATE",actor.userId());
-        if (db.count("SELECT count(*) FROM iam.session s JOIN iam.user_account u ON u.id=s.user_id WHERE s.id=? AND u.status='ACTIVE' AND u.auth_version=? AND u.auth_version=s.auth_version AND u.session_version=s.session_version AND s.revoked_at IS NULL AND s.expires_at>CURRENT_TIMESTAMP AND s.last_activity_at>CURRENT_TIMESTAMP-interval '30 minutes'",actor.sessionId(),actor.authVersion())!=1) throw ApiFault.session();
+        if (db.count("SELECT count(*) FROM iam.valid_login_session s JOIN iam.user_account u ON u.id=s.user_id WHERE s.id=? AND u.status='ACTIVE' AND u.auth_version=? AND u.auth_version=s.auth_version AND u.session_version=s.session_version",actor.sessionId(),actor.authVersion())!=1) throw ApiFault.session();
         ledger.check(actor.userId(),actor.authVersion());
     }
     /** 会话退出幂等；不撤销其他员工的会话。 */

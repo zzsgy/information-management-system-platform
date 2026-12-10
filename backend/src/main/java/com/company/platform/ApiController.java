@@ -28,7 +28,7 @@ public class ApiController {
     @PostMapping("/auth/login")
     public Map<String,Object> login(@RequestBody Map<String,Object> body,HttpServletRequest request,HttpServletResponse response) {
         var data=identity.login(body,requestId(request),request.getRemoteAddr()); String token=(String)data.remove("token");
-        response.addHeader("Set-Cookie",cookie(token,43200)); return ok(data,request);
+        response.addHeader("Set-Cookie",cookie(token,-1)); return ok(data,request);
     }
     /** API-IAM-002：幂等退出；清除服务端会话及当前浏览器 Cookie。 */
     @PostMapping("/auth/logout")
@@ -36,7 +36,7 @@ public class ApiController {
         identity.logout(HttpBoundary.cookie(request),requestId(request)); response.addHeader("Set-Cookie",cookie("",0));
         return ok(Sql.map("state","SUCCEEDED","operationId",requestId(request)),request);
     }
-    /** API-IAM-003：仅返回本人资料，不因为资料轮询延长空闲期限。 */
+    /** API-IAM-003：仅返回本人资料，资料轮询不计入显式用户活动。 */
     @GetMapping("/auth/me") public Map<String,Object> me(HttpServletRequest r) { return ok(actor(r).profile(),r); }
     /** API-IAM-004：临时会话只可设置本人密码，成功必须重新登录。 */
     @PutMapping("/auth/initial-password") public Map<String,Object> initialPassword(@RequestBody Map<String,Object> body,HttpServletRequest r,HttpServletResponse response) { var data=identity.password(actor(r),body,true,requestId(r)); response.addHeader("Set-Cookie",cookie("",0)); return ok(data,r); }
@@ -148,6 +148,6 @@ public class ApiController {
         }
         return Sql.map("code",code,"message",message,"data",data,"requestId",request,"timestamp",Instant.now().toString());
     }
-    /** Cookie 缺省安全标志不可由客户端或普通配置降级。 */
+    /** 登录时负值省略 Max-Age 和 Expires，退出时用零立即清除 Cookie。 */
     private String cookie(String token,int maxAge) { return ResponseCookie.from("IMS_SESSION",token).httpOnly(true).secure(true).sameSite("Strict").path("/").maxAge(maxAge).build().toString(); }
 }

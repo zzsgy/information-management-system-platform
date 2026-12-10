@@ -1,5 +1,6 @@
-import { test, expect, type Page } from "@playwright/test";
-import { readFileSync, mkdirSync } from "node:fs";
+import { test, expect, chromium, type Page } from "@playwright/test";
+import { readFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 
 /** 口令仅从用户专有配置读取，不出现在测试数据快照或日志里。 */
@@ -25,6 +26,40 @@ async function signIn(page: Page) {
     page.getByRole("heading", { name: /好，平台管理员/ }),
   ).toBeVisible();
 }
+
+test("同一浏览器跨标签页保留登录，正常退出 Edge 再打开须重新登录", async ({ baseURL }) => {
+  const userData = mkdtempSync(resolve(tmpdir(), "ims-browser-session-"));
+  const options = { channel: "msedge", headless: true, baseURL, ignoreHTTPSErrors: true };
+  try {
+    const browser = await chromium.launchPersistentContext(userData, options);
+    try {
+      const first = await browser.newPage();
+      await signIn(first);
+      const cookie = (await browser.cookies(baseURL)).find(item => item.name === "IMS_SESSION");
+      expect(cookie?.expires).toBe(-1);
+      const second = await browser.newPage();
+      await first.close();
+      await second.goto("/");
+      await expect(second.getByRole("heading", { name: /好，平台管理员/ })).toBeVisible();
+      await second.reload();
+      expect((await second.request.get("/api/v1/auth/me")).status()).toBe(200);
+    } finally {
+      await browser.close();
+    }
+    const reopened = await chromium.launchPersistentContext(userData, options);
+    try {
+      expect((await reopened.cookies(baseURL)).some(item => item.name === "IMS_SESSION")).toBe(false);
+      expect((await reopened.request.get("/api/v1/auth/me")).status()).toBe(401);
+      const page = await reopened.newPage();
+      await page.goto("/");
+      await expect(page.getByRole("button", { name: "登录工作台" })).toBeVisible();
+    } finally {
+      await reopened.close();
+    }
+  } finally {
+    rmSync(userData, { recursive: true, force: true, maxRetries: 4 });
+  }
+});
 
 /** 原生对话框的再验证走真实后端，取消和关闭都不能产生写入。 */
 async function verify(page: Page) {
