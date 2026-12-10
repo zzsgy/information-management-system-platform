@@ -147,6 +147,13 @@ public class CommunityPublishing {
                 """, id).get("channel");
     }
 
+    /** 详情点击才写入。共享锁与下架串行，唯一约束处理同一账号在多台设备同时打开。 */
+    @Transactional
+    public void recordView(Actor actor, UUID id) {
+        db.required("SELECT id FROM portal.community_content WHERE id=? AND kind='POST' AND parent_id IS NULL AND status='PUBLISHED' FOR SHARE", id);
+        db.update("INSERT INTO portal.community_post_view(post_id,user_id) VALUES(?,?) ON CONFLICT DO NOTHING", id, actor.userId());
+    }
+
     /** 登录员工设置特定表态的目标状态，网络重试不会导致重复计数。 */
     @Transactional
     public Map<String,Object> react(Actor actor, UUID post, String code, Map<String,Object> request) {

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import Icon from '../preview/PlatformIcon.vue';
 import { api, profile } from './api';
 import CommunityComposer from './CommunityComposer.vue';
@@ -15,7 +15,10 @@ const tabs = [
   { id: 'all', label: '综合热议' }, { id: 'anon', label: '只看匿名' },
   { id: 'real', label: '只看实名' }, { id: 'mine', label: '我的动态' },
 ] as const;
-const tab = ref<typeof tabs[number]['id']>('all'), channel = ref(''), search = ref('');
+const tab = ref<typeof tabs[number]['id']>('all'), channel = ref('');
+const search = defineModel<string>('search', { required: true });
+watch(search, scheduleSearch, { flush: 'sync' });
+defineExpose({ submitSearch: () => loadPosts() });
 /** 标签仅作用于其所属分类，切换大类时恢复浏览该分类的全部动态。 */
 const selectedTag = ref<CommunityTag | null>(null);
 function selectChannel(code: string) {
@@ -74,6 +77,11 @@ async function openPost(id: string) {
     const result = await api<ForumPost>('/community/posts/' + id);
     if (request !== generation) return;
     detail.value = result;
+    // 独立写入显式浏览；列表加载、表态后的数据刷新均不会产生点击。
+    if (result.kind === 'POST' && result.status === 'PUBLISHED') {
+      void api('/community/posts/' + id + '/view', {method: 'PUT'}, false)
+        .then(() => loadOverview()).catch(() => { /* 浏览统计失败时保留已打开的内容。 */ });
+    }
     await nextTick(); feedStart.value?.focus({ preventScroll: true }); feedStart.value?.scrollIntoView({ block: 'nearest' });
   } catch (e) { if (request === generation) error.value = (e as Error).message; }
   finally { if (request === generation) loading.value = false; }
@@ -109,12 +117,12 @@ onBeforeUnmount(() => { clearTimeout(searchTimer); ++generation; ++overviewGener
       </aside>
       <div class="forum-center">
         <CommunityComposer @published="published"/>
-        <form role="search" class="forum-search" @submit.prevent="loadPosts()"><Icon name="search" :size="17"/><input v-model="search" type="search" maxlength="100" aria-label="搜索社区动态" placeholder="搜索同事圈动态" @input="scheduleSearch"/></form>
         <p v-if="notice" class="forum-success" role="status">{{ notice }}<button type="button" class="forum-text" aria-label="关闭提示" @click="notice = ''"><Icon name="close" :size="14"/></button></p>
         <div ref="feedStart" tabindex="-1" class="forum-feed-nav">
           <nav v-if="!detail" class="forum-feed-tabs" aria-label="动态筛选">
             <button v-for="t in tabs" :key="t.id" type="button" :aria-pressed="tab === t.id" @click="tab = t.id; loadPosts()">{{ t.label }}</button>
           </nav>
+          <a v-else-if="props.postId" class="forum-text" href="#/community">← 返回动态列表</a>
           <button v-else type="button" class="forum-text" @click="loadPosts(page)">← 返回动态列表</button>
         </div>
         <CommunityTagFilters v-if="channel && !detail" :key="channel" :channel="channel" :selected="selectedTag" @select="selectTag"/>
@@ -137,14 +145,16 @@ onBeforeUnmount(() => { clearTimeout(searchTimer); ++generation; ++overviewGener
       <aside class="forum-right">
         <section class="forum-card forum-section">
           <h2>我的社区双身份</h2>
+          <div class="forum-identities">
           <div class="forum-id"><span class="forum-id-icon"><Icon name="user" :size="18"/></span><div><strong>{{ profile?.user.name }}</strong><small>实名身份</small></div></div>
           <div class="forum-id forum-id-anon"><span class="forum-id-icon">🎭</span><div><strong>匿名马甲</strong><small>每条发言独立分配</small></div></div>
+          </div>
         </section>
         <p v-if="overviewError" role="alert" class="form-error">{{ overviewError }} <button class="forum-text" @click="loadOverview">重试</button></p>
-        <section class="forum-card forum-section"><h2><span aria-hidden="true">🔥</span> 热议吃瓜榜</h2>
+        <section class="forum-card forum-section"><h2><span aria-hidden="true">🔥</span> 热议吃瓜榜 <small class="forum-period">近 30 天</small></h2>
           <ol v-if="overview?.hot.length" class="forum-ranking"><li v-for="(p, index) in overview.hot" :key="p.id">
-            <button @click="openPost(p.id)"><b>{{ index + 1 }}</b><span>{{ p.title }}</span><small>{{ p.heat }}</small></button>
-          </li></ol><p v-else-if="overview" class="forum-side-empty">暂无热议动态</p>
+            <button @click="openPost(p.id)"><b>{{ index + 1 }}</b><span>{{ p.title }}</span><small :title="'热度 ' + p.heat">{{ p.heat }}</small></button>
+          </li></ol><p v-else-if="overview" class="forum-side-empty">近 30 天暂无热议动态</p>
         </section>
         <section class="forum-card forum-section"><h2><span aria-hidden="true">📣</span> 建议回音壁</h2>
           <button v-for="p in overview?.echo" :key="p.id" type="button" class="forum-echo" @click="openPost(p.id)">

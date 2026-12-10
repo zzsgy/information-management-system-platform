@@ -4,13 +4,13 @@ import CommunityEmojiPicker from './CommunityEmojiPicker.vue';
 import CommunityTagPicker from './CommunityTagPicker.vue';
 import { favoriteImages, favoriteImageSource } from './communityFavorites';
 import Icon from '../preview/PlatformIcon.vue';
-import { api, ApiError, profile } from './api';
+import { api, ApiError } from './api';
 import { channels, type ForumReceipt } from './community';
 
 /** 发布成功后由父级刷新动态与话题统计。 */
 const emit = defineEmits<{ published: [receipt: ForumReceipt] }>();
 /** 当前草稿归属话题、展示身份与文字。 */
-const category = ref(''), anonymous = ref(false), title = ref(''), body = ref('');
+const category = ref(''), title = ref(''), body = ref('');
 /** 发布分类和标签由作者明确选择，独立于当前浏览筛选。 */
 const tags = ref<string[]>([]), categoryField = ref<HTMLSelectElement>(), tagPicker = ref<InstanceType<typeof CommunityTagPicker>>();
 /** 表情选择及正文插入位置。 */
@@ -54,7 +54,10 @@ async function pickImage() {
   finally { reading.value = false; }
 }
 /** 以当前草稿提交；仅在服务器确认成功时重置。 */
-async function submit() {
+async function submit(event: SubmitEvent) {
+  const sender = event.submitter;
+  if (!(sender instanceof HTMLButtonElement) || !['anon','real'].includes(sender.value)) return;
+  const anonymous = sender.value === 'anon';
   if (busy.value || reading.value) return;
   error.value = '';
   if (!category.value) { error.value = '请选择发布分类。'; categoryField.value?.focus(); return; }
@@ -63,7 +66,7 @@ async function submit() {
     error.value = '请写下想分享的内容，或添加一张图片。'; editor.value?.focus(); return;
   }
   const json = JSON.stringify({
-    channel: category.value, tags: tags.value, title: title.value.trim(), body: body.value.trim(), anonymous: anonymous.value,
+    channel: category.value, tags: tags.value, title: title.value.trim(), body: body.value.trim(), anonymous,
     ...(image.value ? { image: image.value } : {}), ...(favoriteImageId.value ? { favoriteImageId: favoriteImageId.value } : {}),
   });
   if (attempt?.json !== json) attempt = { json, id: crypto.randomUUID() };
@@ -85,14 +88,7 @@ async function submit() {
   <form class="forum-card forum-composer" aria-label="发布社区动态" @submit.prevent="submit">
     <fieldset :disabled="busy || reading">
       <legend class="forum-sr">发布动态</legend>
-      <div class="forum-composer-top">
-        <div class="forum-segment" aria-label="发布身份">
-          <button type="button" :aria-pressed="!anonymous" @click="anonymous = false"><Icon name="user" :size="16"/>实名发布</button>
-          <button type="button" :aria-pressed="anonymous" @click="anonymous = true"><span aria-hidden="true">🎭</span>匿名马甲</button>
-        </div>
-        <span class="forum-byline">{{ anonymous ? '发布时分配新马甲' : profile?.user.name }}</span>
-      </div>
-      <input v-model="title" class="forum-title-input" aria-label="动态标题（选填）" maxlength="120" placeholder="标题（选填）" />
+      <input v-model="title" @keydown.enter.prevent class="forum-title-input" aria-label="动态标题（选填）" maxlength="120" placeholder="标题（选填）" />
       <textarea ref="editor" v-model="body" class="forum-body-input" aria-label="动态正文" rows="3" maxlength="3000" placeholder="分享茶水间的新鲜事、工作中的发现，或向同事请教一个问题…" />
       <div v-if="image || favoriteImageId" class="forum-preview">
         <img :src="image || favoriteImageSource(favoriteImageId)" alt="待发布图片预览" />
@@ -114,7 +110,8 @@ async function submit() {
           <input ref="fileInput" hidden type="file" accept="image/png,image/jpeg" @change="pickImage"/>
           <button type="button" class="forum-tool" @click="fileInput?.click()"><Icon name="upload" :size="15"/>图片</button>
         </div>
-        <button type="submit" class="primary forum-publish">{{ busy ? '正在提交…' : '发布动态' }}<Icon name="arrow" :size="15"/></button>
+        <div class="forum-send-actions"><button type="submit" class="secondary" value="anon">匿名发布</button>
+          <button type="submit" class="primary" value="real">实名发布</button></div>
       </div>
       <CommunityEmojiPicker v-if="picking" :editor="editor" :trigger="emojiTrigger" @close="picking = false"
         @image="id => { favoriteImageId = id; image = ''; imageName = '' }"/>

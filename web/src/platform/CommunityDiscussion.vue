@@ -12,7 +12,7 @@ import { forumStatuses, type ForumPost, type ForumComment, type ForumPage, type 
 const props = withDefaults(defineProps<{ post: ForumPost; active?: boolean }>(), { active: true });
 const emit = defineEmits<{ updated: [post: ForumPost] }>();
 /** 每篇动态独立保存评论编辑身份及草稿。 */
-const anonymous = ref(false), draft = ref('');
+const draft = ref('');
 /** 评论可附一张本人收藏图，文字和图片均由服务端共同审核。 */
 const favoriteImageId = ref('');
 /** 其他编辑器移除同一收藏时，当前草稿一起清除失效的图片引用。 */
@@ -48,10 +48,13 @@ async function refreshPost() {
   emit('updated', latest);
 }
 /** 提交独立身份的评论，服务端决定审核状态与新马甲。 */
-async function comment() {
+async function comment(event: SubmitEvent) {
+  const sender = event.submitter;
+  if (!(sender instanceof HTMLButtonElement) || !['anon','real'].includes(sender.value)) return;
+  const anonymous = sender.value === 'anon';
   if (busy.value || (!draft.value.trim() && !favoriteImageId.value)) return;
   error.value = ''; notice.value = ''; busy.value = true;
-  const json = JSON.stringify({ body: draft.value.trim(), anonymous: anonymous.value,
+  const json = JSON.stringify({ body: draft.value.trim(), anonymous,
     ...(favoriteImageId.value ? { favoriteImageId: favoriteImageId.value } : {}) });
   if (attempt?.json !== json) attempt = { json, id: crypto.randomUUID() };
   try {
@@ -59,7 +62,7 @@ async function comment() {
       method: 'POST', headers: { 'X-Operation-Id': attempt.id }, body: json,
     });
     notice.value = result.status === 'PENDING' ? '含图评论已提交审核，通过后其他同事即可看到。'
-      : anonymous.value ? `已使用马甲「${result.displayName}」发表评论。` : '评论已发布。';
+      : anonymous ? `已使用马甲「${result.displayName}」发表评论。` : '评论已发布。';
     draft.value = ''; favoriteImageId.value = ''; attempt = undefined; picking.value = false;
     await Promise.all([loadComments(1), refreshPost()]);
   } catch (e) {
@@ -98,9 +101,11 @@ watch(() => props.active, open => { if (open) void loadComments(1); else picking
         <div class="forum-line">
           <div class="forum-inline">
             <button ref="emojiTrigger" class="forum-tool" type="button" :aria-expanded="picking" :disabled="busy" @click="picking = !picking">😊 表情</button>
-            <label class="forum-anon-toggle"><input v-model="anonymous" type="checkbox" :disabled="busy"/><span>匿名评论</span></label>
           </div>
-          <button class="primary" type="submit" :disabled="busy || (!draft.trim() && !favoriteImageId)">发表评论</button>
+          <div class="forum-send-actions">
+            <button type="submit" class="secondary" value="anon" :disabled="busy || (!draft.trim() && !favoriteImageId)">匿名评论</button>
+            <button type="submit" class="primary" value="real" :disabled="busy || (!draft.trim() && !favoriteImageId)">实名评论</button>
+          </div>
         </div>
         <CommunityEmojiPicker v-if="picking && !busy" :editor="editor" :trigger="emojiTrigger" @close="picking = false" @image="id => favoriteImageId = id"/>
       </form>

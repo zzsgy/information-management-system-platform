@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, ref } from "vue";
 import Icon from "../preview/PlatformIcon.vue";
 import CommunityForum from "./CommunityForum.vue";
 import CommunityLibrary from "./CommunityLibrary.vue";
@@ -8,6 +8,9 @@ import "./blogEditor.css";
 
 /** 三个版面共用平台入口，哈希参数保留工作台返回、浏览器后退及文章直达能力。 */
 const props = defineProps<{ route: string }>();
+/** 搜索值随同事圈筛选同步，回车时立即读取第一页。 */
+const search = ref("");
+const forum = ref<InstanceType<typeof CommunityForum>>();
 const params = computed(() => new URLSearchParams(props.route.split("?")[1]));
 const sections = [
   { id: "forum", label: "同事圈", icon: "message" },
@@ -32,6 +35,9 @@ const detailId = computed(
           <h1>百林社区</h1>
         </div>
       </div>
+      <form v-if="section.id === 'forum'" role="search" class="forum-search" @submit.prevent="forum?.submitSearch()">
+        <Icon name="search" :size="17" /><input v-model="search" type="search" maxlength="100" aria-label="搜索社区动态" placeholder="搜索同事圈动态" />
+      </form>
       <nav aria-label="百林社区版面" class="hub-tabs">
         <a
           v-for="s in sections"
@@ -46,7 +52,7 @@ const detailId = computed(
       </nav>
     </header>
     <KeepAlive
-      ><CommunityForum v-if="section.id === 'forum'" :post-id="params.get('post') || ''" />
+      ><CommunityForum ref="forum" v-model:search="search" v-if="section.id === 'forum'" :post-id="params.get('post') || ''" />
       <CommunityLibrary
         v-else
         :key="section.id"

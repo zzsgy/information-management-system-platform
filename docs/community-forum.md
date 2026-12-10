@@ -39,7 +39,7 @@
 
 | 员工操作 | 路径与方法 |
 | --- | --- |
-| 频道计数、近 24 小时热议、已办结建议 | `GET /community/overview` |
+| 频道计数、滚动 30 天热议、已办结建议 | `GET /community/overview` |
 | 获取所选分类的公开标签 | `GET /community/tags`，必填 `channel`，可选 `q`、`page`、`pageSize` |
 | 按分类、标签、身份、关键词或本人参与情况分页 | `GET /community/posts`，支持 `channel`、`tagId`、`identity`、`scope`、`q`、`page`、`pageSize` |
 | 发帖、读取帖子 | `POST /community/posts`、`GET /community/posts/{id}` |
@@ -76,6 +76,8 @@
 工作台「百林社区」按发布时间展示三个版面最近的十条公开内容，历史投票去重，点击标题直达详情。已公开博客的评论使用同事圈的评论接口、马甲、表情收藏与审核规则。
 
 博客支持 Markdown 工具栏、主题文字颜色、动态表情及上传或粘贴 PNG/JPEG 图片。每篇最多六张，每张最大 2 MiB。保存工作稿时随正文提交 `imageKeys` 和本次新增的 `images`（每项为 `id` 和 Base64 `data`）。V100 按文章独立存储图片，工作稿和送审版本分别保留引用。作者从 `/community/blogs/{id}/draft/images/{key}` 读取工作稿图片，读者从 `/community/blogs/{id}/images/{key}` 读取已公开图片，审核人员从 `/admin/community/blogs/{id}/images/{key}` 读取送审图片。
+
+热议吃瓜榜取最近 30 天热度最高的五篇公开同事圈主帖。每条公开评论 3 分，每个当前有效表态、每人一张选票各 2 分；员工显式打开详情时调用 `PUT /community/posts/{id}/view`，同一账号对同一帖按北京时间每天计 1 分。新发布的主帖可以零分入榜，同分按发帖时间从新到旧排列。V101 启用浏览统计，既有评论、表态和投票按原时间参与排名。
 
 ## 数据库与验收
 

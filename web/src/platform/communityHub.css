@@ -7,6 +7,13 @@
   margin-inline: auto;
   color: var(--ink);
 }
+.hub-header:has(.forum-search) { display: grid; grid-template-columns: minmax(0,1fr) minmax(12rem,min(32%,24rem)) minmax(0,1fr); }
+.hub-header .forum-search { width: 100%; }
+.hub-header .hub-tabs { justify-self: end; }
+@media (max-width: 850px) {
+  .hub-header:has(.forum-search) { grid-template-columns: minmax(0,1fr); gap: 10px; }
+  .hub-header:has(.forum-search) .hub-tabs { justify-self: stretch; }
+}
 .hub-header h1 {
   font-size: clamp(20px, 2vw, 26px);
   margin: 0;

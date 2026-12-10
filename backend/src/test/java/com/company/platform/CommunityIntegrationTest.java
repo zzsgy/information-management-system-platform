@@ -123,6 +123,39 @@ class CommunityIntegrationTest {
         assertEquals(400,request(reader,"/community/polls/"+fixed+"/ballot","PUT",Map.of("optionIds",selected),Map.of()).statusCode());
     }
 
+    /** 无当日活动的旧帖仍可凭月内互动入榜；去重、窗口边界与下架均由数据库验证。 */
+    @Test void monthlyRankingCountsExplicitDailyViewsAndPublicInteractions() throws Exception {
+        String id=ok(submit(posts,post("月榜验收"))).path("id").asString(), path=posts+"/"+id+"/view";
+        UUID postId=UUID.fromString(id);
+        db.update("UPDATE portal.community_content SET created_at=now()-interval '40 days' WHERE id=?",postId);
+        assertEquals(401,request(null,path,"PUT",null,Map.of()).statusCode());
+        ok(request(reader,path,"PUT",null,Map.of()));
+        ok(request(reader,path,"PUT",null,Map.of()));
+        ok(request(author,path,"PUT",null,Map.of()));
+        assertEquals(2,db.count("SELECT count(*) FROM portal.community_post_view WHERE post_id=?",postId));
+        // 将这些浏览移至昨天，验证同账号次日可以再次计数。
+        db.update("UPDATE portal.community_post_view SET viewed_at=now()-interval '1 day' WHERE post_id=?",postId);
+        ok(request(reader,path,"PUT",null,Map.of()));
+        assertEquals(3,db.count("SELECT count(*) FROM portal.community_post_view WHERE post_id=?",postId));
+        db.update("UPDATE portal.community_post_view SET viewed_at=now()-interval '40 days' WHERE post_id=? AND user_id=?",postId,author.id());
+        int previousPeak=read(reader,"/community/overview").path("hot").path(0).path("heat").asInt(0);
+        int comments=previousPeak/3+2;
+        db.update("""
+                INSERT INTO portal.community_content(id,parent_id,author_id,channel,display_name,anonymous,body,status,created_at,operation_id,request_digest)
+                SELECT gen_random_uuid(),?,?,'IDEAS','月榜验收',false,'评论','PUBLISHED',now()-interval '15 days',gen_random_uuid(),repeat('a',64)
+                FROM generate_series(1,?)
+                """,postId,reader.id(),comments);
+        var hot=read(reader,"/community/overview").path("hot");
+        assertTrue(hot.size()<=5);
+        assertEquals(id,hot.get(0).path("id").asString());
+        assertEquals(comments*3+2,hot.get(0).path("heat").asInt());
+        db.update("UPDATE portal.community_post_view SET viewed_at=viewed_at-interval '2 days' WHERE post_id=?",postId);
+        assertEquals(id,read(reader,"/community/overview").path("hot").get(0).path("id").asString());
+        db.update("UPDATE portal.community_content SET status='HIDDEN' WHERE id=?",postId);
+        assertFalse(read(reader,"/community/overview").path("hot").toString().contains(id));
+        assertEquals(404,request(reader,path,"PUT",null,Map.of()).statusCode());
+    }
+
     /** 私有草稿跨版本修改，提交的长篇 Markdown 经管理员审核后才可读取。 */
     @Test void blogDraftsStayPrivateAndRevisionsUseModeration() throws Exception {
         String id=UUID.randomUUID().toString(),path="/community/blogs/"+id+"/draft";

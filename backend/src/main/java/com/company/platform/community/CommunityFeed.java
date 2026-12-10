@@ -127,7 +127,7 @@ public class CommunityFeed {
         return db.rows(statement + " ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?", args.toArray());
     }
 
-    /** 广场侧栏：所有频道的真实计数，近 24 小时的热议及最近办结的公开建议。 */
+    /** 广场侧栏：所有频道的真实计数，最近 30 天按评论、表态、选票和浏览综合排序的热议及最近办结的公开建议。 */
     public Map<String,Object> overview() {
         var counts = db.rows("""
                 SELECT channel,count(*) AS count FROM portal.community_content
@@ -136,13 +136,14 @@ public class CommunityFeed {
         var channels = Arrays.stream(CommunityPublishing.CHANNELS)
                 .map(code -> Sql.map("code", code, "count", counts.getOrDefault(code, 0))).toList();
         var hot = db.rows("""
-                WITH activity AS (
-                    SELECT coalesce(parent_id,id) AS post_id FROM portal.community_content
-                    WHERE status='PUBLISHED' AND created_at>=CURRENT_TIMESTAMP-INTERVAL '24 hours'
-                    UNION ALL SELECT post_id FROM portal.community_vote WHERE created_at>=CURRENT_TIMESTAMP-INTERVAL '24 hours'
-                    UNION ALL SELECT post_id FROM portal.community_reaction WHERE created_at>=CURRENT_TIMESTAMP-INTERVAL '24 hours'
+                WITH period AS (SELECT CURRENT_TIMESTAMP - INTERVAL '720 hours' AS since), activity(post_id,points) AS (
+                    SELECT coalesce(parent_id,id), CASE WHEN parent_id IS NULL THEN 0 ELSE 3 END
+                    FROM portal.community_content, period WHERE status='PUBLISHED' AND created_at>=since
+                    UNION ALL SELECT post_id,2 FROM portal.community_reaction, period WHERE created_at>=since
+                    UNION ALL SELECT post_id,2 FROM portal.community_vote, period WHERE created_at>=since GROUP BY post_id,user_id
+                    UNION ALL SELECT post_id,1 FROM portal.community_post_view, period WHERE viewed_at>=since
                 )
-                SELECT p.id,p.channel,p.title,count(*) AS heat FROM activity a JOIN portal.community_content p ON p.id=a.post_id
+                SELECT p.id,p.channel,p.title,sum(a.points) AS heat FROM activity a JOIN portal.community_content p ON p.id=a.post_id
                 WHERE p.parent_id IS NULL AND p.kind='POST' AND p.status='PUBLISHED'
                 GROUP BY p.id ORDER BY heat DESC,p.created_at DESC,p.id DESC LIMIT 5
                 """);

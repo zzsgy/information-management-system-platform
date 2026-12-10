@@ -156,7 +156,7 @@
   overscroll-behavior-y: contain;
 }
 .office-site-links {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 5px 7px;
 }
 .office-site-links a {
@@ -196,5 +196,6 @@
   .portal-site, .office-site-links a { gap: 5px; }
 }
 @container shortcuts (max-width: 16rem) {
-  .portal-site-grid, .office-site-links { grid-template-columns: minmax(0, 1fr); }
+  .portal-site-grid { grid-template-columns: minmax(0, 1fr); }
+  .office-site-links { grid-template-columns: repeat(2,minmax(0,1fr)); }
 }

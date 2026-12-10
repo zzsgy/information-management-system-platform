@@ -32,7 +32,7 @@ public class CommunityController {
         return ok(tags.published(query), request);
     }
 
-    /** 读取公开内容的频道计数、24 小时热议与已办结建议。 */
+    /** 读取公开内容的频道计数、最近 30 天热议与已办结建议。 */
     @GetMapping("/overview")
     public Map<String,Object> overview(HttpServletRequest request) {
         return ok(feed.overview(), request);
@@ -48,6 +48,13 @@ public class CommunityController {
     @GetMapping("/posts/{id}")
     public Map<String,Object> post(@PathVariable String id, HttpServletRequest request) {
         return ok(feed.post(actor(request), Inputs.uuid(id)), request);
+    }
+
+    /** 员工显式打开已公开同事圈主帖时记一次浏览，同日重复调用幂等；不可见时返回 404。 */
+    @PutMapping("/posts/{id}/view")
+    public Map<String,Object> recordView(@PathVariable UUID id, HttpServletRequest request) {
+        publishing.recordView(actor(request), id);
+        return ok(Map.of(), request);
     }
 
     /** 创建主帖须选择分类和一至三个标签；受限词返回 422，图片先待审，同一操作号可重试。 */

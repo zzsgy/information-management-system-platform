@@ -40,7 +40,7 @@ async function participate(path: string, data: object) {
       <span class="forum-avatar" :class="{ 'is-anon': post.anonymous }" aria-hidden="true">{{ post.anonymous ? '🎭' : post.displayName.slice(-1) }}</span>
       <div class="forum-person">
         <strong>{{ post.displayName }}</strong>
-        <small>{{ post.anonymous ? '匿名马甲' : (post.departmentName || '实名动态') }}<span class="forum-dot">·</span><time :datetime="post.createdAt">{{ portalTime(post.createdAt) }}</time></small>
+        <small>{{ post.anonymous ? '匿名马甲' : (post.departmentName || '实名动态') }}<span class="forum-dot">·</span><a v-if="!inPolls && published" :href="'#/community?post='+post.id" aria-label="打开动态详情"><time :datetime="post.createdAt">{{ portalTime(post.createdAt) }}</time></a><time v-else :datetime="post.createdAt">{{ portalTime(post.createdAt) }}</time></small>
       </div>
       <span class="forum-topic-badge">{{ post.kind==='POLL'?'社区投票':topic?.icon+' '+topic?.name }}</span>
     </header>
