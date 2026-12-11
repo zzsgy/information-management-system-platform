@@ -45,6 +45,7 @@ export function nodeWorkshop(location: string) {
 }
 /** 批次概览中的当前进度。公司批号标签与内部主键分开使用。 */
 export interface ProductionBatch {
+  /** 由平台导入供现场试用的示例批次。 */ isSample: boolean;
   /** 管理员选定并核对的全检原记录主键。 */ qcSubmissionId: string | null;
   /** 当前环节归类。 */ stage: ProductionStage;
   /** 已登记在全检节点的结果与原报告编号。 */ qcResult: string | null;
@@ -63,6 +64,7 @@ export interface ProductionBatch {
 }
 /** 设备在触发时的记录；未核实关联的报警可以不带批号。 */
 export interface ProductionAlarm {
+  /** 导入的模拟报警，或后续登记在试用批次上的报警。 */ sampleAlarm: boolean;
   /** 报警记录主键。 */ id: string;
   /** 关联的批次主键，共用设备可以暂空。 */ batchId: string | null;
   /** 报警归属车间。 */ workshop: string;

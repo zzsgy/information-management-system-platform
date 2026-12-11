@@ -28,12 +28,13 @@ public class Production {
         JOIN portal.production_route r ON r.code=b.route_code
         JOIN portal.production_node n ON n.route_code=b.route_code AND n.key=b.node_key
         """;
-    private static final String BATCH_FIELDS="id,workshop,route_code,product_name,batch_no,node_key,node_name,location,stage,equipment,version,created_at,updated_at,qc_result,qc_document_no,qc_submission_id";
+    private static final String BATCH_FIELDS="id,workshop,route_code,product_name,batch_no,node_key,node_name,location,stage,equipment,version,created_at,updated_at,qc_result,qc_document_no,qc_submission_id,is_sample";
     private static final String ALARM_SQL="""
-        SELECT a.*,b.batch_no,b.product_name,(a.resolved_at IS NULL) AS active FROM portal.production_alarm a
+        SELECT a.*,b.batch_no,b.product_name,(a.resolved_at IS NULL) AS active,
+               (a.is_sample OR coalesce(b.is_sample,false)) AS sample_alarm FROM portal.production_alarm a
         LEFT JOIN portal.production_batch b ON b.id=a.batch_id
         """;
-    private static final String ALARM_FIELDS="id,batch_id,workshop,batch_no,product_name,node_name,equipment,instrument,value,limit_value,unit,direction,active,occurred_at,resolved_at";
+    private static final String ALARM_FIELDS="id,batch_id,workshop,batch_no,product_name,node_name,equipment,instrument,value,limit_value,unit,direction,active,occurred_at,resolved_at,sample_alarm";
 
     /** 管理人员可查看停用项；其他有生产查看权的人员只获得启用设备供选择。 */
     @Transactional(readOnly=true)

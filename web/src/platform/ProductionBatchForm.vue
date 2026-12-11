@@ -207,6 +207,18 @@ async function download(item: ProductionSubmission) {
         </li>
       </ol>
     </details>
+    <section v-if="batch.alarms.length" aria-label="本批次报警">
+      <h3>本批次报警</h3>
+      <article v-for="alarm in batch.alarms" :key="alarm.id" class="pr-record">
+        <div>
+          <strong>{{ alarm.sampleAlarm ? "模拟报警 · " : "" }}{{ alarm.equipment }} · {{ alarm.instrument }}</strong>
+          <span :class="alarm.active ? 'pr-warn' : 'muted'">{{ alarm.active ? "未恢复" : "已恢复" }}</span>
+        </div>
+        <p>{{ alarm.workshop }} · {{ alarm.nodeName }} · 触发 {{ alarm.value }} {{ alarm.unit }} /
+          {{ alarm.direction === "HIGH" ? "上限" : "下限" }} {{ alarm.limitValue }} {{ alarm.unit }}</p>
+        <small>发生于 {{ dateTime(alarm.occurredAt) }}<template v-if="alarm.resolvedAt"> · 恢复于 {{ dateTime(alarm.resolvedAt) }}</template></small>
+      </article>
+    </section>
     <form v-if="admin" class="pr-form" @submit.prevent="updateNode">
       <h3>维护批次进度</h3>
       <fieldset class="pr-fieldset" :disabled="busy">

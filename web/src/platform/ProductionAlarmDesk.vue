@@ -177,7 +177,7 @@ async function resolveAlarm(item: ProductionAlarm) {
     />
     <article v-for="item in alarms" :key="item.id" class="pr-record">
       <div>
-        <strong>{{ item.equipment }} · {{ item.instrument }}</strong
+        <strong>{{ item.sampleAlarm ? "模拟报警 · " : "" }}{{ item.equipment }} · {{ item.instrument }}</strong
         ><span :class="item.active ? 'pr-warn' : 'muted'">{{
           item.active ? "未恢复" : "已恢复"
         }}</span>

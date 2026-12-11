@@ -52,6 +52,7 @@ public class PlatformSetup {
             db.update("INSERT INTO iam.user_account(id,employee_no,name,department_id,company_email,password_hash,password_setup_required,it_shared_account) VALUES(?,?,?,?,?,?,false,true)",user,employeeNo,name,department,email.toLowerCase(Locale.ROOT),Crypto.password(password));
             seed(db,user);
             db.rows("SELECT iam.install_production_roles(?)",user);
+            db.rows("SELECT portal.install_production_trial_batches(?)",user);
             db.rows("SELECT iam.install_business_roles(?)",user);
             for (String module:List.of("PLATFORM","DRIVE")) {
                 var role=db.required("SELECT id,code FROM iam.role WHERE module=? AND code='IT_ADMIN'",module);

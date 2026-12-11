@@ -63,6 +63,9 @@ const alarms = computed(() => {
 const affected = computed(
   () => new Set(alarms.value.flatMap((a) => (a.batchId ? [a.batchId] : []))),
 );
+/** 数量跟随车间和产品筛选，与上方经营指标采用同一统计范围。 */
+const sampleBatches = computed(() => filtered.value.filter((b) => b.isSample).length);
+const sampleAlarms = computed(() => alarms.value.filter((a) => a.sampleAlarm).length);
 const visible = computed(() =>
   filtered.value.filter(
     (b) =>
@@ -310,6 +313,9 @@ onUnmounted(() => {
           </select></label
         >
       </div>
+      <p v-if="sampleBatches || sampleAlarms" class="board-note">
+        当前统计含试用数据：{{ sampleBatches }} 批，{{ sampleAlarms }} 条未恢复报警。
+      </p>
       <div class="metrics">
         <button
           v-for="m in kpis"
@@ -396,7 +402,7 @@ onUnmounted(() => {
               :key="a.id"
               @click="show(a.batchId, a.id)"
             >
-              <strong>{{ a.equipment }} · {{ a.instrument }}</strong
+              <strong>{{ a.sampleAlarm ? "模拟报警 · " : "" }}{{ a.equipment }} · {{ a.instrument }}</strong
               ><span
                 >{{ a.workshop }} · {{ a.batchNo || "批号待核对" }} ·
                 {{ a.nodeName || "工序待核对" }}</span
@@ -480,7 +486,7 @@ onUnmounted(() => {
         <h3>{{ current ? "关联报警" : "报警记录" }}</h3>
         <div v-for="a in records" :key="a.id" class="alarm-card">
           <b
-            >{{ a.equipment }} · {{ a.instrument }} ·
+            >{{ a.sampleAlarm ? "模拟报警 · " : "" }}{{ a.equipment }} · {{ a.instrument }} ·
             {{ a.active ? "未恢复" : "已恢复" }}</b
           >
           <p>

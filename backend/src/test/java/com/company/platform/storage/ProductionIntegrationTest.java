@@ -82,6 +82,38 @@ class ProductionIntegrationTest {
         return (UUID)production.submit(actor,key(),key(),id,Sql.map("nodeKey",node,"documentType","现场单据","documentNo",number,"result",result,"uploadId",upload)).get("id");
     }
     private Map<String,Object> node(UUID id,String key){return Map.of("nodeKey",key,"equipment","","version",production.detail(admin,id).get("version"));}
+    /** 生产中心和经营大屏读取同一套样本。重新调用导入时保留岗位后续作的登记。 */
+    @Test @SuppressWarnings("unchecked")
+    void trialBatchesKeepTheirHistoryAlarmsAndExistingBusinessData() {
+        UUID real = batch(admin);
+        var overview = production.overview(viewer);
+        var batches = ((List<Map<String,Object>>)overview.get("batches")).stream()
+                .filter(row -> Boolean.TRUE.equals(row.get("isSample"))).toList();
+        assertEquals(10, batches.size());
+        assertEquals(5, batches.stream().filter(row -> "B33".equals(row.get("workshop"))).count());
+        assertEquals(1, batches.stream().filter(row -> "stored".equals(row.get("stage"))).count());
+        assertEquals(133, batches.stream().mapToInt(row -> ((List<?>)production.detail(viewer,(UUID)row.get("id")).get("history")).size()).sum());
+        assertEquals(24, batches.stream().mapToInt(row -> ((List<?>)production.detail(admin,(UUID)row.get("id")).get("submissions")).size()).sum());
+        var crossShop = batches.stream().filter(row -> "试用-成品-007".equals(row.get("batchNo"))).findFirst().orElseThrow();
+        assertEquals("B33", crossShop.get("workshop"));
+        assertEquals("B15 分装间", crossShop.get("location"));
+        var alarms = ((List<Map<String,Object>>)overview.get("alarms")).stream()
+                .filter(row -> Boolean.TRUE.equals(row.get("sampleAlarm"))).toList();
+        assertEquals(5, alarms.size());
+        assertEquals(4, alarms.stream().filter(row -> Boolean.TRUE.equals(row.get("active"))).count());
+        assertEquals(1, alarms.stream().filter(row -> row.get("batchId")==null).count());
+        var fillingAlarm = alarms.stream().filter(row -> crossShop.get("id").equals(row.get("batchId"))).findFirst().orElseThrow();
+        assertEquals("B15", fillingAlarm.get("workshop"));
+        assertEquals("重量", fillingAlarm.get("instrument"));
+        production.resolve(admin,key(),key(),(UUID)fillingAlarm.get("id"),Map.of());
+        db.rows("SELECT portal.install_production_trial_batches(?)",admin.userId());
+        assertEquals(10, db.count("SELECT count(*) FROM portal.production_batch WHERE is_sample"));
+        assertEquals(3, db.count("SELECT count(*) FROM portal.production_alarm WHERE is_sample AND resolved_at IS NULL"));
+        assertEquals(133, db.count("SELECT count(*) FROM portal.production_node_event e JOIN portal.production_batch b ON b.id=e.batch_id WHERE b.is_sample"));
+        assertEquals(24, db.count("SELECT count(*) FROM portal.production_submission s JOIN portal.production_batch b ON b.id=s.batch_id WHERE b.is_sample"));
+        assertEquals(false, production.detail(viewer,real).get("isSample"));
+        assertEquals("instruction", production.detail(viewer,real).get("nodeKey"));
+    }
     /** 设备台账变更只影响后续选择，旧批次和报警继续展示原始编号。 */
     @Test void equipmentCanBeConfiguredWithoutChangingHistory() {
         var manager = user("PRODUCTION_MANAGER");
