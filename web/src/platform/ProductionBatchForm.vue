@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, computed, watch, onBeforeUnmount } from "vue";
-import { dateTime } from "./api";
+import { api, dateTime, profile } from "./api";
 import ProductionEquipmentField from "./ProductionEquipmentField.vue";
 import {
   downloadProductionAttachment,
@@ -12,6 +12,8 @@ import {
   type ProductionSubmission,
 } from "./productionApi";
 import { uploadArchivePdf } from "./archiveFiles";
+import MarkdownImageView from "./MarkdownImageView.vue";
+import type { MarkdownImageDraft } from "./markdownImages";
 import EmptyState from "./EmptyState.vue";
 
 /** 组件由批次主键分开挂载，文件和输入不会随批次选择混用。 */
@@ -27,16 +29,19 @@ const emit = defineEmits<{ saved: []; busy: [locked: boolean] }>();
 const currentIndex = computed(() =>
   props.route.nodes.findIndex((n) => n.key === props.batch.nodeKey),
 );
+const assigned = (key:string)=>props.batch.duties?.some(d=>d.nodeKey===key&&d.personId===profile.value?.user.id);
 const progressNodes = computed(() =>
-  props.route.nodes.slice(currentIndex.value, currentIndex.value + 2),
+  props.route.nodes.slice(currentIndex.value, currentIndex.value + 2).filter(n=>!props.batch.productId || assigned(n.key)),
 );
-const nextNode = ref(props.batch.nodeKey),
+const evidenceNodes=computed(()=>props.route.nodes.filter(n=>!props.batch.productId||assigned(n.key)));
+const canProgress=computed(()=>props.batch.productId?props.canSubmit&&props.batch.pickingState==="CHECKED"&&progressNodes.value.length>0:props.admin);
+const nextNode = ref(progressNodes.value[0]?.key||props.batch.nodeKey),
   equipment = ref(props.batch.equipment || "");
 const chosenNode = computed(() => progressNodes.value.find(n => n.key === nextNode.value));
 watch(
   () => props.batch.version,
   () => {
-    nextNode.value = props.batch.nodeKey;
+    nextNode.value = progressNodes.value[0]?.key||props.batch.nodeKey;
     equipment.value = props.batch.equipment || "";
   },
 );
@@ -44,12 +49,16 @@ watch(nextNode, (key) => {
   equipment.value =
     key === props.batch.nodeKey ? props.batch.equipment || "" : "";
 });
+watch(progressNodes,nodes=>{if(!nodes.some(n=>n.key===nextNode.value))nextNode.value=nodes[0]?.key||""});
 /** 保留用户填写的原始单据信息；提交成功后才清空。 */
-const formNode = ref(props.batch.nodeKey),
+const formNode = ref(evidenceNodes.value.find(n=>n.key===props.batch.nodeKey)?.key||evidenceNodes.value[0]?.key||""),
   documentType = ref(""),
   documentNo = ref(""),
   note = ref(""),
   result = ref("");
+watch([evidenceNodes,()=>props.batch.nodeKey],([nodes,current],previous)=>{
+  if(formNode.value===previous?.[1] || !nodes.some(n=>n.key===formNode.value))formNode.value=nodes.find(n=>n.key===current)?.key||nodes[0]?.key||"";
+});
 const fileInput = ref<HTMLInputElement>(),
   file = ref<File | null>(null),
   uploadId = ref("");
@@ -158,6 +167,17 @@ async function submit() {
     busy.value = false;
   }
 }
+const previewId=ref(""),previewText=ref(""),previewError=ref(""),previewBusy=ref(false);
+const previewImages=ref<MarkdownImageDraft[]>([]);
+async function readText(item:ProductionSubmission){
+  if(!item.attachment)return;
+  previewId.value=item.id;previewText.value="";previewImages.value=[];previewError.value="";previewBusy.value=true;
+  try{
+    const result=await api<{body:string;images:MarkdownImageDraft[]}>("/production/batches/"+props.batch.id+"/attachments/"+item.attachment.id+"/text");
+    if(previewId.value===item.id){previewText.value=result.body;previewImages.value=result.images}
+  }catch(e){if(previewId.value===item.id)previewError.value=(e as Error).message}
+  finally{if(previewId.value===item.id)previewBusy.value=false}
+}
 /** 文件名称来自当前批次的记录，下载时由服务端再次核验访问权。 */
 async function download(item: ProductionSubmission) {
   if (!item.attachment) return;
@@ -219,7 +239,7 @@ async function download(item: ProductionSubmission) {
         <small>发生于 {{ dateTime(alarm.occurredAt) }}<template v-if="alarm.resolvedAt"> · 恢复于 {{ dateTime(alarm.resolvedAt) }}</template></small>
       </article>
     </section>
-    <form v-if="admin" class="pr-form" @submit.prevent="updateNode">
+    <form v-if="canProgress" class="pr-form" @submit.prevent="updateNode">
       <h3>维护批次进度</h3>
       <fieldset class="pr-fieldset" :disabled="busy">
         <label
@@ -252,13 +272,13 @@ async function download(item: ProductionSubmission) {
         </div>
       </fieldset>
     </form>
-    <form v-if="canSubmit && !admin" class="pr-form" @submit.prevent="submit">
+    <form v-if="canSubmit && (batch.productId?evidenceNodes.length:!admin)" class="pr-form" @submit.prevent="submit">
       <h3>提交节点单据</h3>
       <fieldset class="pr-fieldset" :disabled="busy">
         <label
           >所属节点<select v-model="formNode" required>
             <option
-              v-for="(n, index) in route.nodes"
+              v-for="(n, index) in evidenceNodes"
               :key="n.key"
               :value="n.key"
             >
@@ -317,7 +337,7 @@ async function download(item: ProductionSubmission) {
     <p v-if="message" class="pr-success" role="status">{{ message }}</p>
     <section class="pr-history">
       <h3>
-        {{ admin ? "本批已提交单据" : "我提交的单据" }}
+        本批可查看的单据
         <small>{{ batch.submissions.length }}</small>
       </h3>
       <EmptyState
@@ -340,7 +360,7 @@ async function download(item: ProductionSubmission) {
         </div>
         <p v-if="item.result">结果：{{ item.result }}</p>
         <span v-if="batch.qcSubmissionId === item.id" class="pr-pill">已核对的全检依据</span>
-        <button v-else-if="admin && batch.nodeKey === 'qc' && item.nodeKey === 'qc' && item.result && item.documentNo" class="secondary" type="button" :disabled="busy" @click="confirmQc(item)">确认全检结果</button>
+        <button v-else-if="(batch.productId?assigned('qc') && canSubmit:admin) && batch.nodeKey === 'qc' && item.nodeKey === 'qc' && item.result && item.documentNo" class="secondary" type="button" :disabled="busy" @click="confirmQc(item)">确认全检结果</button>
         <p v-if="item.note">{{ item.note }}</p>
         <button
           v-if="item.attachment"
@@ -350,7 +370,9 @@ async function download(item: ProductionSubmission) {
         >
           下载 {{ item.attachment.name }}
         </button>
-        <small>{{ item.submittedBy }} · {{ dateTime(item.submittedAt) }}</small>
+        <button v-if="item.attachment && /\.(docx|xlsx?|pdf)$/i.test(item.attachment.name)" type="button" class="text-button" @click="readText(item)">识别并查看电子单据</button>
+        <template v-if="previewId===item.id"><p v-if="previewBusy">正在识别…</p><p v-if="previewError" role="alert">{{previewError}}，可下载原件核对。</p><MarkdownImageView v-if="previewText" class="pr-doc-text" :value="previewText" :images="previewImages" article/></template>
+        <small>{{ item.submittedBy }}  · {{ dateTime(item.submittedAt) }}</small>
       </article>
     </section>
   </section>

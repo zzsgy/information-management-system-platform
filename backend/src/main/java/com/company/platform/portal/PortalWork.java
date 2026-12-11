@@ -96,6 +96,10 @@ public class PortalWork {
         identity.lockActor(actor);
         var reply=db.one("SELECT r.feedback_id FROM portal.feedback_reply r JOIN portal.feedback f ON f.id=r.feedback_id WHERE r.id=? AND f.applicant_id=? FOR UPDATE OF r",id,actor.userId());
         if(reply!=null){db.update("UPDATE portal.feedback_reply SET read_at=COALESCE(read_at,CURRENT_TIMESTAMP) WHERE id=?",id);return Sql.map("entry","#/feedback?id="+reply.get("feedback_id"));}
+        if(actor.actions().contains("PLATFORM.PRODUCTION_VIEW")){
+            var item=db.one("UPDATE portal.production_issue SET read_at=COALESCE(read_at,CURRENT_TIMESTAMP) WHERE id=? AND assignee_id=? RETURNING batch_id",id,actor.userId());
+            if(item!=null)return Sql.map("entry","#/production?batch="+item.get("batch_id"));
+        }
         var meeting = db.one("""
                 UPDATE portal.meeting_message SET read_at=COALESCE(read_at,CURRENT_TIMESTAMP)
                 WHERE id=? AND user_id=? RETURNING meeting_id,item_id,kind,content
@@ -255,6 +259,9 @@ public class PortalWork {
                     """);args.addAll(List.of(actor.userId(),department,actor.userId()));
             }
         }
+        if(actor.actions().contains("PLATFORM.PRODUCTION_VIEW")){
+            parts.add("SELECT i.id,'处理生产异常 · '||b.batch_no,'HANDLING',NULL::timestamptz,'#/production?batch='||b.id FROM portal.production_issue i JOIN portal.production_batch b ON b.id=i.batch_id WHERE i.assignee_id=? AND (i.decision IS NULL OR i.decision='暂停跟进')");args.add(actor.userId());
+        }
         if(actor.actions().contains("PLATFORM.FEEDBACK_MANAGE"))parts.add("SELECT id,'处理员工反馈','HANDLING',created_at,'#/portal-admin?tab=feedback&id='||id FROM portal.feedback WHERE state<>'RESOLVED'");
         if(actor.actions().contains("PLATFORM.EVIDENCE_RECORD"))parts.add("SELECT id,'核验同意凭据','HANDLING',created_at,'#/evidence?id='||id FROM workflow.evidence_submission WHERE state='PENDING'");
         args.addAll(List.of(actor.userId(),actor.userId(),actor.userId()));
@@ -363,6 +370,9 @@ public class PortalWork {
                  WHERE f.assignee_id=?
                 """;
         args.addAll(List.of(actor.userId(),actor.userId()));
+        if(actor.actions().contains("PLATFORM.PRODUCTION_VIEW")){
+            sql+=" UNION ALL SELECT i.id,'PRODUCTION',b.id,'PRODUCTION_ISSUE',CASE WHEN i.read_at IS NULL THEN 'UNREAD' ELSE 'READ' END,i.created_at,b.batch_no||' · '||i.description FROM portal.production_issue i JOIN portal.production_batch b ON b.id=i.batch_id WHERE i.assignee_id=?";args.add(actor.userId());
+        }
         if(actor.actions().contains("ARCHIVE.ACCESS")){sql+=" UNION ALL SELECT n.id,n.source_kind,n.source_id,n.kind,n.state,n.created_at,NULL::text FROM ops.business_notification n WHERE n.user_id=? AND n.state<>'CANCELLED' AND ops.notification_current(n.id,?)";args.add(actor.userId());args.add(actor.userId());}return sql;
     }
     /** 本服务各列表共享有界分页；调用方已校验查询字段及排序白名单。 */

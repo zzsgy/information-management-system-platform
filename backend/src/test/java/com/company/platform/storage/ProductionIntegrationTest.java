@@ -77,7 +77,64 @@ class ProductionIntegrationTest {
         db.update("INSERT INTO iam.department(id,code,name) VALUES(?,?,?)",department,"PR-"+department.toString().substring(0,8),"生产隔离岗位");
         staff=user("PRODUCTION_STAFF");viewer=user("PRODUCTION_VIEWER");other=user("PRODUCTION_STAFF");
     }
-    private UUID batch(Actor actor){return (UUID)production.createBatch(actor,key(),key(),Map.of("batchNo","测试-"+key(),"productName","白球","routeCode","B33_WHITE_V1")).get("id");}
+    @Autowired com.company.platform.portal.PortalWork portal;
+    /** 实际登记产品、建批、代领两次、确认领料，核验同一数据在大屏、工作台消息、待办、批次上的状态。 */
+    @Test @SuppressWarnings("unchecked")
+    void productMaterialHandoverAndNotifications(){
+        Actor registrar=user("PRODUCTION_REGISTRAR");
+        var recipe=Sql.map("name","试验产品-"+key(),"template","B33_WHITE_V1","ownerId",staff.userId(),"steps",List.of(Map.of("name","溶糖","parameters","示例参数")));
+        assertEquals(403,assertThrows(ApiFault.class,()->production.product(other,key(),key(),null,recipe)).status);
+        UUID product=(UUID)production.product(registrar,key(),key(),null,recipe).get("id");
+        UUID batch=(UUID)production.createBatch(user("PRODUCTION_MANAGER"),key(),key(),Sql.map("productId",product,"productVersion",1,"batchNo","验收-"+key(),"quantity","100","unit","kg",
+            "procedureNo","GY","procedureVersion","A","recordNo","JL","author","制定","approver","批准","reviewer","审核",
+            "materials",List.of(Map.of("name","原料","quantity","100","unit","kg")))).get("id");
+        recipe.put("version",1);recipe.put("steps",List.of(Map.of("name","乳化","parameters","修改后")));
+        production.product(registrar,key(),key(),product,recipe);
+        var detail=production.detail(staff,batch);
+        assertEquals("溶糖",db.required("SELECT name FROM portal.production_node WHERE route_code=? AND stage='prod'",detail.get("executionRoute")).get("name"));
+        UUID material=(UUID)((List<Map<String,Object>>)detail.get("materials")).getFirst().get("id");
+        var receipt=Sql.map("kind","DISPATCH","occurredAt","2026-12-01T02:00:00Z","documentNo","指令-01","receivers","岗位人员");
+        assertEquals(403,assertThrows(ApiFault.class,()->production.job(other,key(),key(),batch,"MATERIAL",receipt)).status);
+        production.job(staff,key(),key(),batch,"MATERIAL",receipt);
+        receipt.put("kind","RECEIVE");production.job(staff,key(),key(),batch,"MATERIAL",receipt);
+        receipt.put("kind","READY");receipt.put("documentNo","备料-01");production.job(staff,key(),key(),batch,"MATERIAL",receipt);
+        production.job(staff,key(),key(),batch,"ASSIGN",Map.of("nodeKey","pick","personId",other.userId()));
+        receipt.put("kind","HANDOVER");receipt.put("slipPicker","原定领料人");receipt.put("givers","甲、乙");receipt.put("receivers","代领一、代领二");
+        receipt.put("note","负责人外出，两人代领");receipt.put("lines",List.of(Map.of("materialId",material,"lot","L01","quantity",60)));
+        UUID operation=key();
+        var first=production.job(other,operation,key(),batch,"MATERIAL",receipt);
+        assertEquals(first,production.job(other,operation,key(),batch,"MATERIAL",receipt));
+        var issue=production.job(other,key(),key(),batch,"REPORT",Map.of("nodeKey","pick","description","物料批号待复核"));
+        var overview=(List<Map<String,Object>>)production.overview(viewer).get("batches");
+        var row=overview.stream().filter(b->batch.equals(b.get("id"))).findFirst().orElseThrow();
+        assertEquals("B33_WHITE_V1",row.get("routeCode"));assertEquals("PARTIAL",row.get("pickingState"));
+        assertEquals("40",((List<Map<String,Object>>)row.get("materials")).getFirst().get("remaining").toString());
+        assertEquals(1,((List<?>)row.get("openIssues")).size());
+        assertTrue(portal.tasks(staff,Map.of()).toString().contains(issue.get("id").toString()));
+        assertTrue(portal.inbox(staff,Map.of()).toString().contains("物料批号待复核"));
+        assertFalse(portal.inbox(other,Map.of()).toString().contains(issue.get("id").toString()));
+        assertEquals("#/production?batch="+batch,portal.readMessage(staff,(UUID)issue.get("id")).get("entry"));
+        assertEquals(403,assertThrows(ApiFault.class,()->production.job(other,key(),key(),batch,"DECIDE",Map.of("issueId",issue.get("id"),"decision","继续办理","resolution","已核对"))).status);
+        production.job(staff,key(),key(),batch,"DECIDE",Map.of("issueId",issue.get("id"),"decision","暂停跟进","resolution","等待核对"));
+        receipt.put("lines",List.of(Map.of("materialId",material,"lot","L01","quantity",40)));
+        receipt.put("occurredAt","2026-12-01T06:00:00Z");production.job(other,key(),key(),batch,"MATERIAL",receipt);
+        receipt.put("kind","CHECK");receipt.put("documentNo","领料-01");receipt.put("signed",true);
+        assertEquals(409,assertThrows(ApiFault.class,()->production.job(other,key(),key(),batch,"MATERIAL",receipt)).status);
+        production.job(staff,key(),key(),batch,"DECIDE",Map.of("issueId",issue.get("id"),"decision","继续办理","resolution","核对完成"));
+        assertFalse(portal.tasks(staff,Map.of()).toString().contains(issue.get("id").toString()));
+        production.job(other,key(),key(),batch,"MATERIAL",receipt);
+        var done=production.detail(staff,batch);
+        assertEquals("CHECKED",done.get("pickingState"));assertTrue(((List<?>)done.get("openIssues")).isEmpty());
+        assertEquals(6,((List<?>)done.get("jobEvents")).size());assertEquals(2,((List<?>)done.get("decisions")).size());
+    }
+
+    /** 构造升级前已存在的台账，确认迁移后原单、进度、设备和访问权限仍按原规则处理。 */
+    private UUID batch(Actor actor){
+        UUID id=key();
+        db.update("INSERT INTO portal.production_batch(id,route_code,product_name,batch_no,node_key,created_by) VALUES(?,'B33_WHITE_V1','白球',?,'instruction',?)",id,"测试-"+id,actor.userId());
+        db.update("INSERT INTO portal.production_node_event(id,batch_id,node_key,batch_version,equipment,recorded_by) VALUES(?,?,'instruction',1,'',?)",key(),id,actor.userId());
+        return id;
+    }
     private UUID evidence(Actor actor,UUID id,String node,String number,String result,UUID upload){
         return (UUID)production.submit(actor,key(),key(),id,Sql.map("nodeKey",node,"documentType","现场单据","documentNo",number,"result",result,"uploadId",upload)).get("id");
     }
@@ -166,7 +223,7 @@ class ProductionIntegrationTest {
         assertEquals(1,((List<?>)production.detail(staff,id).get("submissions")).size());
         assertEquals(0,((List<?>)production.detail(other,id).get("submissions")).size());
         assertEquals(403,assertThrows(ApiFault.class,()->production.submit(viewer,key(),key(),id,body)).status);
-        assertEquals(403,assertThrows(ApiFault.class,()->batch(staff)).status);
+        assertEquals(403,assertThrows(ApiFault.class,()->production.createBatch(staff,key(),key(),Map.of())).status);
         assertEquals(403,assertThrows(ApiFault.class,()->production.recordAlarm(staff,key(),key(),Map.of())).status);
         var next=node(id,"prepare");production.updateNode(manager,key(),key(),id,next);
         assertEquals(409,assertThrows(ApiFault.class,()->production.updateNode(manager,key(),key(),id,next)).status);

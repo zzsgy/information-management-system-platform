@@ -83,6 +83,7 @@ export function portalParams() {
 }
 /** 后端固定消息枚举，避免把外部文案当HTML或可执行链接。 */
 export const messageNames: Record<string, string> = {
+  PRODUCTION_ISSUE: "生产批次异常需要处理",
   FEEDBACK_REPLIED: "你的意见反馈有了回复",
   TASK_AVAILABLE: "有一项审批待你办理",
   TASK_OVERDUE: "有一项审批已超过办理时限",

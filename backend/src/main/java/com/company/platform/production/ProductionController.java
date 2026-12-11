@@ -14,6 +14,31 @@ import org.springframework.web.bind.annotation.*;
 public class ProductionController {
     private final Production service;
     public ProductionController(Production service) { this.service=service; }
+    /** 生产岗位选择产品及人员。 */
+    @GetMapping("/catalog")
+    public Map<String,Object> catalog(HttpServletRequest r){return ok(service.catalog(actor(r)),r);}
+    @PostMapping("/products")
+    public Map<String,Object> product(@RequestBody Map<String,Object> body,HttpServletRequest r){
+        return ok(service.product(actor(r),op(r),ApiController.requestId(r),null,body),r);
+    }
+    @PutMapping("/products/{id}")
+    public Map<String,Object> product(@PathVariable UUID id,@RequestBody Map<String,Object> body,HttpServletRequest r){
+        return ok(service.product(actor(r),op(r),ApiController.requestId(r),id,body),r);
+    }
+    /** 服务端依据批次绑定的负责人办理，操作号重试不会产生第二次交接。 */
+    @PostMapping("/batches/{id}/jobs/{action}")
+    public Map<String,Object> job(@PathVariable UUID id,@PathVariable String action,@RequestBody Map<String,Object> body,HttpServletRequest r){
+        return ok(service.job(actor(r),op(r),ApiController.requestId(r),id,action,body),r);
+    }
+    /** 使用与下载相同的原件授权，展开受支持的电子文档供岗位核对。 */
+    @GetMapping("/batches/{id}/attachments/{attachmentId}/text")
+    public Map<String,Object> preview(@PathVariable UUID id,@PathVariable UUID attachmentId,HttpServletRequest r) throws java.io.IOException {
+        var file=service.download(actor(r),id,attachmentId,ApiController.requestId(r));
+        if(java.nio.file.Files.size(file.path())>16L*1024*1024)throw ApiFault.invalid("文件较大，请下载原件核对");
+        String extension=file.name().substring(file.name().lastIndexOf('.')+1).toLowerCase(Locale.ROOT);
+        var contents=com.company.platform.technical.TechnicalArticleImport.read(extension,java.nio.file.Files.readAllBytes(file.path()));
+        return ok(contents,r);
+    }
     /** 生产查看权可读取启用设备；持管理权时一并返回停用项。 */
     @GetMapping("/equipment")
     public Map<String,Object> equipment(HttpServletRequest r) {return ok(service.equipment(actor(r)),r);}

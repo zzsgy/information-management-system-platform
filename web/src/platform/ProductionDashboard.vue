@@ -8,6 +8,8 @@ import brandWhite from "./assets/biolink-logo-white.png";
 import brand from "./assets/biolink-logo.png";
 import {
   getProductionOverview,
+  pickLabels,
+  materialStage,
   type ProductionOverview,
 } from "./productionApi";
 
@@ -89,7 +91,7 @@ const current = computed(() =>
   data.value?.batches.find((b) => b.id === selected.value),
 );
 const route = computed(() =>
-  data.value?.routes.find((r) => r.code === current.value?.routeCode),
+  [...(data.value?.versions||[]),...(data.value?.routes||[])].find(r=>r.code===(current.value?.executionRoute||current.value?.routeCode)),
 );
 /** 只取当前批路线中相邻的工序，同名清洗步骤按节点键定位。 */
 const adjacentSteps = computed(() => {
@@ -412,7 +414,9 @@ onUnmounted(() => {
                   </td>
                   <td>
                     <b class="board-step">{{ b.nodeName }}</b
-                    ><small>{{ b.location }}</small>
+                    ><small>{{ b.location }}</small><small v-if="materialStage(b)">{{materialStage(b)}}</small>
+                    <small v-if="b.pickingState==='PARTIAL'" v-for="m in b.materials">{{m.name}} · 已收 {{m.received}} / 待交 {{m.remaining}} {{m.unit}}</small>
+                    <button v-if="b.openIssues?.length" class="batch-link alarm-text" @click="show(b.id)">异常待办 {{b.openIssues.length}} 项</button>
                   </td>
                   <td>
                     {{ b.equipment || "—"
@@ -500,6 +504,10 @@ onUnmounted(() => {
               }}{{ current.qcDocumentNo ? " · " + current.qcDocumentNo : "" }}
             </dd>
           </dl>
+          <section v-if="current.pickingState"><h3>物料交接</h3><p>{{pickLabels[current.pickingState]}}</p>
+            <p v-for="m in current.materials">{{m.name}} · 计划 {{m.planned}} {{m.unit}} · 已收 {{m.received}} {{m.unit}} · {{current.pickingState==='CHECKED'?'未领':'待交'}} {{m.remaining}} {{m.unit}}</p>
+            <h3>异常待办（{{current.openIssues?.length||0}}）</h3><p v-for="i in current.openIssues">{{i.description}} · {{i.assignee}} · {{i.decision||"待处理"}}</p>
+          </section>
           <details v-if="route">
             <summary>{{ route.name }} · 查看适用节点</summary>
             <ol>

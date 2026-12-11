@@ -11,6 +11,8 @@ const props = defineProps<{
   imageBase?: string;
   imageKeys?: string[];
   numbered?: boolean;
+  /** 导入电子单据和文档中的合并表格及 PDF 文字层。 */
+  article?: boolean;
   /** 纪要只允许引用当前详情已授权的原材料图片。 */
   imageReferences?: ReadonlyMap<string, string>;
 }>();
@@ -30,6 +32,7 @@ const rendered = computed(() =>
     },
     props.numbered,
     props.imageReferences,
+    props.article,
   ),
 );
 </script>

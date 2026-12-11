@@ -11,6 +11,7 @@ export type ProductionStage =
   | "stored";
 /** 生产路线的节点键区分同名工序，例如不同交联环节后的清洗。 */
 export interface ProductionNode {
+  parameters?: string;
   /** 进度分组。 */ stage: ProductionStage;
   /** 本条路线内的稳定标识。 */ key: string;
   /** 节点显示名称。 */ name: string;
@@ -44,7 +45,23 @@ export function nodeWorkshop(location: string) {
   return location.match(/\bB\d+\b/)?.[0] ?? "";
 }
 /** 批次概览中的当前进度。公司批号标签与内部主键分开使用。 */
+/** 按物料自己的单位核对余额，不跨单位求和。 */
+export interface MaterialBalance { id:string; name:string; planned:number; received:number; remaining:number; unit:string }
+export interface ProductionIssue { id:string; nodeKey:string; description:string; assignee:string; createdAt:string; reporter?:string; decision?:string; resolution?:string; decider?:string; decidedAt?:string }
+export interface ProductionProduct { id:string; name:string; workshop:string; routeCode:string; templateCode:string; ownerId:string; owner:string; version:number }
+export interface ProductionPerson { id:string; name:string; employeeNo:string }
+export interface ProductionCatalog { products:ProductionProduct[]; people:ProductionPerson[] }
+export const pickLabels:Record<string,string> = {DRAFT:"待送达生产指令",SENT:"指令已送达，待仓库签收",RECEIVED:"已签收，仓库备料中",READY:"备料完成，待交接",PARTIAL:"仓库还有料待交，生产已接收一部分",DELIVERED:"仓库已交齐，生产待核对签字",CHECKED:"领料已核对签字"};
+/** 交齐并签字至投产之间仍显示领料已完成；进入生产后用本批工序展示。 */
+export function materialStage(batch:ProductionBatch){
+  if(!batch.pickingState)return "";
+  if(batch.pickingState==="CHECKED")return batch.nodeKey==="pick"?"领料完成，待投产":"";
+  return pickLabels[batch.pickingState]||"";
+}
 export interface ProductionBatch {
+  currentOwner?:string; myDuty?:boolean;
+  productId?:string; executionRoute?:string; leadId?:string; pickingState?:string;
+  materials?:MaterialBalance[]; openIssues?:ProductionIssue[];
   /** 由平台导入供现场试用的示例批次。 */ isSample: boolean;
   /** 管理员选定并核对的全检原记录主键。 */ qcSubmissionId: string | null;
   /** 当前环节归类。 */ stage: ProductionStage;
@@ -99,6 +116,12 @@ export interface ProductionSubmission {
 }
 /** 详情只返回当前账号可查看的提交。 */
 export interface ProductionDetail extends ProductionBatch {
+  batchQuantity?:number; batchUnit?:string; procedureNo?:string; procedureVersion?:string; recordNo?:string;
+  authorName?:string; approverName?:string; reviewerName?:string;
+  duties?:{nodeKey:string;personId:string;name:string}[];
+  jobEvents?:{id:string;kind:string;occurredAt:string;recordedAt:string;owner:string;recorder:string;givers:string;receivers:string;note:string;documentNo:string;evidenceId?:string;materials:string}[];
+  issues?:ProductionIssue[];
+  decisions?:{issueId:string;decision:string;resolution:string;decider:string;decidedAt:string}[];
   /** 管理员已登记的进度变更，最新记录在前。 */ history: {
     nodeKey: string;
     nodeName: string;
@@ -111,6 +134,7 @@ export interface ProductionDetail extends ProductionBatch {
 }
 /** 员工、管理台和经营大屏共用同一次业务查询。 */
 export interface ProductionOverview {
+  canRegister?:boolean; versions?:ProductionRoute[];
   /** 可维护批次、进度和报警。 */ canManage: boolean;
   /** 可提交节点单据。 */ canSubmit: boolean;
   /** 可用生产路线。 */ routes: ProductionRoute[];
@@ -122,10 +146,10 @@ export function getProductionOverview(signal?: AbortSignal, activity = true) {
   return api<ProductionOverview>("/production/overview", { signal }, activity);
 }
 /** 按内部主键读取批次详情及当前账号有权打开的记录。 */
-export function getProductionDetail(id: string, signal?: AbortSignal) {
+export function getProductionDetail(id: string, signal?: AbortSignal, activity=true) {
   return api<ProductionDetail>(
     `/production/batches/${encodeURIComponent(id)}`,
-    { signal },
+    { signal }, activity,
   );
 }
 /** 同一份写入请求遇到网络错误时沿用原操作号，改变表单后重新生成。 */

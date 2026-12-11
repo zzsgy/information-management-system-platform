@@ -13,6 +13,9 @@ public class ProductionFiles implements StorageDomainPolicy {
     public boolean supports(String module,String purpose){return module.equals("PLATFORM")&&purpose.equals("PRODUCTION_RECORD");}
     public void require(Actor actor,String module,String purpose,UUID batch,String action){
         actor.require(Production.VIEW);actor.require(Production.SUBMIT);
-        db.required("SELECT id FROM portal.production_batch WHERE id=?",batch);
+        db.required("""
+            SELECT id FROM portal.production_batch b WHERE b.id=? AND (b.product_id IS NULL OR EXISTS
+              (SELECT 1 FROM portal.production_duty d WHERE d.batch_id=b.id AND d.person_id=?))
+            """,batch,actor.userId());
     }
 }
