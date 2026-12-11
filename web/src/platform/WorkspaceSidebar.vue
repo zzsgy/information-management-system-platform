@@ -11,62 +11,76 @@ defineProps<{
 </script>
 
 <template>
-  <nav class="workspace-sidebar" aria-label="我的应用">
-    <a
-      href="#/home"
-      class="workspace-module-link"
-      :class="{ active: activeModule === 'home' }"
-      :aria-current="activeModule === 'home' ? 'page' : undefined"
-    >
-      <Icon name="home" :size="20" />
-      <span>首页</span>
-    </a>
-    <template v-for="item in applications" :key="item.code">
-      <a
-        :title="item.code === 'production' ? productionMonitorSummary : undefined"
-        :href="'#/' + item.code"
-        class="workspace-module-link"
-        :class="{ active: activeModule === item.code }"
-        :aria-current="
-          activeModule === item.code && !groups.length ? 'page' : undefined
-        "
-      >
-        <span class="application-icon"
-          ><Icon :name="item.icon" :size="22"
-        /></span>
-        <span>{{ item.name }}</span>
-        <span class="application-trailing">
-          <Icon
-            :name="
-              activeModule === item.code && groups.length ? 'down' : 'chevron'
-            "
-            :size="15"
-          />
-        </span>
-      </a>
-      <div
-        v-if="activeModule === item.code && groups.length"
-        class="workspace-subnav"
-        :aria-label="item.name + '子模块'"
-      >
+  <nav class="workspace-sidebar" :aria-label="activeModule === 'management' ? '系统设置' : '我的应用'">
+    <template v-if="activeModule === 'management'">
+      <div class="settings-title"><Icon name="settings" :size="19" />系统设置</div>
+      <div class="workspace-subnav settings-nav">
         <section v-for="group in groups" :key="group.name">
-          <h2 v-if="group.name">{{ group.name }}</h2>
-          <a
-            v-for="child in group.items"
-            :key="child.code"
-            :href="'#/' + child.code"
-            :aria-current="child.code === activeRoute ? 'page' : undefined"
-          >
-            {{ child.name }}
-            <Icon v-if="group.name" name="chevron" :size="14" />
-          </a>
+          <h2>{{ group.name }}</h2>
+          <a v-for="child in group.items" :key="child.code" :href="'#/' + child.code"
+            :aria-current="child.code === activeRoute ? 'page' : undefined">{{ child.name }}</a>
         </section>
       </div>
+    </template>
+    <template v-else>
+      <a
+        href="#/home"
+        class="workspace-module-link"
+        :class="{ active: activeModule === 'home' }"
+        :aria-current="activeModule === 'home' ? 'page' : undefined"
+      >
+        <Icon name="home" :size="20" />
+        <span>首页</span>
+      </a>
+      <template v-for="item in applications" :key="item.code">
+        <a
+          :title="item.code === 'production' ? productionMonitorSummary : undefined"
+          :href="'#/' + item.code"
+          class="workspace-module-link"
+          :class="{ active: activeModule === item.code }"
+          :aria-current="
+            activeModule === item.code && !groups.length ? 'page' : undefined
+          "
+        >
+          <span class="application-icon"
+            ><Icon :name="item.icon" :size="22"
+          /></span>
+          <span>{{ item.name }}</span>
+          <span class="application-trailing">
+            <Icon
+              :name="
+                activeModule === item.code && groups.length ? 'down' : 'chevron'
+              "
+              :size="15"
+            />
+          </span>
+        </a>
+        <div
+          v-if="activeModule === item.code && groups.length"
+          class="workspace-subnav"
+          :aria-label="item.name + '子模块'"
+        >
+          <section v-for="group in groups" :key="group.name">
+            <h2 v-if="group.name">{{ group.name }}</h2>
+            <a
+              v-for="child in group.items"
+              :key="child.code"
+              :href="'#/' + child.code"
+              :aria-current="child.code === activeRoute ? 'page' : undefined"
+            >
+              {{ child.name }}
+              <Icon v-if="group.name" name="chevron" :size="14" />
+            </a>
+          </section>
+        </div>
+      </template>
     </template>
   </nav>
 </template>
 
 <style scoped>
+.settings-title { display: flex; align-items: center; gap: 8px; padding: 8px; font-size: 17px; font-weight: 700; }
+.workspace-subnav.settings-nav { margin: 8px 0; }
 .workspace-sidebar {
   display: flex;
   flex-direction: column;

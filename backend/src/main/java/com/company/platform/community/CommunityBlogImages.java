@@ -66,7 +66,7 @@ public class CommunityBlogImages {
 
     /** 三种读取用途由路由固定。未获授权、未公开或不属于该版本的图片均不可取。 */
     InlineImages.Image read(Actor actor, UUID blog, UUID key, View view) {
-        if (view == View.REVIEW) actor.require("PLATFORM.COMMUNITY_MANAGE");
+        if (view == View.REVIEW) actor.require(CommunityModeration.Desk.LIBRARY.permission);
         String condition = switch(view) {
             case DRAFT -> "i.in_draft AND d.author_id=?";
             case ARTICLE -> "i.in_submission AND c.status='PUBLISHED'";

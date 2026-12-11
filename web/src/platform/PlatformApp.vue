@@ -63,7 +63,6 @@ const PortalSearchResults = defineAsyncComponent(() => import("./PortalSearchRes
 /** 凭据核验和人员交接独立按需加载，入口权限分别判断。 */
 const EvidenceDesk = defineAsyncComponent(() => import("./EvidenceDesk.vue"));
 const Personnel = defineAsyncComponent(() => import("./Personnel.vue"));
-const EmployeeDeparture = defineAsyncComponent(() => import("./EmployeeDeparture.vue"));
 /** 批量台账与扫描作业按权限独立加载，仅电脑端工作区。 */
 const Imports = defineAsyncComponent(() => import("./Imports.vue"));
 const Scanning = defineAsyncComponent(() => import("./Scanning.vue"));
@@ -165,6 +164,7 @@ const tabs = computed(() =>
     { code: "technical-library", name: "技术文库", visible: true },
     { code: "community", name: "百林社区", visible: true },
     { code: "approvals", name: "审批中心", visible: true },
+    { code: "library-admin", name: "技术文库管理", visible: can("PLATFORM.LIBRARY_MANAGE") },
     { code: "community-admin", name: "社区管理", visible: can("PLATFORM.COMMUNITY_MANAGE") },
     {
       code: "portal-admin",
@@ -216,13 +216,8 @@ const tabs = computed(() =>
     },
     {
       code: "personnel",
-      name: can("ARCHIVE.CONFIG_MANAGE") ? "档案员交接" : "员工转岗",
-      visible: can("PLATFORM.USERS_MANAGE") || can("ARCHIVE.CONFIG_MANAGE"),
-    },
-    {
-      code: "employee-departure",
-      name: "员工离职",
-      visible: systemAdministrator.value && can("PLATFORM.USERS_MANAGE"),
+      name: "员工异动",
+      visible: can("PLATFORM.USERS_MANAGE") || can("PLATFORM.PERSONNEL_TRANSFER") || can("ARCHIVE.CONFIG_MANAGE"),
     },
     {
       code: "workflow",
@@ -290,12 +285,13 @@ const managementTabs = computed(() =>
 /** 管理功能固定分组，只保留本人有权使用的页面，空分组不占导航空间。 */
 const managementGroups = computed(() =>
   [
-    { name: "组织与配置", codes: ["people", "roles", "settings", "personnel", "employee-departure"] },
+    { name: "组织与配置", codes: ["people", "roles", "settings", "personnel"] },
     {
       name: "业务管理",
       codes: [
         "portal-admin",
         "community-admin",
+        "library-admin",
         "meeting-config",
         "production/admin",
         "catalog",
@@ -345,7 +341,8 @@ const allowedRoute = computed(() => {
     (can("ARCHIVE.PHYSICAL_BORROW") || can("ARCHIVE.PHYSICAL_MANAGE"))
   )
     return "workflow";
-  if (requested === "management")
+  if (requested === "employee-departure") return systemAdministrator.value && can("PLATFORM.USERS_MANAGE") ? "personnel" : "home";
+  if (requested === "management" || requested === "system-settings")
     return managementGroups.value[0]?.items[0]?.code ?? "home";
   return tabs.value.some((tab) => tab.code === requested) ? requested : "home";
 });
@@ -395,8 +392,6 @@ const workspaceApplications = computed(() => {
       .filter((tab) => tab.code === code)
       .map(({ name }) => ({ code, name, icon })),
   );
-  if (managementGroups.value.length)
-    apps.push({ code: "management", name: "管理中心", icon: "shield" });
   return apps;
 });
 
@@ -680,12 +675,12 @@ onUnmounted(() => {
           height="215"
         />
         <div class="brand-title">
-          <strong>信息管理系统</strong><small>企业工作平台</small>
+          <strong>信息管理系统</strong><small>{{ inManagement ? "系统设置" : "企业工作平台" }}</small>
         </div></a
       >
       </div>
       <PortalSearch
-        v-if="can('DRIVE.ACCESS') || can('ARCHIVE.ACCESS')"
+        v-if="!inManagement && (can('DRIVE.ACCESS') || can('ARCHIVE.ACCESS'))"
         :key="profile.user.id"
         :route="route"
       />
@@ -696,19 +691,22 @@ onUnmounted(() => {
             返回工作台
           </a>
           <a
-            class="portal-account-link"
+            v-if="!inManagement" class="portal-account-link"
             href="#/inbox"
             :class="{ active: allowedRoute === 'inbox' }"
             :aria-current="allowedRoute === 'inbox' ? 'page' : undefined"
           ><Icon name="bell" :size="15" /><span>我的消息</span></a>
           <a
-            class="portal-account-link"
+            v-if="!inManagement" class="portal-account-link"
             href="#/feedback"
             target="_blank"
             rel="noopener"
             :class="{ active: allowedRoute === 'feedback' }"
             :aria-current="allowedRoute === 'feedback' ? 'page' : undefined"
           ><Icon name="message" :size="15" /><span>意见反馈</span></a>
+          <a v-if="managementGroups.length && !inManagement" class="portal-account-link" href="#/system-settings">
+            <Icon name="settings" :size="16" /><span>系统设置</span>
+          </a>
         </div>
         <div class="account-session">
           <AccountMenu
@@ -764,7 +762,7 @@ onUnmounted(() => {
         <ApprovalCenter v-else-if="allowedRoute === 'approvals'" :administrator="systemAdministrator" />
         <TechnicalLibrary v-else-if="allowedRoute === 'technical-library'" :route="route" />
         <CommunityForum :route="route" v-else-if="allowedRoute === 'community'" />
-        <CommunityAdmin v-else-if="allowedRoute === 'community-admin'" />
+        <CommunityAdmin v-else-if="allowedRoute === 'community-admin' || allowedRoute === 'library-admin'" :library="allowedRoute === 'library-admin'" />
         <PortalAnnouncements
           v-else-if="allowedRoute === 'announcements'"
         /><PortalFeedback v-else-if="allowedRoute === 'feedback'" /><PortalAdmin
@@ -834,9 +832,8 @@ onUnmounted(() => {
           :key="route"
         /><Operations v-else-if="allowedRoute === 'operations'" /><EvidenceDesk
           v-else-if="allowedRoute === 'evidence'"
-        /><Personnel v-else-if="allowedRoute === 'personnel'" /><EmployeeDeparture
-          v-else-if="allowedRoute === 'employee-departure'"
-        /><Settings
+        /><Personnel v-else-if="allowedRoute === 'personnel'" :departure-allowed="systemAdministrator && can('PLATFORM.USERS_MANAGE')" :open-departure="route.split('?')[0] === 'employee-departure'" />
+        <Settings
           v-else-if="allowedRoute === 'settings'"
         /><OperationsConsole
           v-else-if="allowedRoute === 'operations-console'"

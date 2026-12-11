@@ -9,6 +9,15 @@ import java.util.*;
 public class CommunityModeration {
     /** 专项权限独立于普通员工的社区浏览权限。 */
     static final String MANAGE = "PLATFORM.COMMUNITY_MANAGE";
+    /** 评论沿用主帖所属版面。列表、审核回执和配图使用同一范围条件。 */
+    enum Desk {
+        COMMUNITY(MANAGE, "coalesce(p.kind,c.kind)<>'BLOG'"),
+        LIBRARY("PLATFORM.LIBRARY_MANAGE", "coalesce(p.kind,c.kind)='BLOG'");
+        final String permission;
+        final String condition;
+        Desk(String permission, String condition) { this.permission = permission; this.condition = condition; }
+        static Desk fromRoute(String area) { return "technical-library".equals(area) ? LIBRARY : COMMUNITY; }
+    }
     /** 启用词数量上限，避免每次发言进行无界匹配。 */
     private static final int MAX_ACTIVE_TERMS = 1000;
     /** 管理投影明确排除作者账号、部门和原始图片，只暴露发布时的展示名。 */
@@ -30,13 +39,13 @@ public class CommunityModeration {
     public CommunityModeration(Sql db, CommunityText text) { this.db = db; this.text = text; }
 
     /** 按审核状态或建议办理状态查询，服务端先验权，再计数与分页。 */
-    public Map<String,Object> contents(Actor actor, Map<String,String> query) {
-        actor.require(MANAGE);
+    public Map<String,Object> contents(Actor actor, Map<String,String> query, Desk desk) {
+        actor.require(desk.permission);
         Inputs.only(query, "status", "echo", "page", "pageSize","kind");
         String where;
         List<Object> args = new ArrayList<>();
         if (query.containsKey("echo")) {
-            if (query.containsKey("status")) throw ApiFault.invalid("请分别使用内容审核或回音壁筛选");
+            if (desk != Desk.COMMUNITY || query.containsKey("status")) throw ApiFault.invalid("请分别使用内容审核或回音壁筛选");
             String state = Inputs.choice(query.get("echo"), "OPEN", "RESOLVED");
             where = " WHERE c.parent_id IS NULL AND c.channel='IDEAS' AND c.status='PUBLISHED' AND c.resolved_at "
                     + ("OPEN".equals(state) ? "IS NULL" : "IS NOT NULL");
@@ -44,12 +53,14 @@ public class CommunityModeration {
             where = " WHERE c.status=?";
             args.add(Inputs.choice(query.getOrDefault("status", "PENDING"), "PENDING", "PUBLISHED", "REJECTED", "HIDDEN"));
             if (query.containsKey("kind")) {
-                String kind=Inputs.choice(query.get("kind"),"POST","POLL","BLOG");
-                if (kind.equals("POLL")) where += " AND EXISTS (SELECT 1 FROM portal.community_poll r WHERE r.post_id=c.id)";
+                String kind = desk == Desk.LIBRARY ? Inputs.choice(query.get("kind"), "BLOG", "COMMENT")
+                        : Inputs.choice(query.get("kind"), "POST", "POLL");
+                if (kind.equals("COMMENT")) where += " AND c.parent_id IS NOT NULL";
+                else if (kind.equals("POLL")) where += " AND EXISTS (SELECT 1 FROM portal.community_poll r WHERE r.post_id=c.id)";
                 else { where += " AND c.kind=?"; args.add(kind); }
             }
         }
-        return page(query, " FROM portal.community_content c", CONTENT_SELECT, where,
+        return page(query, " FROM portal.community_content c LEFT JOIN portal.community_content p ON p.id=c.parent_id", CONTENT_SELECT, where + " AND " + desk.condition,
                 " ORDER BY c.created_at DESC,c.id", args, CONTENT_FIELDS);
     }
 
@@ -78,9 +89,8 @@ public class CommunityModeration {
     }
 
     /** 写入与幂等重放均返回最新受控投影，不会把账号或持久库内部列带入响应。 */
-    Map<String,Object> content(Actor actor, UUID id) {
-        actor.require(MANAGE);
-        return Sql.view(db.required(CONTENT_SELECT + " WHERE c.id=?", id), CONTENT_FIELDS);
+    Map<String,Object> content(UUID id, Desk desk) {
+        return Sql.view(db.required(CONTENT_SELECT + " WHERE c.id=? AND " + desk.condition, id), CONTENT_FIELDS);
     }
     /** 读取单条词条，用于操作回执。 */
     Map<String,Object> term(Actor actor, UUID id) {
@@ -89,10 +99,10 @@ public class CommunityModeration {
     }
 
     /** 仅允许待审通过或驳回、下架已发布内容、恢复误下架内容；版本过期返回冲突。 */
-    Map<String,Object> review(Commands.Context ctx, UUID id, Map<String,Object> body) {
+    Map<String,Object> review(Commands.Context ctx, UUID id, Map<String,Object> body, Desk desk) {
         Inputs.only(body, "status");
         String next = Inputs.choice(body.get("status"), "PUBLISHED", "REJECTED", "HIDDEN");
-        var item = db.required(CONTENT_SELECT + " WHERE c.id=? FOR UPDATE OF c", id);
+        var item = db.required(CONTENT_SELECT + " WHERE c.id=? AND " + desk.condition + " FOR UPDATE OF c", id);
         Commands.version(ctx, item);
         String old = (String) item.get("status");
         boolean allowed = switch (next) {
@@ -112,7 +122,7 @@ public class CommunityModeration {
             text.requireAllowed(parts);
         }
         db.update("UPDATE portal.community_content SET status=?,row_version=row_version+1 WHERE id=?", next, id);
-        return content(ctx.actor(), id);
+        return content(id, desk);
     }
 
     /** 办结限已发布且未办结的回音壁主帖，公开说明最多五百字并执行词库检查。 */
@@ -125,7 +135,7 @@ public class CommunityModeration {
             throw ApiFault.conflict("仅可办理未办结且已发布的建议主帖");
         text.requireAllowed(List.of(response));
         db.update("UPDATE portal.community_content SET resolved_at=now(),resolved_response=?,row_version=row_version+1 WHERE id=?", response, id);
-        return content(ctx.actor(), id);
+        return content(id, Desk.COMMUNITY);
     }
 
     /** 新词保留原文，使用与员工发言一致的归一化算法检测重复或无有效文字。 */

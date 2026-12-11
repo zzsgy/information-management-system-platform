@@ -33,8 +33,8 @@ public class CommunityImageController {
         return response(blogs.read(actor, Inputs.uuid(id), Inputs.uuid(key), CommunityBlogImages.View.ARTICLE));
     }
 
-    /** 有社区审核权限的管理员可读取已送审快照中的插图。 */
-    @GetMapping("/admin/community/blogs/{id}/images/{key}")
+    /** 有文库审核权限的管理员可读取已送审快照中的插图。 */
+    @GetMapping({"/admin/community/blogs/{id}/images/{key}", "/admin/technical-library/articles/{id}/images/{key}"})
     public ResponseEntity<byte[]> reviewBlogImage(@RequestAttribute(HttpBoundary.ACTOR) Actor actor, @PathVariable String id, @PathVariable String key) {
         return response(blogs.read(actor, Inputs.uuid(id), Inputs.uuid(key), CommunityBlogImages.View.REVIEW));
     }
@@ -52,9 +52,9 @@ public class CommunityImageController {
     }
 
     /** 审核人员可查看待审原帖的处理后图片，权限不符返回 403。 */
-    @GetMapping("/admin/community/content/{id}/image")
-    public ResponseEntity<byte[]> reviewImage(@RequestAttribute(HttpBoundary.ACTOR) Actor actor, @PathVariable String id) {
-        return response(images.read(actor, Inputs.uuid(id), CommunityImages.View.MODERATION));
+    @GetMapping("/admin/{area:community|technical-library}/content/{id}/image")
+    public ResponseEntity<byte[]> reviewImage(@PathVariable String area, @RequestAttribute(HttpBoundary.ACTOR) Actor actor, @PathVariable String id) {
+        return response(images.review(actor, Inputs.uuid(id), CommunityModeration.Desk.fromRoute(area)));
     }
 
     /** 只使用实际解码所得媒体类型。 */

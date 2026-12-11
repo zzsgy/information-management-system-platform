@@ -77,7 +77,8 @@ const replyId = ref<string | null>(null),
   reply = ref("");
 const askPassword =
   inject<(prompt: string) => Promise<string | null>>("askPassword")!;
-const base = "/admin/community";
+const props = defineProps<{ library?: boolean }>();
+const base = props.library ? "/admin/technical-library" : "/admin/community";
 /** 防止慢请求覆盖切换后的审核分组或页码。 */
 let generation = 0;
 
@@ -176,7 +177,7 @@ function review(
     decision
   ];
   return save(
-    verb + "这条社区内容",
+    verb + (props.library ? "这条文库内容" : "这条社区内容"),
     `/content/${item.id}/review`,
     "POST",
     { status: decision },
@@ -230,11 +231,11 @@ onMounted(load);
   <section class="community-admin">
     <header class="portal-heading">
       <div>
-        <h1>社区管理</h1>
-        <p class="muted">审核社区文章和动态，管理投票、敏感词与建议办理结果。</p>
+        <h1>{{ library ? "技术文库管理" : "社区管理" }}</h1>
+        <p class="muted">{{ library ? "审核技术文章和文章评论，管理已发布的内容。" : "审核动态和投票，维护社区分类并办理员工建议。" }}</p>
       </div>
     </header>
-    <nav class="module-tabs" aria-label="社区管理分类">
+    <nav v-if="!library" class="module-tabs" aria-label="社区管理分类">
       <button
         v-for="item in tabs"
         :key="item.key"
@@ -252,8 +253,9 @@ onMounted(load);
       <div class="review-toolbar">
         <div v-if="tab === 'review'" class="controls">
           <label>内容类型<select v-model="kind" :disabled="saving" @change="change(tab)">
-            <option value="">全部类型</option><option value="POST">同事动态与评论</option>
-            <option value="POLL">投票</option><option value="BLOG">技术文章</option>
+            <option value="">全部类型</option>
+            <template v-if="library"><option value="BLOG">技术文章</option><option value="COMMENT">文章评论</option></template>
+            <template v-else><option value="POST">同事动态与评论</option><option value="POLL">投票</option></template>
           </select></label>
           <label
             >审核状态
@@ -342,7 +344,7 @@ onMounted(load);
               }"
               >{{ states[item.status] }}</span
             ><span
-              >{{ item.kind==='BLOG' ? '技术文章' : item.kind==='POLL' ? '社区投票' : channelNames[item.channel] + ' · ' + (item.parentId ? '评论' : '帖子') }}</span
+              >{{ library ? (item.parentId ? '文章评论' : '技术文章') : item.kind==='POLL' ? '社区投票' : channelNames[item.channel] + ' · ' + (item.parentId ? '评论' : '帖子') }}</span
             ><time>{{ dateTime(item.createdAt) }}</time>
           </div>
           <h3 v-if="item.title">{{ item.title }}</h3>
@@ -353,7 +355,7 @@ onMounted(load);
           <p v-if="item.parentId && item.parentTitle" class="muted">
             评论于「{{ item.parentTitle }}」
           </p>
-          <CommunityBlogBody v-if="item.kind==='BLOG'" :value="item.body" :image-base="'/api/v1/admin/community/blogs/'+item.id+'/images'"/>
+          <CommunityBlogBody v-if="item.kind==='BLOG'" :value="item.body" :image-base="'/api/v1/admin/technical-library/articles/'+item.id+'/images'"/>
           <CommunityMessageBody v-else class="content-text" :body="item.body"/>
           <ul
             v-if="item.options.length"
@@ -366,13 +368,13 @@ onMounted(load);
           </ul>
           <a
             v-if="item.hasImage"
-            :href="`/api/v1/admin/community/content/${item.id}/image`"
+            :href="`/api/v1${base}/content/${item.id}/image`"
             target="_blank"
             rel="noopener"
             aria-label="查看原图（新窗口）"
             ><img
               class="review-image"
-              :src="`/api/v1/admin/community/content/${item.id}/image`"
+              :src="`/api/v1${base}/content/${item.id}/image`"
               alt="提交审核的配图"
               loading="lazy"
           /></a>
@@ -479,7 +481,7 @@ onMounted(load);
 </template>
 <style scoped>
 .community-admin {
-  max-width: 1140px;
+  width: min(100%, 1140px);
   margin-inline: auto;
   color: var(--ink);
 }

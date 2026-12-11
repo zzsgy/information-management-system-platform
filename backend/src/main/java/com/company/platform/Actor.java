@@ -14,6 +14,11 @@ public record Actor(
     /** 会话绑定的 CSRF 值，可返回本人但不是登录凭据。 */ String csrfToken) {
     /** 检查明确能力，不能通过模块名字推断权限。 */
     public void require(String action) { if (!actions.contains(action) || setupRequired) throw ApiFault.denied(); }
+    /** 人员管理已有的转岗能力，同时支持独立委派给转岗经办人。 */
+    public void requirePersonnelTransfer() {
+        if (setupRequired || !(actions.contains("PLATFORM.USERS_MANAGE") || actions.contains("PLATFORM.PERSONNEL_TRANSFER")))
+            throw ApiFault.denied();
+    }
     /** IT 系统管理资格来自当前有效任职；普通模块管理员不继承此资格。 */
     public boolean systemAdministrator() { return !setupRequired && roles.stream().anyMatch(r -> "PLATFORM".equals(r.get("module")) && "IT_ADMIN".equals(r.get("code"))); }
     /** 通用账号借阅例外由服务端的账号标记和当前 IT 资格决定。 */

@@ -43,6 +43,17 @@ const dialog = ref<HTMLDialogElement | null>(null),
   allRoles = ref<Role[]>([]),
   saving = ref(false),
   formError = ref("");
+const businessRole = computed(() => allRoles.value.find(role => role.module === "PLATFORM" && role.code === "BUSINESS_ADMIN"));
+const duties = computed(() => allRoles.value.filter(role => role.dutyPermissions));
+const businessSelected = computed({
+  get: () => !!businessRole.value && selectedRoles.value.includes(businessRole.value.id),
+  set(checked: boolean) {
+    if (!businessRole.value) return;
+    if (checked) selectedRoles.value.push(businessRole.value.id);
+    else selectedRoles.value = selectedRoles.value.filter(id => id !== businessRole.value?.id && !duties.value.some(role => role.id === id));
+  },
+});
+const missingDuty = computed(() => businessSelected.value && !duties.value.some(role => selectedRoles.value.includes(role.id)));
 const usersLoading = ref(false),
   usersPage = ref(1),
   moreUsers = ref(false);
@@ -88,12 +99,13 @@ const permissionDialog = ref<HTMLDialogElement | null>(null),
   permissions = ref<Permission[]>([]),
   effects = ref<Record<string, string>>({}),
   permissionError = ref("");
+const inheritedActions = ref<Permission[]>([]);
 const canEditRole = computed(
   () =>
     editingRole.value &&
     !(
       editingRole.value.module === "PLATFORM" &&
-      editingRole.value.code === "IT_ADMIN"
+      ["BUSINESS_ADMIN","IT_ADMIN"].includes(editingRole.value.code)
     ) &&
     can(`${editingRole.value.module}.ROLES_MANAGE`) &&
     (systemAdministrator.value ||
@@ -109,13 +121,18 @@ async function inspectRole(role: Role) {
     editingRole.value = detail.role;
     permissions.value =
       can(`${role.module}.ROLES_MANAGE`) &&
-      !(role.module === "PLATFORM" && role.code === "IT_ADMIN")
+      !(role.module === "PLATFORM" && ["IT_ADMIN","BUSINESS_ADMIN"].includes(role.code))
         ? (
             await api<Page<Permission>>(
               `/admin/permissions?${query({ module: role.module, pageSize: 100 })}`,
             )
           ).items
         : detail.permissions;
+    if (canEditRole.value) permissions.value = permissions.value.filter(item =>
+      !["PLATFORM.ROLES_MANAGE","PLATFORM.SECURITY_MANAGE"].includes(item.code));
+    const domain = role.dutyPermissions;
+    inheritedActions.value = domain ? detail.permissions.filter(item => !domain.includes(item.code)) : [];
+    if (domain) permissions.value = permissions.value.filter(item => domain.includes(item.code));
     for (const assignment of detail.assignments)
       effects.value[assignment.permissionId] = assignment.effect;
     permissionDialog.value?.showModal();
@@ -265,7 +282,7 @@ async function chooseUser() {
 /** 直接提交角色选择；任职差异及交接要求由后端核对。 */
 async function save() {
   const user = target.value;
-  if (!user) return;
+  if (!user || missingDuty.value) return;
   saving.value = true;
   formError.value = "";
   try {
@@ -468,7 +485,7 @@ onMounted(() => {
             >
             <label
               v-for="role in allRoles.filter(
-                (item) => item.module === module.code,
+                (item) => item.module === module.code && !item.dutyPermissions && item.code !== 'BUSINESS_ADMIN',
               )"
               :key="role.id"
               class="checkbox-label"
@@ -485,6 +502,17 @@ onMounted(() => {
                 :value="role.id"
               />{{ role.name }}</label
             >
+            <template v-if="module.code === 'PLATFORM' && businessRole">
+              <label class="checkbox-label"><input type="checkbox" v-model="businessSelected" />业务管理员</label>
+              <fieldset v-if="businessSelected" class="role-options duty-options">
+                <legend>负责的业务（可多选）</legend>
+                <label v-for="role in duties" :key="role.id" class="checkbox-label">
+                  <input v-model="selectedRoles" type="checkbox" :value="role.id" />
+                  {{ role.code === 'PRODUCTION_MANAGER' ? '生产中心管理' : role.name }}
+                </label>
+                <small v-if="missingDuty">请选择至少一项管理职责。</small>
+              </fieldset>
+            </template>
           </fieldset>
         </section>
         <p v-if="formError" class="form-error" role="alert">{{ formError }}</p>
@@ -492,7 +520,7 @@ onMounted(() => {
       <footer class="flow-dialog-footer">
         <button type="button" class="secondary" @click="dialog?.close()">
           取消</button
-        ><button class="primary" :disabled="saving || !target">保存角色</button>
+        ><button class="primary" :disabled="saving || !target || missingDuty">保存角色</button>
       </footer>
     </form>
   </dialog>
@@ -525,6 +553,7 @@ onMounted(() => {
           IT
           管理员固定拥有以下系统管理权限。授予或撤销此资格，请在“分配人员角色”中调整。
         </p>
+        <p v-else-if="editingRole?.code === 'BUSINESS_ADMIN'" class="info-note">在「分配人员角色」中为每位业务管理员选择负责的业务，各项职责分别配置权限。</p>
         <p v-else-if="!canEditRole" class="info-note">
           当前角色仅供查看，本人正在使用的角色不能自行调整。
         </p>
@@ -546,6 +575,10 @@ onMounted(() => {
             >
           </div>
         </section>
+        <p v-if="inheritedActions.length" class="info-note">
+          此角色另有历史配置，本次仅编辑上方专项职责。历史配置：
+          {{ inheritedActions.map(item => item.name + (effects[item.id] === 'DENY' ? '（拒绝）' : '（允许）')).join('、') }}
+        </p>
         <p v-if="permissionError" class="form-error" role="alert">
           {{ permissionError }}
         </p>

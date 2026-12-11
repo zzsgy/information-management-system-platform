@@ -103,6 +103,9 @@ public class IdentityService {
                     allow.add((String) permission.get("code"));
                 if (Boolean.TRUE.equals(row.get("it_shared_account")))
                     allow.addAll(Set.of("ARCHIVE.ACCESS", "ARCHIVE.PHYSICAL_BORROW", "ARCHIVE.IT_SHARED_BORROW"));
+            } else {
+                // 历史可编辑角色即使配置过平台角色管理或安全管理，系统设置仍只向 IT 开放这两项能力。
+                allow.removeAll(Set.of("PLATFORM.ROLES_MANAGE", "PLATFORM.SECURITY_MANAGE"));
             }
             // 首位档案管理员的初始化能力单独展示；建立后自动消失，不等同档案角色管理权。
             if (allow.contains("PLATFORM.ROLES_MANAGE") && db.count("SELECT count(*) FROM iam.user_role WHERE module='ARCHIVE' AND role_code='SUPER_ADMIN'")==0) allow.add("ARCHIVE.INITIAL_ADMIN_ASSIGN");

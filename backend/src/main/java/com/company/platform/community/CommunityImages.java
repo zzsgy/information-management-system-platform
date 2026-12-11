@@ -36,21 +36,32 @@ public class CommunityImages {
     }
 
     /** 路由在服务端指定用途，员工图片链接不能代替管理审核入口。 */
-    enum View { POST, COMMENT, MODERATION }
+    enum View { POST, COMMENT }
 
     /** 读取时同时检查发言和上级主帖。管理员查看送审图使用单独权限。 */
     InlineImages.Image read(Actor actor, UUID contentId, View view) {
-        boolean moderation = view == View.MODERATION;
-        if (moderation) actor.require("PLATFORM.COMMUNITY_MANAGE");
+
         Map<String,Object> row = db.required("""
             SELECT i.media_type, i.pixels FROM portal.community_image i
               JOIN portal.community_content c ON c.id=i.post_id
               LEFT JOIN portal.community_content p ON p.id=c.parent_id
-             WHERE c.id=? AND (? OR (
+             WHERE c.id=? AND (
                      (c.parent_id IS NOT NULL)=?
                  AND (c.status='PUBLISHED' OR c.author_id=?)
-                 AND (c.parent_id IS NULL OR p.status='PUBLISHED' OR p.author_id=?)))
-            """, contentId, moderation, view == View.COMMENT, actor.userId(), actor.userId());
+                 AND (c.parent_id IS NULL OR p.status='PUBLISHED' OR p.author_id=?))
+            """, contentId, view == View.COMMENT, actor.userId(), actor.userId());
+        return new InlineImages.Image((String)row.get("media_type"), (byte[])row.get("pixels"));
+    }
+
+    /** 审核图片须同时匹配管理员权限和主帖所属版面。 */
+    InlineImages.Image review(Actor actor, UUID id, CommunityModeration.Desk desk) {
+        actor.require(desk.permission);
+        var row = db.required("""
+            SELECT i.media_type,i.pixels FROM portal.community_image i
+            JOIN portal.community_content c ON c.id=i.post_id
+            LEFT JOIN portal.community_content p ON p.id=c.parent_id
+            WHERE c.id=? AND
+            """ + desk.condition, id);
         return new InlineImages.Image((String)row.get("media_type"), (byte[])row.get("pixels"));
     }
 }

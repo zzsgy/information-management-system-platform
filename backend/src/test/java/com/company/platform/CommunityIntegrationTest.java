@@ -81,12 +81,15 @@ class CommunityIntegrationTest {
         var proof = readProof(target,type,action);
         var headers = new HashMap<>(Map.of("X-Reauth-Token",proof,"X-Operation-Id",UUID.randomUUID().toString()));
         if (version != null) headers.put("X-Expected-Version",version.toString());
-        return ok(request(admin,manage+path,method,payload,headers));
+        return ok(request(admin,path.startsWith("/admin/") ? path : manage+path,method,payload,headers));
     }
     String readProof(String target,String type,String action) throws Exception {
+        return readProof(admin,target,type,action);
+    }
+    String readProof(Session actor,String target,String type,String action) throws Exception {
         var scope = Sql.map("objectType",type,"objectId",target,"actions",List.of(action));
-        var body = Sql.map("password",admin.password(),"purpose","MANAGE","objectIds",List.of(target),"scopeItems",List.of(scope));
-        return ok(request(admin,"/auth/reauthentications","POST",body,Map.of())).path("verificationToken").asString();
+        var body = Sql.map("password",actor.password(),"purpose","MANAGE","objectIds",List.of(target),"scopeItems",List.of(scope));
+        return ok(request(actor,"/auth/reauthentications","POST",body,Map.of())).path("verificationToken").asString();
     }
     /** 常规测试提交完整的分类及标签；校验失败用例单独覆盖相关字段。 */
     Map<String,Object> post(String body) { return Sql.map("channel","IDEAS","tags",List.of("园区建议"),"body",body,"anonymous",true); }
@@ -156,6 +159,64 @@ class CommunityIntegrationTest {
         assertEquals(404,request(reader,path,"PUT",null,Map.of()).statusCode());
     }
 
+    /** 走正式任职接口分配与撤回单项职责，权限变更只影响该员工。 */
+    void duties(Session employee, String... codes) throws Exception {
+        var roles = new ArrayList<Map<String,Object>>();
+        for (String code : codes) roles.add(Map.of("roleId", db.required(
+                "SELECT id FROM iam.role WHERE module='PLATFORM' AND code=?",code).get("id")));
+        var target = employee.id().toString();
+        var path = "/admin/users/"+target+"/roles";
+        manage(path,"PUT",Map.of("roles",roles),target,"USER","ASSIGN_ROLES",read(admin,path).path("authVersion").asInt());
+    }
+
+    /** 文库评论的记录类型是普通评论，审核队列、图片和写命令须跟随所属文章。 */
+    @Test void delegatedDesksSeparateArticlesCommentsAndSettings() throws Exception {
+        String article=UUID.randomUUID().toString(), library="/admin/technical-library";
+        ok(request(author,"/community/blogs/"+article+"/draft","PUT",
+                Sql.map("title","审核边界","body","正文","version",0,"publish",true),Map.of()));
+        manage(library+"/content/"+article+"/review","POST",Map.of("status","PUBLISHED"),article,"COMMUNITY_CONTENT","REVIEW_COMMUNITY_CONTENT",1);
+        String picture=UUID.randomUUID().toString();
+        ok(request(author,"/community/emoji-favorites/images/"+picture,"PUT",Map.of("image",imageData("png")),Map.of()));
+        var imageComment=Sql.map("body","插图","anonymous",false,"favoriteImageId",picture);
+        String comment=ok(submit(posts+"/"+article+"/comments",imageComment)).path("id").asString();
+        var ordinary=post("社区现场"); ordinary.put("image",imageData("png"));
+        String post=ok(submit(posts,ordinary)).path("id").asString();
+        duties(author,"BUSINESS_ADMIN","LIBRARY_MANAGER");
+        duties(reader,"BUSINESS_ADMIN","COMMUNITY_MANAGER");
+        author=loginAgain(author); reader=loginAgain(reader);
+        var articles=read(author,library+"/content?status=PENDING");
+        var community=read(reader,manage+"/content?status=PENDING");
+        assertTrue(articles.toString().contains(comment)); assertFalse(articles.toString().contains(post));
+        assertTrue(community.toString().contains(post)); assertFalse(community.toString().contains(comment));
+        assertEquals(403,request(reader,library+"/content","GET",null,Map.of()).statusCode());
+        assertEquals(403,request(author,manage+"/terms","GET",null,Map.of()).statusCode());
+        assertEquals(200,request(author,library+"/content/"+comment+"/image","GET",null,Map.of()).statusCode());
+        assertEquals(404,request(reader,manage+"/content/"+comment+"/image","GET",null,Map.of()).statusCode());
+        assertEquals(404,request(author,library+"/content/"+post+"/image","GET",null,Map.of()).statusCode());
+        var headers=Map.of("X-Reauth-Token",readProof(comment,"COMMUNITY_CONTENT","REVIEW_COMMUNITY_CONTENT"),
+                "X-Operation-Id",UUID.randomUUID().toString(),"X-Expected-Version","1");
+        assertEquals(404,request(admin,manage+"/content/"+comment+"/review","POST",Map.of("status","PUBLISHED"),headers).statusCode());
+        assertEquals("PENDING",db.required("SELECT status FROM portal.community_content WHERE id=?",UUID.fromString(comment)).get("status"));
+        duties(author,"BUSINESS_ADMIN","TRANSFER_MANAGER"); author=loginAgain(author);
+        assertEquals(403,request(author,library+"/content","GET",null,Map.of()).statusCode());
+        assertTrue(read(author,"/admin/users?purpose=PERSONNEL_TRANSFER&projection=SELECTOR").has("items"));
+        assertEquals(200,request(author,"/admin/users/"+reader.id()+"/department-change-preview","GET",null,Map.of()).statusCode());
+        assertEquals(403,request(author,"/admin/users/"+reader.id()+"/departure-preview","GET",null,Map.of()).statusCode());
+        assertEquals(403,request(author,"/admin/users/"+reader.id()+"/roles","GET",null,Map.of()).statusCode());
+        var candidate=account((UUID)db.required("SELECT department_id FROM iam.user_account WHERE id=?",reader.id()).get("department_id"),false);
+        var root=db.required("SELECT id FROM iam.department WHERE code='ROOT'").get("id");
+        var preview=read(author,"/admin/users/"+candidate.id()+"/department-change-preview").path("user");
+        assertFalse(preview.has("companyEmail"));
+        var approval=readProof(author,candidate.id().toString(),"USER","CHANGE_DEPARTMENT");
+        ok(request(author,"/admin/users/"+candidate.id()+"/department-changes","POST",
+                Map.of("targetDepartmentId",root,"approvalRef","验收转岗","handoverNote","核对交接"),
+                Map.of("X-Reauth-Token",approval,"X-Operation-Id",UUID.randomUUID().toString(),"X-Expected-Version",preview.path("rowVersion").asString())));
+        assertEquals(root,db.required("SELECT department_id FROM iam.user_account WHERE id=?",candidate.id()).get("department_id"));
+        duties(author); author=loginAgain(author);
+        assertEquals(403,request(author,"/admin/personnel-department-options","GET",null,Map.of()).statusCode());
+        assertTrue(read(reader,manage+"/content").has("items"));
+    }
+
     /** 私有草稿跨版本修改，提交的长篇 Markdown 经管理员审核后才可读取。 */
     @Test void blogDraftsStayPrivateAndRevisionsUseModeration() throws Exception {
         String id=UUID.randomUUID().toString(),path="/community/blogs/"+id+"/draft";
@@ -172,8 +233,8 @@ class CommunityIntegrationTest {
         body.put("version",1);body.put("publish",true);
         ok(request(author,path,"PUT",body,Map.of()));
         assertEquals(404,request(reader,posts+"/"+id,"GET",null,Map.of()).statusCode());
-        assertTrue(read(admin,manage+"/content?kind=BLOG&status=PENDING").toString().contains(id));
-        manage("/content/"+id+"/review","POST",Map.of("status","PUBLISHED"),id,"COMMUNITY_CONTENT","REVIEW_COMMUNITY_CONTENT",1);
+        assertTrue(read(admin,"/admin/technical-library/content?kind=BLOG&status=PENDING").toString().contains(id));
+        manage("/admin/technical-library/content/"+id+"/review","POST",Map.of("status","PUBLISHED"),id,"COMMUNITY_CONTENT","REVIEW_COMMUNITY_CONTENT",1);
         assertEquals(markdown,read(reader,posts+"/"+id).path("body").asString());
         assertTrue(read(reader,"/technical-library/topics").toString().contains(topic));
         assertEquals(topic,read(reader,"/technical-library/articles/"+id).path("articleTopic").asString());
@@ -183,7 +244,7 @@ class CommunityIntegrationTest {
         assertEquals(markdown,read(reader,posts+"/"+id).path("body").asString());
         body.put("version",3);body.put("publish",true);
         ok(request(author,path,"PUT",body,Map.of()));
-        manage("/content/"+id+"/review","POST",Map.of("status","PUBLISHED"),id,"COMMUNITY_CONTENT","REVIEW_COMMUNITY_CONTENT",3);
+        manage("/admin/technical-library/content/"+id+"/review","POST",Map.of("status","PUBLISHED"),id,"COMMUNITY_CONTENT","REVIEW_COMMUNITY_CONTENT",3);
         assertEquals(body.get("body"),read(reader,posts+"/"+id).path("body").asString());
     }
 
@@ -207,7 +268,7 @@ class CommunityIntegrationTest {
         assertEquals(200,request(admin,review,"GET",null,Map.of()).statusCode());
         assertEquals(403,request(reader,review,"GET",null,Map.of()).statusCode());
         assertEquals(404,request(reader,publicImage,"GET",null,Map.of()).statusCode());
-        manage("/content/"+id+"/review","POST",Map.of("status","PUBLISHED"),id,"COMMUNITY_CONTENT","REVIEW_COMMUNITY_CONTENT",1);
+        manage("/admin/technical-library/content/"+id+"/review","POST",Map.of("status","PUBLISHED"),id,"COMMUNITY_CONTENT","REVIEW_COMMUNITY_CONTENT",1);
         assertEquals(200,request(reader,publicImage,"GET",null,Map.of()).statusCode());
         var reply=ok(request(reader,posts+"/"+id+"/comments","POST",Sql.map("body","学到了[灵狮·收到啦]","anonymous",true),
                 Map.of("X-Operation-Id",UUID.randomUUID().toString())));

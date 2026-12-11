@@ -10,6 +10,7 @@ const paths: Record<string, string[]> = {
   trash: ["M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7"],
   history: ["M3 11a9 9 0 1 1 2 7M3 4v7h7", "M12 7v5l4 2"],
   database: ["M21 6c0 2-4 4-9 4S3 8 3 6s4-4 9-4 9 2 9 4ZM3 6v12c0 2 4 4 9 4s9-2 9-4V6M3 12c0 2 4 4 9 4s9-2 9-4"],
+  settings: ["m9 3 1-1h4l1 3 2 1 3-.4 2 3.4-2 2v2l2 2-2 3.4-3-.4-2 1-1 3h-4l-1-3-2-1-3 .4L2 15l2-2v-2L2 9l2-3.4 3 .4 2-1Z", "M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z"],
   home: ["m3 10 9-7 9 7", "M5 9v11h5v-6h4v6h5V9"],
   grid: ["M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"],
   folder: ["M3 7V5a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z", "M3 9h18"],

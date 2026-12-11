@@ -116,6 +116,7 @@ public class ApiController {
         apps.add(Sql.map("code","MEETINGS","name","会议预约","entry","#/meetings","canManage",false));
         // 所有已完成账号设置的员工都可进入同事圈，审核入口单独鉴权。
         apps.add(Sql.map("code","COMMUNITY","name","百林社区 · 同事圈","entry","#/community","canManage",actor.actions().contains("PLATFORM.COMMUNITY_MANAGE")));
+        if(actor.actions().contains("PLATFORM.LIBRARY_MANAGE")) apps.add(Sql.map("code","LIBRARY_ADMIN","name","技术文库管理","entry","#/library-admin","canManage",true));
         if(actor.actions().contains("PLATFORM.COMMUNITY_MANAGE")) apps.add(Sql.map("code","COMMUNITY_ADMIN","name","社区管理","entry","#/community-admin","canManage",true));
         if(actor.actions().contains("PLATFORM.USERS_MANAGE")) apps.add(Sql.map("code","PEOPLE","name","组织与人员","entry","#/people","canManage",true));
         if(!directory.managedModules(actor).isEmpty()) apps.add(Sql.map("code","ROLES","name","角色与权限","entry","#/roles","canManage",true));

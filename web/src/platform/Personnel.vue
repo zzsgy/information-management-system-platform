@@ -1,7 +1,10 @@
 <script setup lang="ts">
-import { computed, inject, onMounted, ref, watch } from "vue";
+import { computed, defineAsyncComponent, inject, onMounted, ref, watch } from "vue";
 import { api, can, mutate, query, type User } from "./api";
 import EmptyState from "./EmptyState.vue";
+const EmployeeDeparture = defineAsyncComponent(() => import("./EmployeeDeparture.vue"));
+const props = defineProps<{ departureAllowed: boolean; openDeparture: boolean }>();
+const canTransfer = can("PLATFORM.USERS_MANAGE") || can("PLATFORM.PERSONNEL_TRANSFER");
 /** 电脑端人员交接，档案职责与 IT 转岗操作分别按能力开放。 */
 interface Person {
   /** 员工标识。 */ id: string;
@@ -21,7 +24,7 @@ interface Preview {
   /** 部门在途实物借阅数量。 */ outstandingPhysicalLoans: number;
 }
 interface Transfer {
-  /** 带并发版本的当前员工资料。 */ user: User;
+  /** 带并发版本的当前员工资料。 */ user: Pick<User, "id" | "name" | "employeeNo" | "departmentId" | "rowVersion">;
   /** 仅数量，不含业务正文。 */ counts: Record<string, number>;
   /** 必须先处理的任职阻碍。 */ blockers: string[];
 }
@@ -29,7 +32,7 @@ const askPassword =
     inject<(title: string) => Promise<string | null>>("askPassword")!,
   inform = inject<(message: string) => void>("inform")!;
 /** 选人、预览和确认保持在一个工作面板，修改人员后清除过期预览。 */
-const tab = ref(can("ARCHIVE.CONFIG_MANAGE") ? "handover" : "transfer"),
+const tab = ref(props.openDeparture && props.departureAllowed ? "departure" : canTransfer ? "transfer" : "handover"),
   departments = ref<Department[]>([]),
   people = ref<Person[]>([]),
   department = ref(""),
@@ -44,7 +47,7 @@ const tab = ref(can("ARCHIVE.CONFIG_MANAGE") ? "handover" : "transfer"),
   busy = ref(false);
 /** 员工查询受限为前五十条，部门转岗采用独立版本和批准依据。 */
 const keyword = ref(""),
-  users = ref<User[]>([]),
+  users = ref<Person[]>([]),
   transfer = ref<Transfer | null>(null),
   targetDepartment = ref(""),
   transferApproval = ref(""),
@@ -151,18 +154,18 @@ async function commitHandover() {
     busy.value = false;
   }
 }
-/** IT 员工选择只取有界管理列表，所有实物和授权仅显示数量。 */
+/** 专项转岗经办人使用最小人员选择视图，实物及授权只统计数量。 */
 async function search() {
   busy.value = true;
   error.value = "";
   try {
     const [result, options] = await Promise.all([
-      api<{ items: { user: User }[] }>(
-        `/admin/users?${query({ keyword: keyword.value, pageSize: 50, page: 1, status: "ACTIVE" })}`,
+      api<{ items: { selector: Person }[] }>(
+        `/admin/users?${query({ keyword: keyword.value, pageSize: 50, page: 1, status: "ACTIVE", purpose: "PERSONNEL_TRANSFER", projection: "SELECTOR" })}`,
       ),
       api<{ items: Department[] }>("/admin/personnel-department-options"),
     ]);
-    users.value = result.items.map((row) => row.user);
+    users.value = result.items.map((row) => row.selector);
     departments.value = options.items;
   } catch (e) {
     error.value = (e as Error).message;
@@ -171,7 +174,7 @@ async function search() {
   }
 }
 /** 每次选人读取最新并发版本，清除上一人的确认状态。 */
-async function selectUser(user: User) {
+async function selectUser(user: Person) {
   busy.value = true;
   error.value = "";
   transfer.value = null;
@@ -236,40 +239,28 @@ watch(to, () => {
 watch(tab, () => {
   error.value = "";
   if (tab.value === "handover") void loadOptions();
-  else void search();
+  else if (tab.value === "transfer") void search();
 });
 onMounted(() => {
   if (tab.value === "handover") void loadOptions();
-  else void search();
+  else if (tab.value === "transfer") void search();
 });
 </script>
 <template>
   <section class="personnel">
     <header>
-      <span class="eyebrow">组织连续性</span>
-      <h1>{{ tab === "handover" ? "档案员交接" : "员工转岗" }}</h1>
-      <p class="muted">
-        先核对未完事项与责任，再办理职责变更。所有历史记录持续保留。
-      </p>
+      <h1>员工异动</h1>
     </header>
-    <nav class="module-tabs" aria-label="职责变更">
-      <button
-        v-if="can('ARCHIVE.CONFIG_MANAGE')"
-        :class="{ active: tab === 'handover' }"
-        :disabled="busy"
-        @click="tab = 'handover'"
-      >
-        档案员交接</button
-      ><button
-        v-if="can('PLATFORM.USERS_MANAGE')"
-        :class="{ active: tab === 'transfer' }"
-        :disabled="busy"
-        @click="tab = 'transfer'"
-      >
-        员工转岗
-      </button>
+    <nav class="module-tabs" aria-label="员工异动办理类型">
+      <button v-if="canTransfer" :class="{ active: tab === 'transfer' }" :aria-pressed="tab === 'transfer'"
+        :disabled="busy" @click="tab = 'transfer'">员工转岗</button>
+      <button v-if="departureAllowed" :class="{ active: tab === 'departure' }" :aria-pressed="tab === 'departure'"
+        :disabled="busy" @click="tab = 'departure'">员工离职</button>
+      <button v-if="can('ARCHIVE.CONFIG_MANAGE')" :class="{ active: tab === 'handover' }" :aria-pressed="tab === 'handover'"
+        :disabled="busy" @click="tab = 'handover'">档案员交接</button>
     </nav>
-    <div v-if="tab === 'handover'" class="handover-layout">
+    <EmployeeDeparture v-if="tab === 'departure' && departureAllowed" />
+    <div v-else-if="tab === 'handover'" class="handover-layout">
       <section class="panel form-pane">
         <h2>01 · 选择交接双方</h2>
         <label

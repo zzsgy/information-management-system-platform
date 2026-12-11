@@ -7,7 +7,7 @@ import java.util.*;
 
 /** 社区专项管理员接口。查询根据当前会话鉴权，管理命令在事务内重验本人、权限和记录版本。 */
 @RestController
-@RequestMapping("/api/v1/admin/community")
+@RequestMapping("/api/v1/admin")
 public class CommunityAdminController {
     /** 业务数据与平台统一管理命令边界。 */
     private final CommunityModeration moderation;
@@ -21,13 +21,13 @@ public class CommunityAdminController {
     }
 
     /** 管理员按分类分页读取全部已用标签；包括仅见于待审或下架主帖的标签。 */
-    @GetMapping("/tags")
+    @GetMapping("/community/tags")
     public Object tags(@RequestParam Map<String,String> query, HttpServletRequest r) {
         return ok(tags.managed(actor(r), query), r);
     }
 
     /** 合并本分类同义标签，绑定源标签再验证、版本和操作号；版本过期返回 409。 */
-    @PostMapping("/tags/{id}/merge")
+    @PostMapping("/community/tags/{id}/merge")
     public Object merge(@PathVariable UUID id, @RequestBody Map<String,Object> body, HttpServletRequest r) {
         var ctx = context(r);
         return ok(commands.run(ctx, body, "COMMUNITY_TAG", id, "MERGE_COMMUNITY_TAG",
@@ -36,33 +36,34 @@ public class CommunityAdminController {
     }
 
     /** 有权限的管理员按状态读取有界内容列表，匿名帖始终仅返回马甲。 */
-    @GetMapping("/content")
-    public Object contents(@RequestParam Map<String,String> query, HttpServletRequest r) {
-        return ok(moderation.contents(actor(r), query), r);
+    @GetMapping("/{area:community|technical-library}/content")
+    public Object contents(@PathVariable String area, @RequestParam Map<String,String> query, HttpServletRequest r) {
+        return ok(moderation.contents(actor(r), query, CommunityModeration.Desk.fromRoute(area)), r);
     }
     /** 有权限的管理员按字面搜索词库，未授权返回 403。 */
-    @GetMapping("/terms")
+    @GetMapping("/community/terms")
     public Object terms(@RequestParam Map<String,String> query, HttpServletRequest r) {
         return ok(moderation.terms(actor(r), query), r);
     }
     /** 审核通过、驳回或下架须提供一次性再验证、当前版本及稳定操作号。 */
-    @PostMapping("/content/{id}/review")
-    public Object review(@PathVariable UUID id, @RequestBody Map<String,Object> body, HttpServletRequest r) {
+    @PostMapping("/{area:community|technical-library}/content/{id}/review")
+    public Object review(@PathVariable String area, @PathVariable UUID id, @RequestBody Map<String,Object> body, HttpServletRequest r) {
         var ctx = context(r);
+        var desk = CommunityModeration.Desk.fromRoute(area);
         return ok(commands.run(ctx, body, "COMMUNITY_CONTENT", id, "REVIEW_COMMUNITY_CONTENT",
-                () -> ctx.actor().require(CommunityModeration.MANAGE), () -> moderation.review(ctx, id, body),
-                key -> moderation.content(ctx.actor(), key)), r);
+                () -> ctx.actor().require(desk.permission), () -> moderation.review(ctx, id, body, desk),
+                key -> moderation.content(key, desk)), r);
     }
     /** 管理员发布办理说明，非建议主帖和已办结记录拒绝重复办理。 */
-    @PostMapping("/content/{id}/resolve")
+    @PostMapping("/community/content/{id}/resolve")
     public Object resolve(@PathVariable UUID id, @RequestBody Map<String,Object> body, HttpServletRequest r) {
         var ctx = context(r);
         return ok(commands.run(ctx, body, "COMMUNITY_CONTENT", id, "RESOLVE_COMMUNITY_IDEA",
                 () -> ctx.actor().require(CommunityModeration.MANAGE), () -> moderation.resolve(ctx, id, body),
-                key -> moderation.content(ctx.actor(), key)), r);
+                key -> moderation.content(key, CommunityModeration.Desk.COMMUNITY)), r);
     }
     /** 管理员新增并启用一个敏感词；重复词返回冲突，首次添加绑定集合对象再验证。 */
-    @PostMapping("/terms")
+    @PostMapping("/community/terms")
     public Object addTerm(@RequestBody Map<String,Object> body, HttpServletRequest r) {
         var ctx = context(r);
         return ok(commands.run(ctx, body, "COMMUNITY_TERM", ApiController.COLLECTION, "CREATE_COMMUNITY_TERM",
@@ -70,7 +71,7 @@ public class CommunityAdminController {
                 key -> moderation.term(ctx.actor(), key)), r);
     }
     /** 管理员启停词条，省略或使用旧版本无法覆盖当前值。 */
-    @PutMapping("/terms/{id}")
+    @PutMapping("/community/terms/{id}")
     public Object setTerm(@PathVariable UUID id, @RequestBody Map<String,Object> body, HttpServletRequest r) {
         var ctx = context(r);
         return ok(commands.run(ctx, body, "COMMUNITY_TERM", id, "SET_COMMUNITY_TERM",

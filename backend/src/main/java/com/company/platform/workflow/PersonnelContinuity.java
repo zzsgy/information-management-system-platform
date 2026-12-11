@@ -69,15 +69,32 @@ public class PersonnelContinuity {
     private Map<String,Object> handoverResult(UUID id){return Sql.view(db.required("SELECT * FROM workflow.archivist_handover WHERE id=?",id),"id,department_id,from_user_id,to_user_id,created_at,approval_reference,reason");}
     /** 交接事件按部门或批次有界检索；普通员工和平台 IT 不获得档案交接清单。 */
     public Map<String,Object> events(Actor actor,Map<String,String> query){authority.requireSuper(identity.background(actor.sessionId()),"ARCHIVE.CONFIG_MANAGE");Inputs.only(query,"departmentId","handoverBatchId","page","pageSize");int page=Inputs.integer(query.get("page"),1,1,100000),size=Inputs.integer(query.get("pageSize"),20,1,100);String where=" FROM workflow.assignment_event e WHERE 1=1";List<Object> args=new ArrayList<>();if(query.containsKey("departmentId")){where+=" AND e.department_id=?";args.add(Inputs.uuid(query.get("departmentId")));}if(query.containsKey("handoverBatchId")){where+=" AND e.handover_batch_id=?";args.add(Inputs.uuid(query.get("handoverBatchId")));}long total=db.count("SELECT count(*)"+where,args.toArray());args.add(size);args.add((page-1)*size);return Sql.map("items",db.rows("SELECT e.*"+where+" ORDER BY e.created_at DESC,e.id LIMIT ? OFFSET ?",args.toArray()).stream().map(r->Sql.view(r,"id,step_id,department_id,handover_batch_id,from_user_id,to_user_id,operator_id,reason,approval_reference,created_at")).toList(),"total",total,"page",page,"pageSize",size);}
-    /** 转岗预览仅显示授权和实物责任数量，不向 IT 泄露档案正文或借阅题名。 */
-    public Map<String,Object> transferPreview(Actor actor,UUID user){identity.background(actor.sessionId()).require("PLATFORM.USERS_MANAGE");return Sql.map("user",directory.user(user),"counts",counts(user),"blockers",blockers(user));}
-    /** 转岗部门选择只需人员管理权，返回最小名称，不借道开放组织维护配置。 */
-    public Map<String,Object> departmentOptions(Actor actor){identity.background(actor.sessionId()).require("PLATFORM.USERS_MANAGE");return Sql.map("items",db.rows("SELECT id,name FROM iam.department WHERE status='ACTIVE' ORDER BY code LIMIT 1000"));}
+    /** 单项转岗经办人不能通过转岗回收平台 IT 任职。 */
+    private void requireTransferTarget(Actor actor, UUID user) {
+        var current = identity.background(actor.sessionId());
+        current.requirePersonnelTransfer();
+        if (!current.actions().contains("PLATFORM.USERS_MANAGE") && db.count(
+                "SELECT count(*) FROM iam.user_role WHERE user_id=? AND module='PLATFORM' AND role_code='IT_ADMIN' AND state='ACTIVE'",user) > 0)
+            throw ApiFault.denied();
+    }
+    /** 单项转岗经办人只读员工标识、部门和版本，原人员管理员保留既有资料投影。 */
+    public Map<String,Object> transferPreview(Actor actor, UUID user) {
+        requireTransferTarget(actor,user);
+        var person = actor.actions().contains("PLATFORM.USERS_MANAGE") ? directory.user(user)
+                : Sql.view(db.required("SELECT id,name,employee_no,department_id,row_version FROM iam.user_account WHERE id=?",user),
+                        "id,name,employee_no,department_id,row_version");
+        return Sql.map("user",person,"counts",counts(user),"blockers",blockers(user));
+    }
+    /** 转岗经办人只读取可选部门名称。 */
+    public Map<String,Object> departmentOptions(Actor actor) {
+        identity.background(actor.sessionId()).requirePersonnelTransfer();
+        return Sql.map("items",db.rows("SELECT id,name FROM iam.department WHERE status='ACTIVE' ORDER BY code LIMIT 1000"));
+    }
     /** 高风险转岗先收回旧个人权限和在审申请，再修改部门；新岗位权限另按批准依据配置。 */
     @Transactional public Map<String,Object> transfer(Commands.Context ctx,UUID user,Map<String,Object> body){
         Inputs.only(body,"targetDepartmentId","approvalRef","handoverNote");UUID target=Inputs.uuid(body.get("targetDepartmentId"));Inputs.text(body,"approvalRef",256);Inputs.text(body,"handoverNote",2000);
         db.rows("SELECT pg_advisory_xact_lock(61427002)");db.rows("SELECT id FROM iam.user_account WHERE id IN (?,?) ORDER BY id FOR UPDATE",ctx.actor().userId(),user);
-        return commands.run(ctx,body,"USER",user,"CHANGE_DEPARTMENT",()->identity.background(ctx.actor().sessionId()).require("PLATFORM.USERS_MANAGE"),()->{
+        return commands.run(ctx,body,"USER",user,"CHANGE_DEPARTMENT",()->requireTransferTarget(ctx.actor(),user),()->{
             if(user.equals(ctx.actor().userId()))throw ApiFault.denied();var person=db.required("SELECT * FROM iam.user_account WHERE id=? FOR UPDATE",user);Commands.version(ctx,person);
             UUID change=moveDepartment(ctx,person,target,(String)body.get("approvalRef"),(String)body.get("handoverNote"),false);
             identity.invalidate(user,"DEPARTMENT_CHANGE",ctx.operation());return transferResult(change);

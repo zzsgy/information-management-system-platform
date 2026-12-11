@@ -158,14 +158,13 @@ onBeforeUnmount(() => overviewRequest?.abort());
         </p>
       </div>
       <div class="pr-actions">
-        <a v-if="admin" class="secondary" href="#/production">节点单据</a>
         <a
-          v-else-if="overview?.canManage"
+          v-if="!admin && overview?.canManage"
           class="secondary"
           href="#/production/admin"
           >后台管理</a
         >
-        <a class="secondary" href="#/production/dashboard"
+        <a v-if="!admin" class="secondary" href="#/production/dashboard"
           ><Icon name="chart" :size="16" />经营大屏</a
         >
         <button

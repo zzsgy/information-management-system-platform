@@ -255,7 +255,6 @@ onMounted(() => void loadList());
   <section class="departure">
     <header class="page-heading">
       <div>
-        <h1>员工离职</h1>
         <p class="muted">核对人员和未完事项，办理后立即收回账号访问权限，并保存离职档案。</p>
       </div>
     </header>

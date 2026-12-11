@@ -14,6 +14,7 @@ export interface User {
 }
 /** 分模块角色，不含业务对象内容授权。 */
 export interface Role {
+  /** 专项管理职责可配置的动作，仅在角色目录中提供。 */ dutyPermissions?: string[];
   /** 角色标识。 */ id: string;
   /** 所属模块。 */ module: "PLATFORM" | "DRIVE" | "ARCHIVE";
   /** 稳定角色代码。 */ code: string;

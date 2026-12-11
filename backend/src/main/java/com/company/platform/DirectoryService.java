@@ -8,6 +8,12 @@ import java.util.*;
 /** 组织、员工与分模块角色领域服务；跨对象管理写入由 Commands 保证事务和锁顺序。 */
 @Service
 public class DirectoryService {
+    /** 专项职责使用现有任职与授权版本。可配置动作仅限该职责所属业务。 */
+    private static final Map<String, List<String>> BUSINESS_DUTIES = Map.of(
+            "COMMUNITY_MANAGER", List.of("PLATFORM.COMMUNITY_MANAGE"),
+            "LIBRARY_MANAGER", List.of("PLATFORM.LIBRARY_MANAGE"),
+            "PRODUCTION_MANAGER", List.of("PLATFORM.PRODUCTION_VIEW","PLATFORM.PRODUCTION_SUBMIT","PLATFORM.PRODUCTION_MANAGE"),
+            "TRANSFER_MANAGER", List.of("PLATFORM.PERSONNEL_TRANSFER"));
     /** 对外部门和权限字段白名单。 */
     public static final String DEPARTMENT_FIELDS = "id,code,name,parent_id,status,sort_order,row_version";
     /** 名片资料仅通过人员管理投影返回。 */
@@ -142,6 +148,7 @@ public class DirectoryService {
     /** 人员选择器限对应的管理动作；公盘资料筛选只使用部门选择器。 */
     private void selector(Actor actor, String purpose) {
         switch (Objects.toString(purpose, "")) {
+            case "PERSONNEL_TRANSFER" -> actor.requirePersonnelTransfer();
             case "ACCOUNT_ADMIN" -> actor.require("PLATFORM.USERS_MANAGE");
             case "DRIVE_GRANT" -> actor.require("DRIVE.ROLES_MANAGE");
             case "ARCHIVE_GRANT" -> actor.require("ARCHIVE.ROLES_MANAGE");
@@ -173,7 +180,15 @@ public class DirectoryService {
         String module = Inputs.choice(query.get("module"), "PLATFORM", "DRIVE", "ARCHIVE");
         checkModule(actor, module, true);
         return page("iam.role", " WHERE module=?", List.of(module), query, "id",
-                row -> Sql.view(row, IdentityService.ROLE_FIELDS));
+                this::roleView);
+    }
+
+    /** 角色目录提供可分配职责，前端和服务端使用同一份动作边界。 */
+    private Map<String,Object> roleView(Map<String,Object> row) {
+        var role = Sql.view(row, IdentityService.ROLE_FIELDS);
+        if ("PLATFORM".equals(row.get("module")) && BUSINESS_DUTIES.containsKey(row.get("code")))
+            role.put("dutyPermissions", BUSINESS_DUTIES.get(row.get("code")));
+        return role;
     }
 
     /** 查询角色详情时单独核验模块，防止通过 ID 跨模块读取配置。 */
@@ -187,7 +202,7 @@ public class DirectoryService {
                 id);
         // V1.1 的 permissions/scopePolicies 没有 effect 关联，附加 assignments
         // 明确表达允许/拒绝，避免前端误把拒绝当允许。
-        return Sql.map("role", Sql.view(row, IdentityService.ROLE_FIELDS), "permissions",
+        return Sql.map("role", roleView(row), "permissions",
                 permissions.stream().map(p -> Sql.view(p, PERMISSION_FIELDS)).toList(), "scopePolicies",
                 permissions.stream().map(p -> Sql.map("code", p.get("scope_policy"))).toList(),
                 "assignments", permissions.stream().map(p -> Sql.map("permissionId", p.get("id"), "scopePolicy",
@@ -452,6 +467,13 @@ public class DirectoryService {
             role.put("assignment_department", department);
             grouped.computeIfAbsent(module, k -> new ArrayList<>()).add(role);
         }
+        // 兼容只认识生产管理员的旧客户端。业务管理员身份必须对应至少一项实际任职。
+        var platform = grouped.getOrDefault("PLATFORM", List.of());
+        boolean hasDuty = platform.stream().anyMatch(role -> BUSINESS_DUTIES.containsKey(role.get("code")));
+        boolean businessAdmin = platform.stream().anyMatch(role -> "BUSINESS_ADMIN".equals(role.get("code")));
+        if (businessAdmin && !hasDuty) throw ApiFault.invalid("请至少选择一项业务管理职责");
+        if (hasDuty && !businessAdmin)
+            platform.add(db.required("SELECT * FROM iam.role WHERE module='PLATFORM' AND code='BUSINESS_ADMIN' AND status='ACTIVE'"));
         if (grouped.getOrDefault("DRIVE", List.of()).size() > 1)
             throw ApiFault.conflict("每人只能有一个有效公盘角色");
         Map<String, List<Map<String, Object>>> removals = new LinkedHashMap<>(), additions = new LinkedHashMap<>();
@@ -510,6 +532,9 @@ public class DirectoryService {
         checkModule(ctx.actor(), (String) role.get("module"), false);
         if ("PLATFORM".equals(role.get("module")) && "IT_ADMIN".equals(role.get("code")))
             throw ApiFault.invalid("IT 管理员具有固定的系统管理权限，请通过人员角色分配授予或撤销该资格");
+        if ("BUSINESS_ADMIN".equals(role.get("code")) && "PLATFORM".equals(role.get("module")))
+            throw ApiFault.invalid("业务管理员通过具体管理职责获得权限");
+        var duty = "PLATFORM".equals(role.get("module")) ? BUSINESS_DUTIES.get(role.get("code")) : null;
         Commands.version(ctx, role);
         List<Map<String, Object>> inputs = Inputs.objects(body.get("permissions"), 100);
         Set<UUID> seen = new HashSet<>();
@@ -519,6 +544,9 @@ public class DirectoryService {
             if (!seen.add(permission))
                 throw ApiFault.invalid("权限不能重复");
             var p = db.required("SELECT * FROM iam.permission WHERE id=?", permission);
+            if (Set.of("PLATFORM.ROLES_MANAGE","PLATFORM.SECURITY_MANAGE").contains(p.get("code")) && "ALLOW".equals(input.get("effect")))
+                throw ApiFault.invalid("平台角色与安全管理由平台 IT 任职授予");
+            if (duty != null && !duty.contains(p.get("code"))) throw ApiFault.invalid("该权限超出这项业务职责");
             if (!p.get("module").equals(role.get("module")))
                 throw ApiFault.denied();
             if (!(input.get("scopePolicy") instanceof Map<?, ?> policy) || !policy.keySet().equals(Set.of("code"))
@@ -526,7 +554,13 @@ public class DirectoryService {
                 throw ApiFault.invalid("本批管理权限仅支持固定 COMPANY 范围");
             Inputs.choice(input.get("effect"), "ALLOW", "DENY");
         }
-        db.update("DELETE FROM iam.role_permission WHERE role_id=?", id);
+        if (duty == null) {
+            db.update("DELETE FROM iam.role_permission WHERE role_id=?", id);
+        } else {
+            // 老生产角色可能被单独配置过其他动作，保存本职责时只改本页可编辑的动作。
+            for (String code : duty)
+                db.update("DELETE FROM iam.role_permission WHERE role_id=? AND permission_id IN (SELECT id FROM iam.permission WHERE code=?)", id, code);
+        }
         for (var input : inputs)
             db.update(
                     "INSERT INTO iam.role_permission(role_id,permission_id,scope_policy,effect,changed_by) VALUES(?,?,'COMPANY',?,?)",

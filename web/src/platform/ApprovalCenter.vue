@@ -160,6 +160,7 @@ onMounted(() => load("flows"));
     <template v-else-if="tab === 'flows'">
       <div class="flow-grid">
         <a v-if="archiveEntry" class="panel flow" href="#/workflow"><Icon name="archive" :size="22" /><strong>档案业务审批</strong><span>进入档案办理台</span></a>
+        <a v-if="can('PLATFORM.LIBRARY_MANAGE')" class="panel flow" href="#/library-admin"><Icon name="file" :size="22" /><strong>技术文库审核</strong><span>进入技术文库管理</span></a>
         <a v-if="can('PLATFORM.COMMUNITY_MANAGE')" class="panel flow" href="#/community-admin"><Icon name="message" :size="22" /><strong>社区内容审核</strong><span>进入社区管理</span></a>
         <button v-for="flow in templates" :key="flow.id" class="panel flow" @click="choose(flow)"><Icon name="check" :size="22" />
           <strong>{{ flow.name }}</strong><span>{{ flow.approvers.join(' → ') }}</span></button>
