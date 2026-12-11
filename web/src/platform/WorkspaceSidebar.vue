@@ -22,15 +22,8 @@ defineProps<{
       <span>首页</span>
     </a>
     <template v-for="item in applications" :key="item.code">
-      <!-- 首页预留模块仅说明开发状态，真实应用继续使用原有导航链接。 -->
-      <div v-if="item.code === 'production-monitor'" class="workspace-upcoming">
-        <Icon :name="item.icon" :size="19" />
-        <span>{{ item.name }}</span>
-        <small>规划中</small>
-        <p>{{ productionMonitorSummary }}</p>
-      </div>
       <a
-        v-else
+        :title="item.code === 'production' ? productionMonitorSummary : undefined"
         :href="'#/' + item.code"
         class="workspace-module-link"
         :class="{ active: activeModule === item.code }"
@@ -137,42 +130,6 @@ defineProps<{
 
 .workspace-sidebar .application-trailing {
   opacity: 0.65;
-}
-
-.workspace-upcoming {
-  display: grid;
-  grid-template-columns: 22px minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 6px;
-  min-height: 40px;
-  padding: 6px 8px;
-  color: var(--text-secondary);
-  font-size: 13px;
-  line-height: 1.45;
-}
-
-.workspace-upcoming small {
-  padding: 1px 4px;
-  border: 1px solid var(--line);
-  border-radius: 4px;
-  font-size: 10px;
-  white-space: nowrap;
-}
-
-.workspace-upcoming p {
-  grid-column: 2 / -1;
-  margin: 0;
-  font-size: 12px;
-}
-
-/* 较窄的菜单把状态移到名称下方，避免长模块名单字换行。 */
-@media (max-width: 1380px) {
-  .workspace-upcoming {
-    grid-template-columns: 22px minmax(0, 1fr);
-    row-gap: 2px;
-  }
-  .workspace-upcoming svg { grid-row: span 2; }
-  .workspace-upcoming small { grid-column: 2; justify-self: start; }
 }
 
 .workspace-subnav a:hover,

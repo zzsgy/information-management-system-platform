@@ -61,7 +61,7 @@ public class FileInspectionService {
         if(!"CHECK_PENDING".equals(session.get("state")) || !id.equals(session.get("job_id")) || session.get("object_id")==null) throw ApiFault.conflict("上传状态不允许检测");
         var object=db.required("SELECT * FROM storage.object WHERE id=? AND state='CHECK_PENDING' FOR UPDATE",session.get("object_id"));
         String module=(String)session.get("module"),purpose=(String)session.get("purpose"); UUID context=(UUID)session.get("business_context_id");
-        boundaries.require(actor,module,purpose,context,"FILE_CHECK",true); UUID service=worker(module,purpose,context);
+        boundaries.require(actor,module,purpose,context,"FILE_CHECK",true); UUID service=worker(actor,module,purpose,context);
         int attempt=((Number)job.get("attempt_count")).intValue()+1; String lease=UUID.randomUUID().toString(); UUID attemptId=UUID.randomUUID();
         db.update("UPDATE ops.job_attempt SET state='ABANDONED',ended_at=CURRENT_TIMESTAMP,sanitized_error='LEASE_EXPIRED' WHERE job_id=? AND state='RUNNING'",id);
         db.update("UPDATE ops.job SET state='RUNNING',lease_owner=?,lease_until=CURRENT_TIMESTAMP+interval '11 minutes',attempt_count=?,error_code=NULL WHERE id=?",lease,attempt,id);
@@ -72,9 +72,11 @@ public class FileInspectionService {
         return new Work(id,upload,(UUID)object.get("id"),attemptId,service,lease,module,purpose,context,(String)object.get("storage_key"),(String)object.get("sha256"),((Number)object.get("byte_size")).longValue(),(String)object.get("original_name"),(String)session.get("expected_media_type"),((Number)job.get("input_version")).intValue(),!paused);
     }
     /** 服务身份只允许明确模块和部门，不能作为全公司上传或正文读取通行证。 */
-    private UUID worker(String module,String purpose,UUID context) {
+    private UUID worker(Actor actor,String module,String purpose,UUID context) {
         UUID service; try { service=Inputs.uuid(services.configured(module.equals("ARCHIVE")?"platform.scanner.archive-service-id":module.equals("PLATFORM")?"platform.scanner.platform-service-id":"platform.scanner.service-id")); } catch(RuntimeException e) { throw new ApiFault(503,"SERVICE_IDENTITY_UNAVAILABLE","文件检测服务身份尚未配置，请联系管理员"); }
         if(!Set.of("DRIVE","ARCHIVE","PLATFORM").contains(module)) throw SystemFailure.FILE_CHECK_FAILED.fault();
+        // 生产批次会跨车间流转，各岗位原件按本次上传员工的当前部门核验扫描身份。
+        if(purpose.equals("PRODUCTION_RECORD"))return services.require(service,"FILE_CHECK",module,Inputs.uuid(actor.user().get("departmentId")),"FILE_CHECK");
         // 凭据上下文是固定审批节点；总经理节点没有所属部门，沿用申请人所属部门限制检测身份。
         String scope=Set.of("IMPORT_XLSX","ARCHIVE_REGISTRATION_CHECKLIST").contains(purpose)?"SELECT id AS department_id FROM iam.department WHERE id=? AND status='ACTIVE'":purpose.equals("EVIDENCE")?"SELECT COALESCE(s.department_id,u.department_id) AS department_id FROM workflow.step s JOIN workflow.instance w ON w.id=s.instance_id JOIN iam.user_account u ON u.id=w.applicant_id WHERE s.id=?":module.equals("ARCHIVE")?"SELECT department_id FROM archive.record WHERE id=?":"SELECT department_id FROM drive.folder WHERE id=?";
         if(purpose.equals("DRIVE_VERSION"))scope="SELECT publishing_department_id AS department_id FROM drive.document WHERE id=? AND status='ACTIVE'";
@@ -84,7 +86,7 @@ public class FileInspectionService {
     }
     /** 确认当前租约和权限仍有效后才提交检测结论，签名库不可用保持待检测。 */
     private void finish(Actor actor,Work work,ClamFileScanner.Verdict verdict,String media,UUID request) {
-        identity.lockActor(actor); boundaries.require(actor,work.module(),work.purpose(),work.context(),"FILE_CHECK",true); worker(work.module(),work.purpose(),work.context());
+        identity.lockActor(actor); boundaries.require(actor,work.module(),work.purpose(),work.context(),"FILE_CHECK",true); worker(actor,work.module(),work.purpose(),work.context());
         var job=db.required("SELECT *,lease_until>CURRENT_TIMESTAMP AS valid FROM ops.job WHERE id=? FOR UPDATE",work.job());
         var session=db.required("SELECT * FROM storage.upload_session WHERE id=? FOR UPDATE",work.upload());
         if(!"RUNNING".equals(job.get("state")) || !work.lease().equals(job.get("lease_owner")) || !Boolean.TRUE.equals(job.get("valid")) || ((Number)job.get("input_version")).intValue()!=work.inputVersion() || !work.object().equals(session.get("object_id")) || !"CHECK_PENDING".equals(session.get("state"))) throw ApiFault.conflict("检测结果已失效");

@@ -1,0 +1,387 @@
+/* 大屏两套配色共享一个业务视图，普通平台页面沿用原主题。 */
+.production-board {
+  --bg: #091522;
+  --surface: #102338;
+  --layer: #162c43;
+  --ink: #eef6ff;
+  --sub: #aec3d7;
+  --edge: #30495f;
+  --accent: #70e7e4;
+  --warm: #ffab83;
+  --alarm-bg: #362a31;
+  --card-line: #376478;
+  --kpi-fill: #164450;
+  color-scheme: dark;
+  display: grid;
+  gap: 16px;
+  padding: clamp(16px, 2.4vw, 38px);
+  border-radius: 16px;
+  background:
+    radial-gradient(ellipse at 85% 0%, #2683b120, transparent 50%), var(--bg);
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+.production-board.day {
+  --bg: #f2f5f1;
+  --surface: #fff;
+  --layer: #edf3ec;
+  --ink: #17362e;
+  --sub: #496455;
+  --edge: #cbd9ce;
+  --accent: #0c6953;
+  --warm: #9b4027;
+  --alarm-bg: #ffefe4;
+  --card-line: #a1c6b6;
+  --kpi-fill: #d7ece1;
+  color-scheme: light;
+}
+.production-board:fullscreen {
+  height: 100%;
+  overflow: auto;
+  border-radius: 0;
+  align-content: start;
+}
+.board-heading,
+.board-heading nav,
+.controls,
+.pane-title,
+.production-board dialog header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 9px;
+  flex-wrap: wrap;
+}
+.board-heading h1,
+.board-pane h2,
+.production-board dialog h2 {
+  margin: 0;
+  color: var(--ink);
+}
+.board-heading h1 {
+  font-size: clamp(25px, 2.2vw, 40px);
+}
+.board-heading p,
+.board-note {
+  margin: 4px 0;
+  color: var(--sub);
+  font-size: 13px;
+}
+.production-board button,
+.production-board a,
+.production-board select {
+  font: inherit;
+  color: var(--ink);
+  border: 1px solid var(--edge);
+  border-radius: 7px;
+  background: var(--layer);
+  padding: 6px 11px;
+  cursor: pointer;
+  text-decoration: none;
+  min-width: 0;
+}
+.production-board :is(button, a):hover {
+  border-color: var(--accent);
+}
+.production-board :is(button, select, a):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.production-board button:disabled {
+  opacity: 0.55;
+}
+.production-board [aria-pressed="true"] {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.controls {
+  justify-content: flex-start;
+  gap: 14px;
+}
+.controls label {
+  font-size: 13px;
+  color: var(--sub);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.controls select {
+  max-width: 220px;
+}
+.metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+.metrics > button {
+  position: relative;
+  overflow: hidden;
+  min-height: 112px;
+  text-align: left;
+  display: grid;
+  align-content: center;
+  gap: 4px;
+  border-radius: 11px;
+  padding: 13px 16px;
+  background: linear-gradient(108deg, var(--surface), var(--kpi-fill));
+  border-color: var(--card-line);
+}
+.metrics > button:before {
+  content: "";
+  position: absolute;
+  inset: 12px auto 12px 0;
+  width: 2px;
+  background: var(--accent);
+}
+.metrics > button[data-metric="attention"]:before {
+  background: var(--warm);
+}
+.metrics strong {
+  color: var(--ink);
+  font:
+    650 clamp(30px, 3vw, 50px) / 1 "Bahnschrift",
+    "Segoe UI",
+    sans-serif;
+}
+.metrics small,
+.board-pane td small,
+.alarm-list small,
+.production-board dialog small {
+  color: var(--sub);
+  display: block;
+  font-size: 12px;
+}
+.metrics strong small {
+  display: inline;
+  margin-left: 6px;
+}
+.metrics span,
+.metrics strong,
+.metrics small {
+  z-index: 1;
+}
+.metrics .metric-art {
+  position: absolute;
+  right: 3%;
+  top: 18%;
+  width: 32%;
+  height: 64%;
+  pointer-events: none;
+}
+.day .metric-art {
+  filter: brightness(0.62) saturate(1.3);
+}
+.board-panels {
+  display: grid;
+  grid-template-columns: minmax(0, 1.22fr) minmax(0, 1fr);
+  gap: 14px;
+}
+.board-pane {
+  background: var(--surface);
+  color: var(--ink);
+  border: 1px solid var(--edge);
+  border-radius: 11px;
+  padding: 16px;
+  min-width: 0;
+}
+.board-pane h2 {
+  font-size: 19px;
+}
+.pane-title h2:before {
+  content: "";
+  display: inline-block;
+  width: 3px;
+  height: 0.9em;
+  margin-right: 8px;
+  background: var(--accent);
+}
+.board-panels section:nth-child(2) h2:before {
+  background: var(--warm);
+}
+.board-scroll {
+  overflow: auto;
+  max-height: 480px;
+}
+.board-scroll table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: left;
+  background: transparent;
+  color: var(--ink);
+  table-layout: auto;
+}
+.board-scroll th,
+.board-scroll td {
+  padding: 9px 8px;
+  border: 0;
+  border-bottom: 1px solid var(--edge);
+  color: var(--ink);
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.board-scroll th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--layer);
+  color: var(--sub);
+  font-size: 12px;
+}
+.board-scroll tr {
+  background: transparent;
+}
+.production-board .batch-link {
+  padding: 3px 0;
+  color: var(--ink);
+  text-align: left;
+  background: none;
+  border: 0;
+  font-weight: 600;
+}
+.board-step,
+.production-board .batch-link:hover {
+  color: var(--accent);
+}
+.production-board .alarm-text {
+  color: var(--warm);
+}
+.board-empty {
+  color: var(--sub);
+  padding: 22px 6px;
+  text-align: center;
+}
+.alarm-list > button {
+  display: grid;
+  gap: 4px;
+  width: 100%;
+  text-align: left;
+  margin-top: 6px;
+  background: var(--surface);
+  color: var(--ink);
+  border: 0;
+  border-bottom: 1px solid var(--edge);
+  border-radius: 0;
+}
+.alarm-list span {
+  font-size: 13px;
+  color: var(--sub);
+}
+.alarm-list strong {
+  font-size: 15px;
+}
+.flow > div {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 11px;
+}
+.flow button {
+  text-align: left;
+}
+.flow button b {
+  display: block;
+  font-size: 23px;
+  color: var(--accent);
+}
+.production-board dialog {
+  width: min(470px, 94vw);
+  max-height: 85vh;
+  padding: 0;
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--edge);
+  border-radius: 12px;
+  box-shadow: 0 12px 70px #0006;
+}
+.production-board dialog::backdrop {
+  background: #09142694;
+}
+.production-board dialog article {
+  padding: 20px;
+}
+.production-board dialog h2 {
+  font-size: 19px;
+  overflow-wrap: anywhere;
+}
+.production-board dl {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 8px 16px;
+}
+.production-board dt {
+  color: var(--sub);
+}
+.production-board dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.production-board details {
+  border-block: 1px solid var(--edge);
+  padding: 10px 0;
+}
+.production-board summary {
+  cursor: pointer;
+}
+.alarm-card {
+  padding: 12px;
+  background: var(--alarm-bg);
+  border-radius: 7px;
+  margin-bottom: 8px;
+}
+.alarm-card p {
+  margin: 4px 0;
+}
+.board-error {
+  color: var(--warm);
+  margin: 0;
+}
+@media (max-width: 1040px) {
+  .metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .board-panels {
+    grid-template-columns: 1fr;
+  }
+  .flow > div {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+@media (max-width: 580px) {
+  .production-board {
+    padding: 10px;
+    gap: 10px;
+  }
+  .board-heading nav {
+    justify-content: flex-start;
+  }
+  .board-heading nav :is(a, button) {
+    font-size: 12px;
+  }
+  .metrics {
+    gap: 6px;
+  }
+  .metrics > button {
+    padding: 9px;
+    min-height: 90px;
+  }
+  .metrics .metric-art {
+    width: 24%;
+    opacity: 0.75;
+  }
+  .board-pane {
+    padding: 10px;
+  }
+  .board-scroll td,
+  .board-scroll th {
+    font-size: 12px;
+  }
+  .flow > div {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .controls {
+    gap: 5px;
+  }
+  .controls select {
+    max-width: 130px;
+  }
+}

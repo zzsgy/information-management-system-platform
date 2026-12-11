@@ -84,6 +84,7 @@ export async function uploadArchivePdf(
     | "IMPORT_XLSX"
     | "ARCHIVE_CHECKLIST"
     | "ARCHIVE_REGISTRATION_CHECKLIST"
+    | "PRODUCTION_RECORD"
     | "ARCHIVE_ATTACHMENT" = "ARCHIVE_PDF",
   /** 导入所属模块；普通档案和凭据仍固定为 ARCHIVE。 */ module:
     | "ARCHIVE"
@@ -99,11 +100,13 @@ export async function uploadArchivePdf(
     file.size > 50 * 1024 * 1024 ||
     !(workbook
       ? file.name.toLowerCase().endsWith(".xlsx")
-      : purpose === "ARCHIVE_ATTACHMENT"
-        ? /\.(pdf|docx?|xlsx?|pptx?)$/i.test(file.name)
-        : purpose === "EVIDENCE"
-          ? /\.(pdf|jpe?g|png|mp3|m4a|wav|amr)$/i.test(file.name)
-          : file.name.toLowerCase().endsWith(".pdf"))
+      : purpose === "PRODUCTION_RECORD"
+        ? /\.(pdf|docx?|xlsx?|jpe?g|png)$/i.test(file.name)
+        : purpose === "ARCHIVE_ATTACHMENT"
+          ? /\.(pdf|docx?|xlsx?|pptx?)$/i.test(file.name)
+          : purpose === "EVIDENCE"
+            ? /\.(pdf|jpe?g|png|mp3|m4a|wav|amr)$/i.test(file.name)
+            : file.name.toLowerCase().endsWith(".pdf"))
   )
     throw new Error("请选择符合用途且不超过50 MB的文件。");
   async function sha(blob: Blob) {
@@ -130,7 +133,7 @@ export async function uploadArchivePdf(
         expectedSha256: hash,
         expectedMediaType: workbook
           ? "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-          : ["EVIDENCE", "ARCHIVE_ATTACHMENT"].includes(purpose)
+          : ["EVIDENCE", "ARCHIVE_ATTACHMENT", "PRODUCTION_RECORD"].includes(purpose)
             ? "application/octet-stream"
             : "application/pdf",
       }),

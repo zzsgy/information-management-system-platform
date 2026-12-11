@@ -37,6 +37,9 @@ import HomeQuoteSettings from "./HomeQuoteSettings.vue";
 import { loadHomeQuotePreferences, saveHomeQuotePreferences, type HomeQuotePreferences } from "./homeQuotePreferences";
 import WorkspaceSidebar from "./WorkspaceSidebar.vue";
 import ServiceHealthNotice from "./ServiceHealthNotice.vue";
+/** 生产岗位与经营大屏按需加载，共用当前登录会话。 */
+const ProductionWorkspace = defineAsyncComponent(() => import("./ProductionWorkspace.vue"));
+const ProductionDashboard = defineAsyncComponent(() => import("./ProductionDashboard.vue"));
 /** 首页扩展页面仅在访问时加载，员工不下载全部内容管理表单。 */
 const PortalAnnouncements = defineAsyncComponent(
   () => import("./PortalAnnouncements.vue"),
@@ -197,6 +200,9 @@ const tabs = computed(() =>
     },
     { code: "drive", name: "企业公盘", visible: can("DRIVE.ACCESS") },
     { code: "archive", name: "档案管理", visible: true },
+    { code: "production", name: "生产全链路监控", visible: can("PLATFORM.PRODUCTION_VIEW") },
+    { code: "production/dashboard", name: "生产经营大屏", visible: can("PLATFORM.PRODUCTION_VIEW") },
+    { code: "production/admin", name: "生产批次管理", visible: can("PLATFORM.PRODUCTION_MANAGE") },
     { code: "meetings", name: "会议预约", visible: !systemAdministrator.value },
     {
       code: "meeting-config",
@@ -273,6 +279,8 @@ const workspaceCodes = new Set([
   "community",
   "drive",
   "archive",
+  "production",
+  "production/dashboard",
   "meetings",
   "workflow",
   "announcements",
@@ -293,6 +301,7 @@ const managementGroups = computed(() =>
         "portal-admin",
         "community-admin",
         "meeting-config",
+        "production/admin",
         "catalog",
         "imports",
         "scanning",
@@ -320,7 +329,10 @@ const managementGroups = computed(() =>
     .filter((group) => group.items.length),
 );
 const allowedRoute = computed(() => {
-  const requested = route.value.split("?")[0];
+  const target = route.value.split("?")[0];
+  const requested = target === "production-monitor" ? "production" : target;
+  if (requested === "production" && can("PLATFORM.PRODUCTION_VIEW") && !can("PLATFORM.PRODUCTION_SUBMIT"))
+    return "production/dashboard";
   if (requested === "search") {
     if (can("DRIVE.ACCESS") && can("ARCHIVE.ACCESS")) return "search";
     if (can("DRIVE.ACCESS")) return "drive";
@@ -377,6 +389,7 @@ const workspaceApplications = computed(() => {
   const icons = {
     drive: "file",
     archive: "archive",
+    production: "chart",
     meetings: "calendar",
     "data-intake": "database",
     community: "message",
@@ -392,15 +405,8 @@ const workspaceApplications = computed(() => {
   return apps;
 });
 
-/** 首页在公盘、档案之后展示规划中的生产看板；真实应用仍来自当前账号的可见清单。 */
-const homeApplications = computed(() => {
-  const apps = [...workspaceApplications.value];
-  const next = apps.findIndex(item => item.code !== "drive" && item.code !== "archive");
-  apps.splice(next < 0 ? apps.length : next, 0, { code: "production-monitor", name: "生产全链路监控", icon: "chart" });
-  return apps;
-});
-
 const currentWorkspaceModule = computed(() => {
+  if (allowedRoute.value === "production/dashboard") return "production";
   if (allowedRoute.value === "data-intake") return "data-intake";
   if (inManagement.value) return "management";
   if (inArchive.value) return "archive";
@@ -727,14 +733,14 @@ onUnmounted(() => {
     <HomeQuoteSettings v-if="quotePreferences" :key="profile.user.id" ref="quoteDialog"
       :preferences="quotePreferences" :save-preferences="updateQuotePreferences" />
     <WorkspaceSidebar
-      :applications="homeApplications"
+      :applications="workspaceApplications"
       :active-module="currentWorkspaceModule"
       :active-route="allowedRoute"
       :groups="workspaceSubnav"
     />
     <dialog ref="navDialog" class="mobile-navigation" aria-label="系统导航" @click="($event.target as Element).closest('a') && navDialog?.close()">
       <button type="button" class="text-button mobile-nav-close" @click="navDialog?.close()">关闭导航</button>
-      <WorkspaceSidebar :applications="homeApplications" :active-module="currentWorkspaceModule" :active-route="allowedRoute" :groups="workspaceSubnav"/>
+      <WorkspaceSidebar :applications="workspaceApplications" :active-module="currentWorkspaceModule" :active-route="allowedRoute" :groups="workspaceSubnav"/>
     </dialog>
     <ServiceHealthNotice
       v-if="
@@ -756,7 +762,10 @@ onUnmounted(() => {
         :class="{ 'management-content': inManagement }"
         :key="route"
       >
-        <PortalSearchResults v-if="allowedRoute === 'search'" />
+        <ProductionDashboard v-if="allowedRoute === 'production/dashboard'" />
+        <ProductionWorkspace v-else-if="allowedRoute === 'production' || allowedRoute === 'production/admin'"
+          :mode="allowedRoute === 'production/admin' ? 'admin' : 'employee'" />
+        <PortalSearchResults v-else-if="allowedRoute === 'search'" />
         <ApprovalCenter v-else-if="allowedRoute === 'approvals'" :administrator="systemAdministrator" />
         <CommunityForum :route="route" v-else-if="allowedRoute === 'community'" />
         <CommunityAdmin v-else-if="allowedRoute === 'community-admin'" />

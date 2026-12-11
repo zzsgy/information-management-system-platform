@@ -8,6 +8,15 @@ final class AuditOperationLabels {
 
     /** 同一路径的读写共用对象名称，具体业务动作可按请求方法单独覆盖。 */
     private static final Map<String,String> OBJECTS = Map.ofEntries(
+        Map.entry("/production/overview","生产监控看板"),
+        Map.entry("/production/batches","生产批次"),
+        Map.entry("/production/batches/{id}","生产批次详情"),
+        Map.entry("/production/batches/{id}/node","批次当前工序"),
+        Map.entry("/production/batches/{id}/qc-confirm","成品全检结果"),
+        Map.entry("/production/batches/{id}/submissions","生产节点单据"),
+        Map.entry("/production/batches/{id}/attachments/{attachmentId}","生产单据附件"),
+        Map.entry("/production/alarms","工艺报警"),
+        Map.entry("/production/alarms/{id}/resolve","工艺报警恢复"),
         Map.entry("/auth/me", "登录状态"),
         Map.entry("/auth/profile", "个人资料"),
         Map.entry("/auth/reauthentications", "本人身份"),
@@ -200,6 +209,13 @@ final class AuditOperationLabels {
 
     /** 常见业务事件已有明确对象时，补充人可读的动作描述。 */
     private static final Map<String,String> EVENTS = Map.ofEntries(
+        Map.entry("PRODUCTION_BATCH_CREATE","创建生产批次"),
+        Map.entry("PRODUCTION_NODE_UPDATE","登记生产工序或设备"),
+        Map.entry("PRODUCTION_QC_CONFIRM","确认本批全检报告"),
+        Map.entry("PRODUCTION_RECORD_SUBMIT","提交生产节点单据"),
+        Map.entry("PRODUCTION_ALARM_RECORDED","登记工艺报警"),
+        Map.entry("PRODUCTION_ALARM_RESOLVED","登记工艺报警恢复"),
+        Map.entry("PRODUCTION_ATTACHMENT_DOWNLOAD","下载生产单据附件"),
         Map.entry("REVIEW_COMMUNITY_CONTENT", "审核社区内容"),
         Map.entry("MERGE_COMMUNITY_TAG", "合并社区标签"),
         Map.entry("RESOLVE_COMMUNITY_IDEA", "办结社区建议"),

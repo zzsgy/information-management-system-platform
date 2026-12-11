@@ -1,0 +1,153 @@
+import { api, profile, requestFetch, responseError } from "./api";
+import { interactionRequest } from "./interaction";
+
+/** 大屏和操作台统一使用的流程分组。 */
+export type ProductionStage =
+  | "prep"
+  | "prod"
+  | "pack"
+  | "inspect"
+  | "qa"
+  | "stored";
+/** 生产路线的节点键区分同名工序，例如不同交联环节后的清洗。 */
+export interface ProductionNode {
+  /** 进度分组。 */ stage: ProductionStage;
+  /** 本条路线内的稳定标识。 */ key: string;
+  /** 节点显示名称。 */ name: string;
+  /** 办理位置，包含跨车间分装及仓库待检区。 */ location: string;
+}
+/** 可新建批次的生产路线，由后端统一维护。 */
+export interface ProductionRoute {
+  /** 路线标识。 */ code: string;
+  /** 路线名称。 */ name: string;
+  /** 原生产车间。 */ workshop: string;
+  /** 按实际进度顺序排列的节点。 */ nodes: ProductionNode[];
+}
+/** 批次概览中的当前进度。公司批号标签与内部主键分开使用。 */
+export interface ProductionBatch {
+  /** 管理员选定并核对的全检原记录主键。 */ qcSubmissionId: string | null;
+  /** 当前环节归类。 */ stage: ProductionStage;
+  /** 已登记在全检节点的结果与原报告编号。 */ qcResult: string | null;
+  /** 对应报告单号。 */ qcDocumentNo: string | null;
+  /** 系统内部主键。 */ id: string;
+  /** 原生产车间。 */ workshop: string;
+  /** 创建时选择的路线。 */ routeCode: string;
+  /** 实际产品名称。 */ productName: string;
+  /** 对外显示的生产批号。 */ batchNo: string;
+  /** 当前节点键。 */ nodeKey: string;
+  /** 当前节点名称。 */ nodeName: string;
+  /** 本批目前所在地点。 */ location: string;
+  /** 当前所用设备或罐号。 */ equipment: string | null;
+  /** 进度修改版本。 */ version: number;
+  /** 最近一次更新的时间。 */ updatedAt: string;
+}
+/** 设备在触发时的记录；未核实关联的报警可以不带批号。 */
+export interface ProductionAlarm {
+  /** 报警记录主键。 */ id: string;
+  /** 关联的批次主键，共用设备可以暂空。 */ batchId: string | null;
+  /** 报警归属车间。 */ workshop: string;
+  /** 已确认的批号。 */ batchNo: string | null;
+  /** 已确认的产品名。 */ productName: string | null;
+  /** 触发时工序。 */ nodeName: string;
+  /** 设备或罐号。 */ equipment: string;
+  /** 仪表类型或测点名。 */ instrument: string;
+  /** 触发时仪表读数。 */ value: number;
+  /** 同单位的限值。 */ limitValue: number;
+  /** 读数单位。 */ unit: string;
+  /** 超上限或低于下限。 */ direction: "HIGH" | "LOW";
+  /** 是否仍在报警。 */ active: boolean;
+  /** 发生时间。 */ occurredAt: string;
+  /** 已确认恢复的时间。 */ resolvedAt: string | null;
+}
+/** 提交时绑定到一个节点的一份单据或文件。 */
+export interface ProductionSubmission {
+  /** 提交记录标识。 */ id: string;
+  /** 所属节点主键。 */ nodeKey: string;
+  /** 提交节点的显示名称。 */ nodeName: string;
+  /** 所填资料或单据的名称。 */ documentType: string;
+  /** 检验结果或处理结论。 */ result: string | null;
+  /** 纸质或电子单据编号。 */ documentNo: string | null;
+  /** 已填报的内容或结论。 */ note: string | null;
+  /** 提交人员。 */ submittedBy: string;
+  /** 平台收到记录的时间。 */ submittedAt: string;
+  /** 通过检测的原件，可无附件。 */ attachment: {
+    id: string;
+    name: string;
+  } | null;
+}
+/** 详情只返回当前账号可查看的提交。 */
+export interface ProductionDetail extends ProductionBatch {
+  /** 管理员已登记的进度变更，最新记录在前。 */ history: {
+    nodeKey: string;
+    nodeName: string;
+    location: string;
+    equipment: string | null;
+    changedAt: string;
+  }[];
+  /** 已提交记录。 */ submissions: ProductionSubmission[];
+  /** 此批报警。 */ alarms: ProductionAlarm[];
+}
+/** 员工、管理台和经营大屏共用同一次业务查询。 */
+export interface ProductionOverview {
+  /** 可维护批次、进度和报警。 */ canManage: boolean;
+  /** 可提交节点单据。 */ canSubmit: boolean;
+  /** 可用生产路线。 */ routes: ProductionRoute[];
+  /** 可查看的批次。 */ batches: ProductionBatch[];
+  /** 可查看的设备报警。 */ alarms: ProductionAlarm[];
+}
+/** 按登录用户鉴权读取概览；大屏后台轮询时不延长登录。 */
+export function getProductionOverview(signal?: AbortSignal, activity = true) {
+  return api<ProductionOverview>("/production/overview", { signal }, activity);
+}
+/** 按内部主键读取批次详情及当前账号有权打开的记录。 */
+export function getProductionDetail(id: string, signal?: AbortSignal) {
+  return api<ProductionDetail>(
+    `/production/batches/${encodeURIComponent(id)}`,
+    { signal },
+  );
+}
+/** 同一份写入请求遇到网络错误时沿用原操作号，改变表单后重新生成。 */
+export function productionWriter() {
+  let previous = "",
+    operation = "";
+  return async <T>(path: string, method: "POST" | "PUT", body: object) => {
+    const json = JSON.stringify(body);
+    const signature = [method, path, json].join("\n");
+    if (signature !== previous) {
+      operation = crypto.randomUUID();
+      previous = signature;
+    }
+    const result = await api<T>("/production" + path, {
+      method,
+      body: json,
+      headers: { "X-Operation-Id": operation },
+    });
+    previous = "";
+    return result;
+  };
+}
+/** 下载已绑定到指定批次的原件，由服务端校验本人的资料范围与文件状态。 */
+export async function downloadProductionAttachment(
+  batchId: string,
+  attachment: NonNullable<ProductionSubmission["attachment"]>,
+) {
+  const response = await requestFetch(
+    `/api/v1/production/batches/${encodeURIComponent(batchId)}/attachments/${encodeURIComponent(attachment.id)}`,
+    {
+      credentials: "same-origin",
+      cache: "no-store",
+      headers: {
+        "X-CSRF-Token": profile.value?.csrfToken ?? "",
+        "X-Request-Id": interactionRequest(true),
+        "X-User-Activity": "1",
+      },
+    },
+  );
+  if (!response.ok) throw await responseError(response, "附件下载失败");
+  const url = URL.createObjectURL(await response.blob());
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = attachment.name;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}

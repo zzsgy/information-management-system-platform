@@ -33,7 +33,8 @@ public final class UploadRules {
     public static Spec spec(Map<String,Object> body) {
         Inputs.only(body,"module","businessContextId","originalName","expectedSize","expectedSha256","expectedMediaType","purpose");
         String module=Inputs.choice(body.get("module"),"DRIVE","ARCHIVE","PLATFORM");
-        String purpose=Inputs.choice(body.get("purpose"),"DRIVE_FILE","DRIVE_VERSION","ARCHIVE_PDF","EVIDENCE","IMPORT_XLSX","ARCHIVE_CHECKLIST","ARCHIVE_ATTACHMENT","ARCHIVE_REGISTRATION_CHECKLIST");
+        String purpose=Inputs.choice(body.get("purpose"),"DRIVE_FILE","DRIVE_VERSION","ARCHIVE_PDF","EVIDENCE","IMPORT_XLSX","ARCHIVE_CHECKLIST","ARCHIVE_ATTACHMENT","ARCHIVE_REGISTRATION_CHECKLIST","PRODUCTION_RECORD");
+        if(purpose.equals("PRODUCTION_RECORD")&&!module.equals("PLATFORM"))throw ApiFault.invalid("生产单据仅能在生产模块提交");
         if ((Set.of("DRIVE_FILE","DRIVE_VERSION").contains(purpose)&&!module.equals("DRIVE")) || (Set.of("ARCHIVE_PDF","EVIDENCE","ARCHIVE_CHECKLIST","ARCHIVE_ATTACHMENT","ARCHIVE_REGISTRATION_CHECKLIST").contains(purpose)&&!module.equals("ARCHIVE"))) throw ApiFault.invalid("上传用途与业务模块不匹配");
         String name=Inputs.text(body,"originalName",512), media=Inputs.text(body,"expectedMediaType",255).toLowerCase(Locale.ROOT);
         if(name.indexOf('/')>=0 || name.indexOf('\\')>=0 || name.chars().anyMatch(Character::isISOControl) || name.equals(".") || name.equals("..")) throw ApiFault.invalid("文件名不能包含路径或控制字符");
@@ -41,6 +42,7 @@ public final class UploadRules {
         if (Set.of("DRIVE_FILE","DRIVE_VERSION").contains(purpose)&&!DRIVE_EXTENSIONS.contains(ext)) throw new ApiFault(415,"MEDIA_TYPE_NOT_ALLOWED","文件格式不在允许范围内");
         if (purpose.equals("ARCHIVE_PDF")&&(!ext.equals("pdf")||!media.equals("application/pdf"))) throw new ApiFault(415,"MEDIA_TYPE_NOT_ALLOWED","档案原件必须为 PDF");
         if (purpose.equals("IMPORT_XLSX")&&!ext.equals("xlsx")) throw new ApiFault(415,"MEDIA_TYPE_NOT_ALLOWED","导入文件必须为 XLSX");
+        if(purpose.equals("PRODUCTION_RECORD")&&!Set.of("pdf","doc","docx","xls","xlsx","png","jpg","jpeg").contains(ext))throw new ApiFault(415,"MEDIA_TYPE_NOT_ALLOWED","生产单据支持 PDF、Word、Excel、PNG 或 JPG");
         if(Set.of("ARCHIVE_CHECKLIST","ARCHIVE_REGISTRATION_CHECKLIST").contains(purpose)&&!ext.equals("xlsx"))throw new ApiFault(415,"MEDIA_TYPE_NOT_ALLOWED","电子清单必须为 XLSX");
         if(purpose.equals("ARCHIVE_ATTACHMENT")&&!Set.of("pdf","doc","docx","xls","xlsx","ppt","pptx").contains(ext))throw new ApiFault(415,"MEDIA_TYPE_NOT_ALLOWED","电子文档支持PDF、Word、Excel和PowerPoint的常用格式");
         // 审批凭据按 BOR-020 同时允许聊天截图和录音；正式归档仍只接受 PDF。

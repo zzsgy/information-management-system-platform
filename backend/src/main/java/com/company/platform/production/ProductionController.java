@@ -1,0 +1,52 @@
+package com.company.platform.production;
+
+import com.company.platform.*;
+import jakarta.servlet.http.HttpServletRequest;
+import java.nio.charset.StandardCharsets;
+import java.util.*;
+import org.springframework.core.io.FileSystemResource;
+import org.springframework.http.*;
+import org.springframework.web.bind.annotation.*;
+
+/** 生产全链路接口复用平台 Cookie、CSRF、请求号与统一 JSON 响应。 */
+@RestController
+@RequestMapping("/api/v1/production")
+public class ProductionController {
+    private final Production service;
+    public ProductionController(Production service) { this.service=service; }
+    /** 有生产查看权者可查看企业级批次摘要和报警。 */
+    @GetMapping("/overview")
+    public Map<String,Object> overview(HttpServletRequest r) {return ok(service.overview(actor(r)),r);}
+    /** 单批详情只返回本人或管理员获准查看的单据。 */
+    @GetMapping("/batches/{id}")
+    public Map<String,Object> detail(@PathVariable String id,HttpServletRequest r) {return ok(service.detail(actor(r),Inputs.uuid(id)),r);}
+    /** 管理员创建批次，重复批号返回冲突。 */
+    @PostMapping("/batches")
+    public Map<String,Object> create(@RequestBody Map<String,Object> body,HttpServletRequest r) {return ok(service.createBatch(actor(r),op(r),ApiController.requestId(r),body),r);}
+    /** 管理员提交当前版本并登记设备或进度。 */
+    @PutMapping("/batches/{id}/node")
+    public Map<String,Object> node(@PathVariable String id,@RequestBody Map<String,Object> body,HttpServletRequest r) {return ok(service.updateNode(actor(r),op(r),ApiController.requestId(r),Inputs.uuid(id),body),r);}
+    /** 管理员选择本批全检资料确认公开摘要，单据关联错误或进度已改变时拒绝。 */
+    @PostMapping("/batches/{id}/qc-confirm")
+    public Map<String,Object> confirmQc(@PathVariable String id,@RequestBody Map<String,Object> body,HttpServletRequest r) {return ok(service.confirmQc(actor(r),op(r),ApiController.requestId(r),Inputs.uuid(id),body),r);}
+    /** 岗位人员提交本批一个节点的单据或填写信息，关联本人已检测原件。 */
+    @PostMapping("/batches/{id}/submissions")
+    public Map<String,Object> submit(@PathVariable String id,@RequestBody Map<String,Object> body,HttpServletRequest r) {return ok(service.submit(actor(r),op(r),ApiController.requestId(r),Inputs.uuid(id),body),r);}
+    /** 同时核验批次和文件标识；无对应原单或无权限使用同一 404。 */
+    @GetMapping("/batches/{id}/attachments/{attachmentId}")
+    public ResponseEntity<FileSystemResource> download(@PathVariable String id,@PathVariable String attachmentId,HttpServletRequest r) {
+        var file=service.download(actor(r),Inputs.uuid(id),Inputs.uuid(attachmentId),ApiController.requestId(r));
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).contentType(MediaType.APPLICATION_OCTET_STREAM)
+                .header(HttpHeaders.CONTENT_DISPOSITION,ContentDisposition.attachment().filename(file.name(),StandardCharsets.UTF_8).build().toString())
+                .body(new FileSystemResource(file.path()));
+    }
+    /** 管理员手工登记确定或未关联批号的现场报警。 */
+    @PostMapping("/alarms")
+    public Map<String,Object> alarm(@RequestBody Map<String,Object> body,HttpServletRequest r) {return ok(service.recordAlarm(actor(r),op(r),ApiController.requestId(r),body),r);}
+    /** 保留原始报警读数，另外记录恢复时刻。 */
+    @PostMapping("/alarms/{id}/resolve")
+    public Map<String,Object> resolve(@PathVariable String id,@RequestBody Map<String,Object> body,HttpServletRequest r) {return ok(service.resolve(actor(r),op(r),ApiController.requestId(r),Inputs.uuid(id),body),r);}
+    private Actor actor(HttpServletRequest r){return (Actor)r.getAttribute(HttpBoundary.ACTOR);}
+    private UUID op(HttpServletRequest r){return Inputs.uuid(r.getHeader("X-Operation-Id"));}
+    private Map<String,Object> ok(Object result,HttpServletRequest r){return ApiController.envelope("OK","操作成功",result,ApiController.requestId(r));}
+}

@@ -1,0 +1,221 @@
+package com.company.platform.production;
+
+import com.company.platform.*;
+import com.company.platform.storage.*;
+import java.math.BigDecimal;
+import java.nio.file.Path;
+import java.util.*;
+import java.util.function.Supplier;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+/** 生产台账与人工报警。业务单据保留提交事实，批次进度由有管理权的岗位登记。 */
+@Service
+public class Production {
+    public static final String VIEW="PLATFORM.PRODUCTION_VIEW", SUBMIT="PLATFORM.PRODUCTION_SUBMIT", MANAGE="PLATFORM.PRODUCTION_MANAGE";
+    private final Sql db;
+    private final IdentityService identity;
+    private final Audit audit;
+    private final StorageFiles files;
+    private final StorageBoundaries protection;
+
+    public Production(Sql db,IdentityService identity,Audit audit,StorageFiles files,StorageBoundaries protection) {
+        this.db=db; this.identity=identity; this.audit=audit; this.files=files; this.protection=protection;
+    }
+    private static final String BATCH_SQL="""
+        SELECT b.*,r.workshop,n.name AS node_name,n.location,n.stage FROM portal.production_batch b
+        JOIN portal.production_route r ON r.code=b.route_code
+        JOIN portal.production_node n ON n.route_code=b.route_code AND n.key=b.node_key
+        """;
+    private static final String BATCH_FIELDS="id,workshop,route_code,product_name,batch_no,node_key,node_name,location,stage,equipment,version,created_at,updated_at,qc_result,qc_document_no,qc_submission_id";
+    private static final String ALARM_SQL="""
+        SELECT a.*,b.batch_no,b.product_name,(a.resolved_at IS NULL) AS active FROM portal.production_alarm a
+        LEFT JOIN portal.production_batch b ON b.id=a.batch_id
+        """;
+    private static final String ALARM_FIELDS="id,batch_id,workshop,batch_no,product_name,node_name,equipment,instrument,value,limit_value,unit,direction,active,occurred_at,resolved_at";
+
+    /** 公司级看板读取路线、批次摘要、全部未恢复报警及最近恢复记录，不包含原件或员工备注。 */
+    @Transactional(readOnly=true)
+    public Map<String,Object> overview(Actor actor) {
+        actor.require(VIEW);
+        var nodes=db.rows("SELECT route_code,key,name,location,stage FROM portal.production_node ORDER BY route_code,seq");
+        var routes=db.rows("SELECT code,name,workshop FROM portal.production_route ORDER BY workshop DESC,code DESC");
+        for(var route:routes) route.put("nodes",nodes.stream().filter(n->route.get("code").equals(n.get("route_code"))).map(n->Sql.view(n,"key,name,location,stage")).toList());
+        var batches=db.rows(BATCH_SQL+" ORDER BY b.updated_at DESC,b.id").stream().map(b->Sql.view(b,BATCH_FIELDS)).toList();
+        var alerts=db.rows(ALARM_SQL+" WHERE a.resolved_at IS NULL OR a.resolved_at >= now()-interval '7 days' ORDER BY active DESC,a.occurred_at DESC,a.id").stream().map(a->Sql.view(a,ALARM_FIELDS)).toList();
+        return Sql.map("canManage",actor.actions().contains(MANAGE),"canSubmit",actor.actions().contains(SUBMIT),"routes",routes,"batches",batches,"alarms",alerts);
+    }
+    /** 本批原单仅投影本人或生产管理员可见的资料。 */
+    @Transactional(readOnly=true)
+    public Map<String,Object> detail(Actor actor,UUID id) {
+        actor.require(VIEW);
+        var batch=Sql.view(db.required(BATCH_SQL+" WHERE b.id=?",id),BATCH_FIELDS);
+        batch.put("history",db.rows("""
+            SELECT e.node_key,n.name AS node_name,n.location,e.equipment,e.changed_at FROM portal.production_node_event e
+            JOIN portal.production_batch b ON b.id=e.batch_id JOIN portal.production_node n ON n.route_code=b.route_code AND n.key=e.node_key
+            WHERE b.id=? ORDER BY e.batch_version DESC
+            """,id).stream().map(e->Sql.view(e,"node_key,node_name,location,equipment,changed_at")).toList());
+        var rows=db.rows("""
+            SELECT s.id,s.node_key,n.name AS node_name,s.document_type,s.document_no,s.note,s.result,
+                s.submitted_at,u.name AS submitted_by,o.id AS object_id,o.original_name
+            FROM portal.production_submission s JOIN portal.production_batch b ON b.id=s.batch_id
+            JOIN portal.production_node n ON n.route_code=b.route_code AND n.key=s.node_key
+            JOIN iam.user_account u ON u.id=s.submitted_by LEFT JOIN storage.object o ON o.id=s.object_id
+            WHERE s.batch_id=? AND (s.submitted_by=? OR ?) ORDER BY s.submitted_at DESC,s.id
+            """,id,actor.userId(),actor.actions().contains(MANAGE));
+        batch.put("submissions",rows.stream().map(s->{
+            var view=Sql.view(s,"id,node_key,node_name,document_type,document_no,result,note,submitted_at,submitted_by");
+            view.put("attachment",s.get("object_id")==null?null:Sql.map("id",s.get("object_id"),"name",s.get("original_name")));
+            return view;
+        }).toList());
+        batch.put("alarms",db.rows(ALARM_SQL+" WHERE a.batch_id=? ORDER BY a.occurred_at DESC,a.id",id).stream().map(a->Sql.view(a,ALARM_FIELDS)).toList());
+        return batch;
+    }
+    /** 当前账号写入时重验授权；同一操作号的重试复用首个成功回执，失败回滚单据和审计。 */
+    private Map<String,Object> command(Actor actor,UUID op,UUID request,String permission,String action,UUID target,Map<String,Object> body,Supplier<UUID> write) {
+        identity.lockActor(actor); actor.require(VIEW); actor.require(permission);
+        String digest=Crypto.hash(Crypto.json(Sql.map("action",action,"target",target,"input",new TreeMap<>(body))));
+        var prior=db.one("SELECT request_digest,result_id FROM portal.production_command WHERE actor_id=? AND operation_id=?",actor.userId(),op);
+        if(prior!=null) {
+            if(!digest.equals(prior.get("request_digest")))throw ApiFault.conflict("此操作号已用于其他内容");
+            return Sql.map("id",prior.get("result_id"));
+        }
+        UUID id=write.get();
+        db.update("INSERT INTO portal.production_command(actor_id,operation_id,request_digest,result_id) VALUES(?,?,?,?)",actor.userId(),op,digest,id);
+        audit.event(actor.userId(),"PLATFORM","PRODUCTION",id,action,"SUCCEEDED",request);
+        return Sql.map("id",id);
+    }
+    /** 管理员依据生产指令建批，同一路线、产品及批号不能重复。 */
+    @Transactional
+    public Map<String,Object> createBatch(Actor actor,UUID operation,UUID request,Map<String,Object> body) {
+        return command(actor,operation,request,MANAGE,"PRODUCTION_BATCH_CREATE",null,body,()->{
+            Inputs.only(body,"routeCode","productName","batchNo");
+            String route=Inputs.text(body,"routeCode",40), product=Inputs.text(body,"productName",120), number=Inputs.text(body,"batchNo",120);
+            if(db.one("SELECT code FROM portal.production_route WHERE code=?",route)==null)throw ApiFault.invalid("请选择可用生产路线");
+            UUID id=UUID.randomUUID();
+            int count=db.update("INSERT INTO portal.production_batch(id,route_code,product_name,batch_no,node_key,created_by) VALUES(?,?,?,?,'instruction',?) ON CONFLICT(route_code,product_name,batch_no) DO NOTHING",id,route,product,number,actor.userId());
+            if(count==0)throw ApiFault.conflict("这个产品、路线和批号已建批");
+            recordNodeEvent(actor,id);
+            return id;
+        });
+    }
+    /** 管理员登记当前设备或下一节点。QC结论、QA放行单和正式入库单独立核验。 */
+    @Transactional
+    public Map<String,Object> updateNode(Actor actor,UUID operation,UUID request,UUID id,Map<String,Object> body) {
+        return command(actor,operation,request,MANAGE,"PRODUCTION_NODE_UPDATE",id,body,()->{
+            Inputs.only(body,"nodeKey","equipment","version");
+            String key=Inputs.text(body,"nodeKey",40),equipment=optional(body,"equipment",160);
+            var batch=db.required("SELECT b.version,b.node_key,b.route_code,b.qc_submission_id,n.seq FROM portal.production_batch b JOIN portal.production_node n ON n.route_code=b.route_code AND n.key=b.node_key WHERE b.id=? FOR UPDATE OF b",id);
+            if(Inputs.integer(body.get("version"),0,1,Integer.MAX_VALUE)!=((Number)batch.get("version")).intValue())throw ApiFault.conflict("批次状态已变化，请刷新重试");
+            var next=db.one("SELECT seq FROM portal.production_node WHERE route_code=? AND key=?",batch.get("route_code"),key);
+            if(next==null)throw ApiFault.invalid("此节点不属于本批生产路线");
+            int delta=((Number)next.get("seq")).intValue()-((Number)batch.get("seq")).intValue();
+            if(delta!=0 && delta!=1)throw ApiFault.conflict("请选择当前节点或紧接的下一节点");
+            if(delta==1 && key.equals("release") && batch.get("qc_submission_id")==null)
+                throw ApiFault.conflict("请先选定本批 QC 报告并确认全检结论");
+            if(delta==1 && Set.of("release","stored").contains(key) && db.count("SELECT count(*) FROM portal.production_submission WHERE batch_id=? AND node_key=? AND document_no<>''",id,key)==0)
+                throw ApiFault.conflict(key.equals("release")?"请先登记本批 QA 放行单号":"请先登记本批正式入库单号");
+            db.update("UPDATE portal.production_batch SET node_key=?,equipment=?,version=version+1,updated_at=clock_timestamp() WHERE id=?",key,equipment,id);
+            recordNodeEvent(actor,id);
+            return id;
+        });
+    }
+    /** 由管理员选定本批明确的一份报告，只更新可见的全检摘要，不代替放行动作。 */
+    @Transactional
+    public Map<String,Object> confirmQc(Actor actor,UUID operation,UUID request,UUID id,Map<String,Object> body) {
+        return command(actor,operation,request,MANAGE,"PRODUCTION_QC_CONFIRM",id,body,()->{
+            Inputs.only(body,"submissionId","version");
+            var batch=db.required("SELECT version,node_key FROM portal.production_batch WHERE id=? FOR UPDATE",id);
+            if(!"qc".equals(batch.get("node_key")))throw ApiFault.conflict("只能在成品全检节点确认全检结论");
+            if(Inputs.integer(body.get("version"),0,1,Integer.MAX_VALUE)!=((Number)batch.get("version")).intValue())throw ApiFault.conflict("批次状态已变化，请刷新重试");
+            UUID submission=Inputs.uuid(body.get("submissionId"));
+            var evidence=db.required("SELECT document_no,result FROM portal.production_submission WHERE id=? AND batch_id=? AND node_key='qc'",submission,id);
+            if(evidence.get("document_no").equals("")||evidence.get("result").equals(""))throw ApiFault.invalid("全检结论和报告单号均须填写");
+            db.update("UPDATE portal.production_batch SET qc_submission_id=?,qc_result=?,qc_document_no=?,version=version+1,updated_at=clock_timestamp() WHERE id=?",submission,evidence.get("result"),evidence.get("document_no"),id);
+            return id;
+        });
+    }
+    /** 员工按路线节点追加单据；先提交材料也不会改变批次进度或形成质量决定。 */
+    @Transactional
+    public Map<String,Object> submit(Actor actor,UUID operation,UUID request,UUID id,Map<String,Object> body) {
+        return command(actor,operation,request,SUBMIT,"PRODUCTION_RECORD_SUBMIT",id,body,()->{
+            Inputs.only(body,"nodeKey","documentType","documentNo","result","note","uploadId");
+            var batch=db.required("SELECT route_code FROM portal.production_batch WHERE id=?",id);
+            String node=Inputs.text(body,"nodeKey",40),type=Inputs.text(body,"documentType",100),number=optional(body,"documentNo",120);
+            String result=optional(body,"result",500),note=optional(body,"note",2000);
+            if(db.one("SELECT key FROM portal.production_node WHERE route_code=? AND key=?",batch.get("route_code"),node)==null)throw ApiFault.invalid("此节点不属于本批生产路线");
+            UUID upload=Inputs.nullableUuid(body.get("uploadId")),object=null,entry=UUID.randomUUID();
+            if(upload!=null) {
+                protection.requireWritable("PLATFORM","PRODUCTION_RECORD");
+                var source=db.required("""
+                    SELECT o.id FROM storage.upload_session s JOIN storage.object o ON o.id=s.object_id
+                    WHERE s.id=? AND s.uploader_id=? AND s.module='PLATFORM' AND s.purpose='PRODUCTION_RECORD'
+                    AND s.business_context_id=? AND s.state='COMPLETE' AND o.state='READY' AND o.check_result_ref IS NOT NULL
+                    """,upload,actor.userId(),id);
+                object=(UUID)source.get("id");
+            }
+            if(number.isEmpty()&&result.isEmpty()&&note.isEmpty()&&object==null)throw ApiFault.invalid("请填写单号、结果、备注或附上文件");
+            int bound=db.update("INSERT INTO portal.production_submission(id,batch_id,node_key,document_type,document_no,result,note,object_id,submitted_by) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(object_id) DO NOTHING",entry,id,node,type,number,result,note,object,actor.userId());
+            if(bound==0)throw ApiFault.conflict("此附件已经绑定到其他提交");
+            if(object!=null)db.update("INSERT INTO storage.object_reference(id,object_id,owner_type,owner_id,reference_kind) VALUES(?,?,'PRODUCTION_RECORD',?,'BUSINESS')",UUID.randomUUID(),object,entry);
+            return entry;
+        });
+    }
+    /** 管理员按当时的工序/设备记录观测，不能唯一关联批次时仅记现场车间。 */
+    @Transactional
+    public Map<String,Object> recordAlarm(Actor actor,UUID operation,UUID request,Map<String,Object> body) {
+        return command(actor,operation,request,MANAGE,"PRODUCTION_ALARM_RECORDED",null,body,()->{
+            Inputs.only(body,"batchId","workshop","nodeName","equipment","instrument","value","limitValue","unit","direction");
+            UUID batch=Inputs.nullableUuid(body.get("batchId")),id=UUID.randomUUID();
+            String shop=Inputs.choice(body.get("workshop"),"B33","B15");
+            if(batch!=null)db.required("SELECT id FROM portal.production_batch WHERE id=?",batch);
+            String node=Inputs.text(body,"nodeName",120),equipment=Inputs.text(body,"equipment",160),instrument=Inputs.text(body,"instrument",80);
+            BigDecimal value=decimal(body,"value"),limit=decimal(body,"limitValue");
+            String unit=Inputs.text(body,"unit",40),direction=Inputs.choice(body.get("direction"),"HIGH","LOW");
+            if(direction.equals("HIGH")?value.compareTo(limit)<=0:value.compareTo(limit)>=0)throw ApiFault.invalid("触发读数应超出所选的上限或下限");
+            db.update("INSERT INTO portal.production_alarm(id,batch_id,workshop,node_name,equipment,instrument,value,limit_value,unit,direction,created_by) VALUES(?,?,?,?,?,?,?,?,?,?,?)",id,batch,shop,node,equipment,instrument,value,limit,unit,direction,actor.userId());
+            return id;
+        });
+    }
+    /** 单次恢复保存原有触发记录和恢复人；不同操作号重复登记提示冲突。 */
+    @Transactional
+    public Map<String,Object> resolve(Actor actor,UUID operation,UUID request,UUID id,Map<String,Object> body) {
+        return command(actor,operation,request,MANAGE,"PRODUCTION_ALARM_RESOLVED",id,body,()->{
+            Inputs.only(body);
+            var alarm=db.required("SELECT resolved_at FROM portal.production_alarm WHERE id=? FOR UPDATE",id);
+            if(alarm.get("resolved_at")!=null)throw ApiFault.conflict("此报警已登记恢复");
+            db.update("UPDATE portal.production_alarm SET resolved_at=clock_timestamp(),resolved_by=? WHERE id=?",actor.userId(),id);
+            return id;
+        });
+    }
+    /** 客户端只拿到下载响应，不接触双份存储的物理路径。 */
+    public record Attachment(String name,Path path) { }
+    /** 文件下载重新核对批次、引用、本人或管理资格、完整性及平台保护状态。 */
+    @Transactional
+    public Attachment download(Actor actor,UUID batch,UUID object,UUID request) {
+        actor.require(VIEW);
+        var file=db.required("""
+            SELECT o.storage_key,o.byte_size,o.sha256,o.original_name FROM portal.production_submission s
+            JOIN storage.object o ON o.id=s.object_id WHERE s.batch_id=? AND s.object_id=? AND o.state='READY'
+            AND (s.submitted_by=? OR ?)
+            """,batch,object,actor.userId(),actor.actions().contains(MANAGE));
+        protection.requireReadable("PLATFORM");
+        Path path=files.get().verifiedPrimary((String)file.get("storage_key"),((Number)file.get("byte_size")).longValue(),(String)file.get("sha256"));
+        audit.event(actor.userId(),"PLATFORM","PRODUCTION",object,"PRODUCTION_ATTACHMENT_DOWNLOAD","SUCCEEDED",request);
+        return new Attachment((String)file.get("original_name"),path);
+    }
+    /** 与当前状态同事务留存逐次登记，哪次设备变化也能按登记版本查询。 */
+    private void recordNodeEvent(Actor actor,UUID batch) {
+        db.update("INSERT INTO portal.production_node_event(id,batch_id,node_key,batch_version,equipment,recorded_by) SELECT ?,id,node_key,version,equipment,? FROM portal.production_batch WHERE id=?",UUID.randomUUID(),actor.userId(),batch);
+    }
+    private static String optional(Map<String,Object> body,String key,int max) {
+        Object raw=body.get(key);
+        if(raw==null || raw instanceof String text && text.isBlank())return "";
+        return Inputs.text(body,key,max);
+    }
+    private static BigDecimal decimal(Map<String,Object> body,String key) {
+        String s=Objects.toString(body.get(key),"");
+        if(!s.matches("-?[0-9]{1,16}(\\.[0-9]{1,8})?"))throw ApiFault.invalid("读数和限值须为数字（最多16位整数、8位小数）");
+        return new BigDecimal(s);
+    }
+}

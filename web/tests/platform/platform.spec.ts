@@ -73,7 +73,7 @@ async function verify(page: Page) {
   await dialog.getByRole("button", { name: "确认并继续" }).click();
 }
 
-test("工作台优化回归：搜索焦点、待办入口与生产监控说明", async ({ page }) => {
+test("工作台优化回归：搜索焦点、待办入口与生产监控入口", async ({ page }) => {
   await signIn(page);
   const search = page.getByRole("textbox", { name: "搜索关键词" });
   // 首页问候先于权限加载完成，等可用的搜索入口出现再按快捷键。
@@ -83,9 +83,12 @@ test("工作台优化回归：搜索焦点、待办入口与生产监控说明",
 
   const guidance = "查看生产批次进度、检验结果与设备报警";
   const apps = page.getByRole("navigation", { name: "我的应用" });
-  await expect(apps.getByText("生产全链路监控", { exact: true })).toBeVisible();
-  await expect(apps.getByText("规划中", { exact: true })).toBeVisible();
-  await expect(apps.getByText(guidance, { exact: true })).toBeVisible();
+  const production = apps.getByRole("link", { name: "生产全链路监控", exact: true });
+  await expect(production).toHaveAttribute("title", guidance);
+  await expect(production).toHaveAttribute("href", "#/production");
+  await production.click();
+  await expect(page.getByRole("heading", { level: 1, name: "生产全链路监控" })).toBeVisible();
+  await apps.getByRole("link", { name: "首页", exact: true }).click();
   await expect(apps.getByRole("link", { name: "首页", exact: true })).toBeVisible();
   await expect(apps.getByRole("link", { name: "百林社区", exact: true })).toBeVisible();
   await apps.getByRole("link", { name: "审批中心", exact: true }).click();
