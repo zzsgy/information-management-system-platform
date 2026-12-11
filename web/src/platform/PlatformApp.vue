@@ -49,6 +49,7 @@ const PortalFeedback = defineAsyncComponent(
 );
 const PortalAdmin = defineAsyncComponent(() => import("./PortalAdmin.vue"));
 /** 社区和审核台分别按需加载，管理入口只向具有社区管理权限的人员展示。 */
+const TechnicalLibrary = defineAsyncComponent(() => import("./TechnicalLibrary.vue"));
 const CommunityForum = defineAsyncComponent(() => import("./CommunityHub.vue"));
 const CommunityAdmin = defineAsyncComponent(() => import("./CommunityAdmin.vue"));
 import PortalTasks from "./PortalTasks.vue";
@@ -161,6 +162,7 @@ const tabs = computed(() =>
     { code: "todos", name: "我的待办", visible: true },
     { code: "inbox", name: "我的消息", visible: true },
     { code: "feedback", name: "意见反馈", visible: true },
+    { code: "technical-library", name: "技术文库", visible: true },
     { code: "community", name: "百林社区", visible: true },
     { code: "approvals", name: "审批中心", visible: true },
     { code: "community-admin", name: "社区管理", visible: can("PLATFORM.COMMUNITY_MANAGE") },
@@ -270,6 +272,7 @@ const workspaceCodes = new Set([
   "home",
   "approvals",
   "community",
+  "technical-library",
   "drive",
   "archive",
   "production",
@@ -384,6 +387,7 @@ const workspaceApplications = computed(() => {
     production: "chart",
     meetings: "calendar",
     community: "message",
+    "technical-library": "file",
     approvals: "check",
   };
   const apps = Object.entries(icons).flatMap(([code, icon]) =>
@@ -495,6 +499,11 @@ async function signOut() {
 /** 路由变更只影响呈现，不修改会话或权限。 */
 function onHash() {
   navDialog.value?.close();
+  const legacy = new URLSearchParams(location.hash.split("?")[1]);
+  if (location.hash.split("?")[0] === "#/community" && legacy.get("section") === "blogs") {
+    legacy.delete("section");
+    history.replaceState(history.state, "", "#/technical-library" + (legacy.size ? "?" + legacy : ""));
+  }
   route.value = location.hash.slice(2) || "home";
   // 模块切换后从页首开始，避免长列表的滚动位置遮住下一页标题。
   void nextTick(() => window.scrollTo(0, 0));
@@ -513,6 +522,7 @@ onMounted(async () => {
       ? ""
       : (profile.value?.csrfToken ?? ""),
   );
+  onHash();
   window.addEventListener("hashchange", onHash);
   window.addEventListener("ims-session-expired", onExpired);
   try {
@@ -752,6 +762,7 @@ onUnmounted(() => {
           :mode="allowedRoute === 'production/admin' ? 'admin' : 'employee'" />
         <PortalSearchResults v-else-if="allowedRoute === 'search'" />
         <ApprovalCenter v-else-if="allowedRoute === 'approvals'" :administrator="systemAdministrator" />
+        <TechnicalLibrary v-else-if="allowedRoute === 'technical-library'" :route="route" />
         <CommunityForum :route="route" v-else-if="allowedRoute === 'community'" />
         <CommunityAdmin v-else-if="allowedRoute === 'community-admin'" />
         <PortalAnnouncements

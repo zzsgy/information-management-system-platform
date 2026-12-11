@@ -22,13 +22,13 @@ public class CommunityImageController {
     }
 
     /** 本人工作稿插图；编号必须同时属于这篇草稿和这一版正文。 */
-    @GetMapping("/community/blogs/{id}/draft/images/{key}")
+    @GetMapping({"/community/blogs/{id}/draft/images/{key}","/technical-library/articles/{id}/draft/images/{key}"})
     public ResponseEntity<byte[]> draftImage(@RequestAttribute(HttpBoundary.ACTOR) Actor actor, @PathVariable String id, @PathVariable String key) {
         return response(blogs.read(actor, Inputs.uuid(id), Inputs.uuid(key), CommunityBlogImages.View.DRAFT));
     }
 
     /** 已登录员工只能读取已通过审核的当前文章插图。 */
-    @GetMapping("/community/blogs/{id}/images/{key}")
+    @GetMapping({"/community/blogs/{id}/images/{key}","/technical-library/articles/{id}/images/{key}"})
     public ResponseEntity<byte[]> articleImage(@RequestAttribute(HttpBoundary.ACTOR) Actor actor, @PathVariable String id, @PathVariable String key) {
         return response(blogs.read(actor, Inputs.uuid(id), Inputs.uuid(key), CommunityBlogImages.View.ARTICLE));
     }

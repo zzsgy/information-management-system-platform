@@ -1,13 +1,13 @@
 package com.company.platform.community;
 
 import com.company.platform.*;
+import com.company.platform.technical.TechnicalArticleImport;
 import org.springframework.stereotype.Service;
 import java.util.*;
 
 /** 每张图只能由其所属文章引用；作者工作稿和管理员审核快照采用独立的可见性标记。 */
 @Service
 public class CommunityBlogImages {
-    private static final int MAX_IMAGES = 6;
     private final Sql db;
 
     public CommunityBlogImages(Sql db) { this.db = db; }
@@ -23,8 +23,8 @@ public class CommunityBlogImages {
         var previous = new HashSet<>(draftKeys(blog));
         Set<UUID> keys = new LinkedHashSet<>();
         if (payload.containsKey("imageKeys")) {
-            if (!(payload.get("imageKeys") instanceof List<?> input) || input.size() > MAX_IMAGES)
-                throw ApiFault.invalid("每篇博客最多支持 6 张正文图片");
+            if (!(payload.get("imageKeys") instanceof List<?> input) || input.size() > TechnicalArticleImport.MAX_IMAGES)
+                throw ApiFault.invalid("每篇文章最多支持 100 张正文图片");
             for (Object value : input) {
                 UUID key = Inputs.uuid(value);
                 if (!keys.add(key) || !markdown.contains("inline-image/" + key))
@@ -36,7 +36,7 @@ public class CommunityBlogImages {
         }
         if (retry && !keys.equals(previous)) throw ApiFault.conflict("重试的图片与已保存版本不同");
         Set<UUID> uploaded = new HashSet<>();
-        if (payload.get("images") != null) for (var attachment : Inputs.objects(payload.get("images"), MAX_IMAGES)) {
+        if (payload.get("images") != null) for (var attachment : Inputs.objects(payload.get("images"), TechnicalArticleImport.MAX_IMAGES)) {
             Inputs.only(attachment, "id", "data");
             UUID key = Inputs.uuid(attachment.get("id"));
             if (!keys.contains(key) || !uploaded.add(key) || !(attachment.get("data") instanceof String data))
@@ -56,6 +56,8 @@ public class CommunityBlogImages {
             if (db.update("UPDATE portal.community_blog_image SET in_draft=true WHERE blog_id=? AND image_id=?",blog,key) != 1)
                 throw ApiFault.invalid("文章引用了未保存的图片，请重新选择");
         }
+        if (db.count("SELECT coalesce(sum(octet_length(pixels)),0) FROM portal.community_blog_image WHERE blog_id=? AND in_draft",blog)>TechnicalArticleImport.IMAGE_BUDGET)
+            throw ApiFault.invalid("文章正文图片合计不能超过 12 MB");
         if (publish) db.update("UPDATE portal.community_blog_image SET in_submission=in_draft WHERE blog_id=?",blog);
         db.update("DELETE FROM portal.community_blog_image WHERE blog_id=? AND NOT in_draft AND NOT in_submission",blog);
     }

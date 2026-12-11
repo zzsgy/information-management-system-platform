@@ -4,9 +4,8 @@ import Icon from "../preview/PlatformIcon.vue";
 import CommunityForum from "./CommunityForum.vue";
 import CommunityLibrary from "./CommunityLibrary.vue";
 import "./communityHub.css";
-import "./blogEditor.css";
 
-/** 三个版面共用平台入口，哈希参数保留工作台返回、浏览器后退及文章直达能力。 */
+/** 同事圈和投票共用平台入口，哈希参数保留工作台返回、浏览器后退及文章直达能力。 */
 const props = defineProps<{ route: string }>();
 /** 搜索值随同事圈筛选同步，回车时立即读取第一页。 */
 const search = ref("");
@@ -15,7 +14,6 @@ const params = computed(() => new URLSearchParams(props.route.split("?")[1]));
 const sections = [
   { id: "forum", label: "同事圈", icon: "message" },
   { id: "polls", label: "投票", icon: "chart" },
-  { id: "blogs", label: "博客圈", icon: "file" },
 ] as const;
 const section = computed(
   () =>
@@ -23,7 +21,7 @@ const section = computed(
 );
 const detailId = computed(
   () =>
-    params.value.get(section.value.id === "polls" ? "poll" : "article") || "",
+    params.value.get("poll") || "",
 );
 </script>
 <template>
@@ -56,7 +54,6 @@ const detailId = computed(
       <CommunityLibrary
         v-else
         :key="section.id"
-        :section="section.id"
         :article="detailId"
       />
     </KeepAlive>

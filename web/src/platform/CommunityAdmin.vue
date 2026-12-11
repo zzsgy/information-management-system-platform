@@ -253,7 +253,7 @@ onMounted(load);
         <div v-if="tab === 'review'" class="controls">
           <label>内容类型<select v-model="kind" :disabled="saving" @change="change(tab)">
             <option value="">全部类型</option><option value="POST">同事动态与评论</option>
-            <option value="POLL">投票</option><option value="BLOG">博客文章</option>
+            <option value="POLL">投票</option><option value="BLOG">技术文章</option>
           </select></label>
           <label
             >审核状态
@@ -342,7 +342,7 @@ onMounted(load);
               }"
               >{{ states[item.status] }}</span
             ><span
-              >{{ item.kind==='BLOG' ? '博客文章' : item.kind==='POLL' ? '社区投票' : channelNames[item.channel] + ' · ' + (item.parentId ? '评论' : '帖子') }}</span
+              >{{ item.kind==='BLOG' ? '技术文章' : item.kind==='POLL' ? '社区投票' : channelNames[item.channel] + ' · ' + (item.parentId ? '评论' : '帖子') }}</span
             ><time>{{ dateTime(item.createdAt) }}</time>
           </div>
           <h3 v-if="item.title">{{ item.title }}</h3>

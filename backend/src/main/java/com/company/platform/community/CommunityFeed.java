@@ -17,8 +17,8 @@ public class CommunityFeed {
     }
 
     /** 主帖字段清单中不含工号、账号、幂等标识或请求摘要。 */
-    private static final String POST_FIELDS = "id,kind,channel,tags,title,body,has_image,anonymous,display_name,department_name,created_at,status,max_choices,allow_options,closes_at,closed,voters";
-    private static final String POST_SELECT = "SELECT p.id,p.kind,p.channel,p.title,p.body,p.has_image,p.anonymous,p.display_name,p.department_name,p.created_at,p.status,"
+    private static final String POST_FIELDS = "id,kind,channel,article_topic,tags,title,body,has_image,anonymous,display_name,department_name,created_at,status,max_choices,allow_options,closes_at,closed,voters";
+    private static final String POST_SELECT = "SELECT p.id,p.kind,p.channel,p.article_topic,p.title,p.body,p.has_image,p.anonymous,p.display_name,p.department_name,p.created_at,p.status,"
             + "r.max_choices,r.allow_options,r.closes_at,coalesce(r.closes_at<=now(),false) AS closed,"
             + "CASE WHEN r.post_id IS NOT NULL THEN (SELECT count(DISTINCT v.user_id) FROM portal.community_vote v WHERE v.post_id=p.id) ELSE 0 END AS voters,"
             + "ARRAY(SELECT t.name FROM portal.community_post_tag pt JOIN portal.community_tag t ON t.id=pt.tag_id "
@@ -28,7 +28,7 @@ public class CommunityFeed {
 
     /** 员工按实名/匿名、频道及文本查已发布主帖；个人页也包含本人主帖和本人参与过的公开主帖。 */
     public Map<String,Object> posts(Actor actor, Map<String,String> query) {
-        Inputs.only(query, "page", "pageSize", "channel", "tagId", "q", "scope", "identity","section","pollState");
+        Inputs.only(query, "page", "pageSize", "channel", "tagId", "q", "scope", "identity","section","pollState","topic");
         String scope = Inputs.choice(query.getOrDefault("scope", "all"), "all", "mine");
         String mode = Inputs.choice(query.getOrDefault("identity", "all"), "all", "anon", "real");
         String from = FROM_POSTS;
@@ -39,6 +39,10 @@ public class CommunityFeed {
             case "blogs" -> " AND p.kind='BLOG'";
             default -> " AND p.kind='POST'";
         };
+        if (section.equals("blogs") && query.containsKey("topic")) {
+            from += " AND p.article_topic=?";
+            args.add(query.get("topic"));
+        }
         if (query.containsKey("pollState")) {
             if (!section.equals("polls")) throw ApiFault.invalid("投票筛选仅适用于投票区");
             switch(Inputs.choice(query.get("pollState"),"open","closed","joined","created","all")) {
@@ -76,6 +80,12 @@ public class CommunityFeed {
     public Map<String,Object> post(Actor actor, UUID id) {
         var row = db.required(POST_SELECT + FROM_POSTS + " AND p.id=? AND (p.status='PUBLISHED' OR p.author_id=?)", id, actor.userId());
         return postViews(List.of(row), actor).getFirst();
+    }
+
+    /** 文库阅读页按公开快照取文章，草稿和其他类型的内容均不可见。 */
+    public Map<String,Object> publicArticle(Actor actor,UUID id) {
+        var row=db.required(POST_SELECT+FROM_POSTS+" AND p.id=? AND p.kind='BLOG' AND p.status='PUBLISHED'",id);
+        return postViews(List.of(row),actor).getFirst();
     }
 
     /** 批量读取当前页的表态和投票统计。每页只发两次关联查询，不返回投票人及表态人。 */

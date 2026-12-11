@@ -17,13 +17,11 @@ public class CommunityController {
     private final CommunityTags tags;
 
     private final CommunityPolls polls;
-    private final CommunityBlogs blogs;
-    public CommunityController(CommunityFeed feed, CommunityPublishing publishing, CommunityTags tags, CommunityPolls polls, CommunityBlogs blogs) {
+    public CommunityController(CommunityFeed feed, CommunityPublishing publishing, CommunityTags tags, CommunityPolls polls) {
         this.feed = feed;
         this.publishing = publishing;
         this.tags = tags;
         this.polls = polls;
-        this.blogs = blogs;
     }
 
     /** 员工按分类和可选关键词分页取标签，未知分类或无效页码返回 400。 */
@@ -108,19 +106,6 @@ public class CommunityController {
         if(!(body.get("optionIds") instanceof java.util.List<?> ids)) throw ApiFault.invalid("请选择投票选项");
         return ok(polls.ballot(actor(r),id,ids),r);
     }
-    /** 私有博客目录及正文只允许作者读取。 */
-    @GetMapping("/blogs/mine")
-    public Object myBlogs(@RequestParam(defaultValue="1") String page,HttpServletRequest r) {
-        return ok(blogs.mine(actor(r),Inputs.integer(page,1,1,100000)),r);
-    }
-    @GetMapping("/blogs/{id}/draft")
-    public Object draft(@PathVariable UUID id,HttpServletRequest r) { return ok(blogs.draft(actor(r),id),r); }
-    /** 本人保存或提交 Markdown；过期版本、敏感词及越权操作均不改写文章。 */
-    @PutMapping("/blogs/{id}/draft")
-    public Object saveBlog(@PathVariable UUID id,@RequestBody Map<String,Object> body,HttpServletRequest r) {
-        return ok(blogs.save(actor(r),id,body),r);
-    }
-
     /** 登录及设密状态由统一过滤器验证，不接受调用方传入账号。 */
     private static Actor actor(HttpServletRequest request) {
         return (Actor) request.getAttribute(HttpBoundary.ACTOR);

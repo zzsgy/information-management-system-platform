@@ -160,11 +160,13 @@ class CommunityIntegrationTest {
     @Test void blogDraftsStayPrivateAndRevisionsUseModeration() throws Exception {
         String id=UUID.randomUUID().toString(),path="/community/blogs/"+id+"/draft";
         String markdown="## 实验笔记\n"+"文".repeat(25000);
-        var body=Sql.map("title","实践笔记","body",markdown,"version",0,"publish",false);
+        String topic="专题-"+id;
+        var body=Sql.map("title","实践笔记","topic",topic,"body",markdown,"version",0,"publish",false);
         ok(request(author,path,"PUT",body,Map.of()));
         assertEquals(404,request(reader,path,"GET",null,Map.of()).statusCode());
         assertEquals(404,request(reader,path,"PUT",body,Map.of()).statusCode());
         assertEquals(404,request(reader,posts+"/"+id,"GET",null,Map.of()).statusCode());
+        assertFalse(read(reader,"/technical-library/topics").toString().contains(topic));
         body.put("title","另一窗口");
         assertEquals(409,request(author,path,"PUT",body,Map.of()).statusCode());
         body.put("version",1);body.put("publish",true);
@@ -173,7 +175,10 @@ class CommunityIntegrationTest {
         assertTrue(read(admin,manage+"/content?kind=BLOG&status=PENDING").toString().contains(id));
         manage("/content/"+id+"/review","POST",Map.of("status","PUBLISHED"),id,"COMMUNITY_CONTENT","REVIEW_COMMUNITY_CONTENT",1);
         assertEquals(markdown,read(reader,posts+"/"+id).path("body").asString());
-        body.put("version",2);body.put("publish",false);body.put("body","## 修改中的草稿");
+        assertTrue(read(reader,"/technical-library/topics").toString().contains(topic));
+        assertEquals(topic,read(reader,"/technical-library/articles/"+id).path("articleTopic").asString());
+        assertEquals(topic,read(reader,posts+"/"+id).path("articleTopic").asString());
+        body.put("topic","新的私人专题");body.put("version",2);body.put("publish",false);body.put("body","## 修改中的草稿");
         ok(request(author,path,"PUT",body,Map.of()));
         assertEquals(markdown,read(reader,posts+"/"+id).path("body").asString());
         body.put("version",3);body.put("publish",true);

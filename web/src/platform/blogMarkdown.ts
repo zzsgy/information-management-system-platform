@@ -35,7 +35,7 @@ export const CommunityBlogBody = defineComponent({
     return () => {
       const template = document.createElement('template');
       template.innerHTML = renderMarkdownWithImages(props.value, id =>
-        props.images?.find(item => item.id === id)?.dataUrl ?? props.imageBase + '/' + id);
+        props.images?.find(item => item.id === id)?.dataUrl ?? props.imageBase + '/' + id, false, undefined, true);
       return h('div', {class: 'markdown-with-images blog-body'}, Array.from(template.content.childNodes, node => contentNode(node)));
     };
   },

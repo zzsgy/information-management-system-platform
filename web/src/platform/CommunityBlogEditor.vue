@@ -2,13 +2,14 @@
 import { nextTick, ref, watch } from "vue";
 import { api } from "./api";
 import { CommunityBlogBody, blogColors } from "./blogMarkdown";
-import { markdownImageKeys, markdownImageUploads, type MarkdownImageDraft } from "./markdownImages";
+import { markdownImageKeys, type MarkdownImageDraft } from "./markdownImages";
 import { favoriteImageSource } from "./communityFavorites";
 import CommunityEmojiPicker from "./CommunityEmojiPicker.vue";
 
 /** 跨设备草稿用同一标识和版本保存，失败时保留编辑器中的内容。 */
-const props = defineProps<{ id: string; existing: boolean }>();
-const emit = defineEmits<{ done: []; cancel: [] }>();
+const props = defineProps<{ id: string; existing: boolean; importMode?: boolean; topics?: string[] }>();
+const emit = defineEmits<{ done: []; cancel: []; draftSaved:[id:string] }>();
+const topic = ref("综合技术");
 const title = ref(""),
   body = ref(""),
   version = ref(0),
@@ -20,11 +21,11 @@ const title = ref(""),
 /** 浏览器中的新图随草稿一次提交；已保存的图片按文章权限读取。 */
 const images = ref<MarkdownImageDraft[]>([]), preparing = ref(false), picking = ref(false);
 const editor = ref<HTMLTextAreaElement>(), trigger = ref<HTMLButtonElement>(), chooser = ref<HTMLInputElement>();
-const draftBase = () => '/api/v1/community/blogs/' + props.id + '/draft/images';
+const draftBase = () => '/api/v1/technical-library/articles/' + props.id + '/draft/images';
 
 /** 替换当前选区并恢复焦点，保留被格式化的文字便于连续使用工具栏。 */
 async function replace(start: number, end: number, value: string, selection = value.length, length = 0) {
-  if (body.value.length - (end - start) + value.length > 50000) { error.value = '正文最多 50000 字。'; return; }
+  if (body.value.length - (end - start) + value.length > 500000) { error.value = '正文最多 500000 字。'; return; }
   body.value = body.value.slice(0, start) + value + body.value.slice(end);
   await nextTick();
   editor.value?.focus();
@@ -57,7 +58,7 @@ function applyMenuFormat(event: Event) {
 }
 /** 旧文中的外部图片仍显示替代文字，只有平台内联图需要提交给图片存储。 */
 function blogImageKeys(value: string): string[] {
-  return [...markdownImageKeys(value)].filter((key): key is string => key !== undefined);
+  return [...markdownImageKeys(value, false, true)].filter((key): key is string => key !== undefined);
 }
 /** 同步上传、剪贴板和自己收藏的图片都走相同的类型、大小和数量检查。 */
 async function insertImages(files: File[], fromFavorite?: string) {
@@ -74,7 +75,7 @@ async function insertImages(files: File[], fromFavorite?: string) {
       files = [new File([blob], '收藏表情', {type: blob.type})];
     }
     const kept = blogImageKeys(body.value.slice(0,start) + body.value.slice(end));
-    if (kept.length + files.length > 6) throw new Error('每篇博客最多支持 6 张图片。');
+    if (kept.length + files.length > 100) throw new Error('每篇文章最多支持 100 张图片。');
     if (files.some(file => !['image/png','image/jpeg'].includes(file.type) || file.size > 2 * 1024 * 1024))
       throw new Error('请选择 2 MB 以内的 PNG 或 JPEG 图片。');
     const added = await Promise.all(files.map(file => new Promise<MarkdownImageDraft>((resolve,reject) => {
@@ -85,7 +86,7 @@ async function insertImages(files: File[], fromFavorite?: string) {
     })));
     const block = '\n\n' + added.map((image,index) => '![' + (fromFavorite ? '收藏表情' : '图片 ' + (kept.length + index + 1)) +
       '](inline-image/' + image.id + ')').join('\n\n') + '\n\n';
-    if (body.value.length - end + start + block.length > 50000) throw new Error('正文长度不足以插入这些图片。');
+    if (body.value.length - end + start + block.length > 500000) throw new Error('正文长度不足以插入这些图片。');
     images.value = [...images.value.filter(item => kept.includes(item.id)), ...added];
     await replace(start,end,block);
   } catch (failure) { error.value = (failure as Error).message; }
@@ -102,6 +103,7 @@ function chooseFiles(event: Event) {
 }
 interface Draft {
   title: string;
+  topic: string;
   body: string;
   version: number;
 }
@@ -117,6 +119,7 @@ watch(
     error.value = "";
     notice.value = "";
     if (!props.existing) {
+      topic.value = "综合技术";
       title.value = "";
       body.value = "";
       version.value = 0;
@@ -124,9 +127,10 @@ watch(
       return;
     }
     try {
-      const item = await api<Draft>("/community/blogs/" + id + "/draft");
+      const item = await api<Draft>("/technical-library/articles/" + id + "/draft");
       if (active) {
         title.value = item.title;
+        topic.value = item.topic;
         body.value = item.body;
         version.value = item.version;
         ready.value = true;
@@ -137,6 +141,37 @@ watch(
   },
   { immediate: true },
 );
+/** 文件和图片全部解析成功后才填入新草稿，失败可重新选择。 */
+const folderFiles=ref<File[]>([]), documentChoices=ref<File[]>([]);
+async function readFiles(event: Event) {
+  const input=event.target as HTMLInputElement;
+  const files=Array.from(input.files ?? []);
+  input.value="";
+  if (!files.length) return;
+  const {articleFiles}=await import("./technicalArticleImport");
+  folderFiles.value=files;
+  documentChoices.value=articleFiles(files);
+  error.value="";
+  if (!documentChoices.value.length) {error.value="请选择一份 Markdown、Word、Excel 或 PDF 文档。";return;}
+  if (documentChoices.value.length===1) await importChoice(documentChoices.value[0]!);
+}
+function chooseDocument(event:Event) {
+  const select=event.target as HTMLSelectElement;
+  const file=documentChoices.value[select.selectedIndex-1];
+  select.value="";
+  if(file) void importChoice(file);
+}
+async function importChoice(file:File) {
+  preparing.value=true; error.value="";
+  try {
+    const {importTechnicalArticle}=await import("./technicalArticleImport");
+    const content=await importTechnicalArticle(file,folderFiles.value);
+    folderFiles.value=[];documentChoices.value=[];
+    body.value=content.body; title.value=content.title; images.value=content.images;
+    preview.value=true;
+  } catch (e) {error.value=(e as Error).message;}
+  finally {preparing.value=false;}
+}
 async function save(publish: boolean) {
   if (busy.value || preparing.value || !ready.value) return;
   if (!title.value.trim() || (publish && !body.value.trim())) {
@@ -147,21 +182,25 @@ async function save(publish: boolean) {
   error.value = "";
   notice.value = "";
   try {
-    const item = await api<Draft>("/community/blogs/" + props.id + "/draft", {
+    const references=markdownImageKeys(body.value,false,true);
+    if(publish && references.has(undefined)) throw new Error("正文有未导入的配图。请使用「插入图片」替换外部地址，或从本地同时导入文章和配图。");
+    const keys=new Set([...references].filter((key):key is string=>key!==undefined));
+    const item = await api<Draft>("/technical-library/articles/" + props.id + "/draft", {
       method: "PUT",
       body: JSON.stringify({
         title: title.value,
+        topic:topic.value.trim() || "综合技术",
         body: body.value,
         version: version.value,
         publish,
-        imageKeys: blogImageKeys(body.value),
-        images: markdownImageUploads(body.value, images.value),
+        imageKeys: [...keys],
+        images: images.value.filter(item=>keys.has(item.id)).map(item=>({id:item.id,data:item.dataUrl.split(",")[1]})),
       }),
     });
     version.value = item.version;
     images.value = [];
     if (publish) emit("done");
-    else notice.value = "草稿已保存到你的账号。";
+    else { emit("draftSaved", props.id); notice.value = "草稿已保存到你的账号。"; }
   } catch (e) {
     error.value = (e as Error).message;
   } finally {
@@ -171,7 +210,18 @@ async function save(publish: boolean) {
 </script>
 <template>
   <form class="forum-card hub-editor" @submit.prevent="save(true)">
-    <h2>{{ existing ? "修订文章" : "写博客" }}</h2>
+    <h2>{{ existing || version ? "修订文章" : importMode ? "导入技术文章" : "写技术文章" }}</h2>
+    <div v-if="importMode && !body && !version" class="article-file-picker">
+      <label>选择文档和配图<input type="file" multiple :disabled="preparing" accept=".md,.markdown,.docx,.xls,.xlsx,.pdf,image/*" @change="readFiles" /></label>
+      <label>选择含配图的文章文件夹<input type="file" webkitdirectory multiple :disabled="preparing" @change="readFiles" /></label>
+      <label v-if="documentChoices.length>1">选择要导入的文章
+        <select :disabled="preparing" @change="chooseDocument">
+          <option value="">请选择文档</option><option v-for="(file,i) in documentChoices" :key="i" :value="i">{{file.webkitRelativePath || file.name}}</option>
+        </select>
+      </label>
+      <small>支持 Markdown、Word（.docx）、Excel 和 PDF，每份最大 16 MB。Markdown 引用本地图片时，请同时选择配图或文章文件夹。</small>
+    </div>
+    <p v-if="preparing" role="status">正在处理文件和配图…</p>
     <fieldset :disabled="busy || preparing || !ready">
       <label
         >文章标题<input
@@ -179,6 +229,8 @@ async function save(publish: boolean) {
           maxlength="120"
           placeholder="给教程、论文解读或实践笔记起个标题"
       /></label>
+      <label>专题<input v-model="topic" list="technical-topics" maxlength="60" placeholder="选择或输入专题名称" /></label>
+      <datalist id="technical-topics"><option v-for="item in topics" :key="item" :value="item" /></datalist>
       <div class="hub-inline">
         <strong>Markdown 正文</strong
         ><button
@@ -211,9 +263,9 @@ async function save(publish: boolean) {
           v-model="body"
           @paste="paste"
           aria-label="Markdown 正文"
-          maxlength="50000"
+          maxlength="500000"
           rows="15"
-          placeholder="写下正文，可使用上方工具排版，或直接粘贴图片。每篇最多 6 张 PNG、JPEG，每张不超过 2 MB。"
+          placeholder="写下正文，可使用上方工具排版，或直接粘贴图片。支持 PNG、JPEG，每张不超过 2 MB。"
         />
       </label>
       <div v-else class="hub-preview">

@@ -61,9 +61,10 @@ public class HttpBoundary extends OncePerRequestFilter {
                 // 发帖配图及图片收藏上传均可携带 2 MiB 图片，额外空间用于 Base64 及正文。
                 boolean communityImageUpload=method.equals("POST")&&path.equals("/api/v1/community/posts")
                         ||method.equals("PUT")&&path.matches("/api/v1/community/emoji-favorites/images/[0-9a-f-]{36}");
-                // 博客最多六张 2 MiB 插图，加上 Base64 和五万字正文，仅放宽本人草稿入口。
-                boolean blogDraft=method.equals("PUT") && path.matches("/api/v1/community/blogs/[0-9a-f-]{36}/draft");
-                long limit=blogDraft?17L*1024*1024:weeklyWorkbook?com.company.platform.intake.WeeklySummaryWorkbook.MAX_BYTES:
+                // 技术文库导入接收原始文档，草稿接收正文和已转码的插图。
+                boolean blogDraft=method.equals("PUT") && path.matches("/api/v1/(?:technical-library/articles|community/blogs)/[0-9a-f-]{36}/draft");
+                boolean articleImport=method.equals("POST") && path.equals("/api/v1/technical-library/import");
+                long limit=articleImport?16L*1024*1024:blogDraft?20L*1024*1024:weeklyWorkbook?com.company.platform.intake.WeeklySummaryWorkbook.MAX_BYTES:
                         communityImageUpload?3L*1024*1024:feedback||announcement||meetingMaterials?9L*1024*1024:employeeWorkbook||meetingWorkbook?6L*1024*1024:minutes?16L*1024*1024:part?8L*1024*1024:meetingReply?1024L*1024:importBatch?512L*1024:65536;
                 if (request.getContentLengthLong()>limit || (request.getContentLengthLong()<0 && request.getHeader("Transfer-Encoding")!=null)) throw ApiFault.invalid("请求正文超过该接口上限");
             }

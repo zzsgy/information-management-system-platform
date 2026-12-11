@@ -1,44 +1,16 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { ref, watch } from "vue";
 import { api, query } from "./api";
-import { portalTime } from "./portal";
 import CommunityPost from "./CommunityPost.vue";
-import CommunityDiscussion from "./CommunityDiscussion.vue";
-import { CommunityBlogBody } from "./blogMarkdown";
 import CommunityPollEditor from "./CommunityPollEditor.vue";
-import CommunityBlogEditor from "./CommunityBlogEditor.vue";
 import {
-  forumStatuses,
   type ForumPost,
   type ForumPage,
-  type ForumStatus,
 } from "./community";
 
-/** 投票使用可直接参与的卡片，博客按摘要阅读，私稿目录仅访问本人接口。 */
-const props = defineProps<{ section: "polls" | "blogs"; article: string }>();
-interface DraftRow {
-  id: string;
-  title: string;
-  version: number;
-  submittedVersion: number;
-  updatedAt: string;
-  status: ForumStatus | null;
-}
-const polls = computed(() => props.section === "polls");
-const tabs = computed(() =>
-  polls.value
-    ? [
-        ["all", "全部投票"],
-        ["open", "进行中"],
-        ["closed", "已截止"],
-        ["joined", "我参与的"],
-        ["created", "我发起的"],
-      ]
-    : [
-        ["all", "最新文章"],
-        ["mine", "我的文章"],
-      ],
-);
+/** 投票列表和独立投票详情共用筛选与分页。 */
+const props = defineProps<{ article: string }>();
+const tabs = [["all", "全部投票"], ["open", "进行中"], ["closed", "已截止"], ["joined", "我参与的"], ["created", "我发起的"]];
 const scope = ref("all"),
   page = ref(1),
   q = ref(""),
@@ -48,13 +20,12 @@ const scope = ref("all"),
   error = ref(""),
   notice = ref("");
 const posts = ref<ForumPost[]>([]),
-  drafts = ref<DraftRow[]>([]),
   detail = ref<ForumPost | null>(null),
   revision = ref(0);
-const editing = ref(""),
-  existing = ref(false);
+const editing = ref(false);
+
 function browse(tab: string) {
-  editing.value = "";
+  editing.value = false;
   scope.value = tab;
   page.value = 1;
   q.value = "";
@@ -62,17 +33,14 @@ function browse(tab: string) {
   notice.value = "";
   revision.value++;
 }
-function edit(id = "") {
-  existing.value = Boolean(id);
-  editing.value = id || crypto.randomUUID();
+function edit() {
+  editing.value = true;
   error.value = "";
   notice.value = "";
 }
 function saved() {
-  browse(polls.value ? "all" : "mine");
-  notice.value = polls.value
-    ? "投票已发布。"
-    : "文章已提交审核，可在「我的文章」查看进度。";
+  browse("all");
+  notice.value = "投票已发布。";
 }
 function setSearch() {
   search.value = q.value.trim();
@@ -90,31 +58,22 @@ watch(
     error.value = "";
     detail.value = null;
     posts.value = [];
-    drafts.value = [];
     try {
       if (props.article) {
-        editing.value = "";
+        editing.value = false;
         const post = await api<ForumPost>(
           "/community/posts/" + encodeURIComponent(props.article),
         );
-        if (polls.value ? !post.maxChoices : post.kind !== "BLOG")
+        if (!post.maxChoices)
           throw new Error("内容不存在");
         if (live) detail.value = post;
-      } else if (!polls.value && scope.value === "mine") {
-        const data = await api<ForumPage<DraftRow>>(
-          "/community/blogs/mine?page=" + page.value,
-        );
-        if (live) {
-          drafts.value = data.items;
-          total.value = data.total;
-        }
       } else {
         const params = query({
-          section: props.section,
+          section: "polls",
           page: page.value,
           pageSize: 12,
           q: search.value,
-          ...(polls.value ? { pollState: scope.value } : {}),
+          pollState: scope.value,
         });
         const data = await api<ForumPage<ForumPost>>(
           "/community/posts?" + params,
@@ -140,12 +99,12 @@ function update(post: ForumPost) {
 <template>
   <section class="hub-library">
     <aside class="forum-card hub-rail">
-      <h2>{{ polls ? "投票广场" : "博客圈" }}</h2>
+      <h2>投票广场</h2>
       <a
         v-if="article"
-        :href="'#/community?section=' + section"
+        href="#/community?section=polls"
         class="forum-text"
-        >← 返回{{ polls ? "投票" : "博客" }}列表</a
+        >← 返回投票列表</a
       >
       <template v-else
         ><button
@@ -160,56 +119,27 @@ function update(post: ForumPost) {
     </aside>
     <div class="hub-main">
       <CommunityPost
-        v-if="detail && polls"
+        v-if="detail"
         :post="detail"
         in-polls
         @updated="update"
       />
-      <article v-else-if="detail" class="forum-card hub-article">
-        <h2>{{ detail.title }}</h2>
-        <p class="muted">
-          {{ detail.displayName }} · {{ portalTime(detail.createdAt) }}
-        </p>
-        <CommunityBlogBody :value="detail.body" :image-base="'/api/v1/community/blogs/' + detail.id + '/images'" />
-        <CommunityDiscussion v-if="detail.status === 'PUBLISHED'" :key="detail.id" :post="detail" @updated="update" />
-      </article>
-      <CommunityBlogEditor
-        v-else-if="editing && !polls"
-        :key="editing"
-        :id="editing"
-        :existing="existing"
-        @done="saved"
-        @cancel="browse('mine')"
-      />
       <CommunityPollEditor
-        v-else-if="editing && polls"
+        v-else-if="editing"
         @published="saved"
-        @cancel="editing = ''"
+        @cancel="editing = false"
       />
       <template v-else-if="!article">
         <div class="forum-card hub-toolbar">
           <div>
-            <h2>
-              {{
-                polls ? "社区投票" : scope === "mine" ? "我的文章" : "最新文章"
-              }}
-            </h2>
-            <p>
-              {{
-                polls
-                  ? "发起议题、征集选项，一起投票。"
-                  : scope === "mine"
-                    ? "管理草稿，查看审核进度。"
-                    : "同事分享的技能教程、实践笔记和论文解读。"
-              }}
-            </p>
+            <h2>社区投票</h2>
+            <p>发起议题、征集选项，一起投票。</p>
           </div>
           <button class="primary" @click="edit()">
-            {{ polls ? "发起投票" : "写博客" }}
+            发起投票
           </button>
         </div>
         <form
-          v-if="scope !== 'mine'"
           class="hub-inline"
           role="search"
           @submit.prevent="setSearch"
@@ -218,65 +148,19 @@ function update(post: ForumPost) {
             v-model="q"
             type="search"
             maxlength="100"
-            :aria-label="polls ? '搜索投票' : '搜索文章'"
-            :placeholder="polls ? '搜索投票主题' : '搜索文章标题或正文'"
+            aria-label="搜索投票"
+            placeholder="搜索投票主题"
           /><button class="secondary">搜索</button>
         </form>
         <p v-if="notice" role="status">{{ notice }}</p>
         <CommunityPost
-          v-if="polls"
           v-for="post in posts"
           :key="post.id"
           :post="post"
           in-polls
           @updated="update"
         />
-        <article
-          v-else-if="scope === 'mine'"
-          v-for="draft in drafts"
-          :key="draft.id"
-          class="forum-card hub-summary"
-        >
-          <small
-            >{{ draft.status ? forumStatuses[draft.status] : "草稿"
-            }}{{
-              draft.status && draft.version > draft.submittedVersion
-                ? " · 有未提交的修改"
-                : ""
-            }}
-            · {{ portalTime(draft.updatedAt) }}</small
-          >
-          <button type="button" class="hub-title" @click="edit(draft.id)">
-            {{ draft.title }}
-          </button>
-        </article>
-        <article
-          v-else
-          v-for="post in posts"
-          :key="post.id"
-          class="forum-card hub-summary"
-        >
-          <small
-            >{{ post.displayName }} · {{ portalTime(post.createdAt) }}</small
-          ><a
-            class="hub-title"
-            :href="'#/community?section=blogs&article=' + post.id"
-            >{{ post.title }}</a
-          >
-          <p>{{ post.body }}</p>
-        </article>
-        <p
-          v-if="!loading && !error && !posts.length && !drafts.length"
-          class="forum-card hub-empty"
-        >
-          {{
-            polls
-              ? "当前没有符合条件的投票。"
-              : scope === "mine"
-                ? "还没有文章，点击「写博客」开始。"
-                : "暂无符合条件的公开文章。"
-          }}
-        </p>
+        <p v-if="!loading && !error && !posts.length" class="forum-card hub-empty">当前没有符合条件的投票。</p>
         <div v-if="total > 12" class="hub-inline">
           <button class="secondary" :disabled="page <= 1" @click="page--">
             上一页</button

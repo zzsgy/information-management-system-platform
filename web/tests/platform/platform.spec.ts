@@ -95,6 +95,27 @@ test("管理侧栏保留选中底色，业务数据接入旧链接回到首页",
   await expect(page.getByRole("heading", { name: "生产中心", exact: true })).toBeVisible();
 });
 
+test("技术文库导入本地配图，保存到私稿后刷新仍可阅读", async ({page}) => {
+  await signIn(page);
+  await page.getByRole("navigation",{name:"我的应用"}).getByRole("link",{name:"技术文库",exact:true}).click();
+  await page.getByRole("link",{name:"导入文档",exact:true}).click();
+  const input=page.getByLabel("选择文档和配图");
+  const draft={name:"图文阅读.md",mimeType:"text/markdown",buffer:Buffer.from("## 设备图\n\n![设备图][figure]\n\n[figure]: ./figure.png\n\n~~~md\n![代码示例](sample.png)\n~~~")};
+  await input.setInputFiles(draft);
+  await expect(page.getByRole("alert").filter({hasText:"未能匹配配图"})).toBeVisible();
+  const image={name:"figure.png",mimeType:"image/png",buffer:Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGMwntkBAAJXAVWh+1pDAAAAAElFTkSuQmCC","base64")};
+  await input.setInputFiles([draft,image]);
+  const preview=page.locator(".hub-preview");
+  await expect(preview.getByRole("heading",{name:"设备图"})).toBeVisible();
+  await expect(preview.locator("img")).toHaveCount(1);
+  await page.getByRole("button",{name:"保存草稿"}).click();
+  await expect(page.getByRole("status").filter({hasText:"草稿已保存"})).toBeVisible();
+  await expect(page).toHaveURL(/mode=edit&edit=/);
+  await page.reload();
+  await page.getByRole("button",{name:"预览排版"}).click();
+  await expect.poll(()=>preview.locator("img").evaluate(img=>(img as HTMLImageElement).naturalWidth)).toBe(1);
+});
+
 test("工作台优化回归：搜索焦点、待办入口与生产中心入口", async ({ page }) => {
   await signIn(page);
   const search = page.getByRole("textbox", { name: "搜索关键词" });
