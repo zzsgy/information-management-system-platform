@@ -73,7 +73,29 @@ async function verify(page: Page) {
   await dialog.getByRole("button", { name: "确认并继续" }).click();
 }
 
-test("工作台优化回归：搜索焦点、待办入口与生产监控入口", async ({ page }) => {
+test("管理侧栏保留选中底色，业务数据接入旧链接回到首页", async ({ page }) => {
+  await signIn(page);
+  const apps = page.getByRole("navigation", { name: "我的应用" });
+  await apps.getByRole("link", { name: "管理中心" }).click();
+  const people = apps.getByRole("link", { name: "组织与人员", exact: true });
+  await expect(people).toHaveAttribute("aria-current", "page");
+  await expect(people).toHaveCSS("box-shadow", "none");
+  await expect(people).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  await expect(apps.getByRole("link", { name: "批量导入" })).toBeVisible();
+  await expect(apps.getByRole("link", { name: "业务数据接入" })).toHaveCount(0);
+
+  await page.goto("/platform.html#/data-intake");
+  await expect(apps.getByRole("link", { name: "首页", exact: true })).toHaveAttribute("aria-current", "page");
+  await expect(page.getByRole("heading", { name: /好，平台管理员/ })).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole("button", { name: "打开左侧导航" }).click();
+  const menu = page.getByRole("dialog", { name: "系统导航" });
+  await expect(menu.getByRole("link", { name: "业务数据接入" })).toHaveCount(0);
+  await menu.getByRole("link", { name: "生产中心", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "生产中心", exact: true })).toBeVisible();
+});
+
+test("工作台优化回归：搜索焦点、待办入口与生产中心入口", async ({ page }) => {
   await signIn(page);
   const search = page.getByRole("textbox", { name: "搜索关键词" });
   // 首页问候先于权限加载完成，等可用的搜索入口出现再按快捷键。
@@ -83,11 +105,11 @@ test("工作台优化回归：搜索焦点、待办入口与生产监控入口",
 
   const guidance = "查看生产批次进度、检验结果与设备报警";
   const apps = page.getByRole("navigation", { name: "我的应用" });
-  const production = apps.getByRole("link", { name: "生产全链路监控", exact: true });
+  const production = apps.getByRole("link", { name: "生产中心", exact: true });
   await expect(production).toHaveAttribute("title", guidance);
   await expect(production).toHaveAttribute("href", "#/production");
   await production.click();
-  await expect(page.getByRole("heading", { level: 1, name: "生产全链路监控" })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: "生产中心" })).toBeVisible();
   await apps.getByRole("link", { name: "首页", exact: true }).click();
   await expect(apps.getByRole("link", { name: "首页", exact: true })).toBeVisible();
   await expect(apps.getByRole("link", { name: "百林社区", exact: true })).toBeVisible();

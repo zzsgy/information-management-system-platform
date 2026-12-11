@@ -66,8 +66,6 @@ const EmployeeDeparture = defineAsyncComponent(() => import("./EmployeeDeparture
 /** 批量台账与扫描作业按权限独立加载，仅电脑端工作区。 */
 const Imports = defineAsyncComponent(() => import("./Imports.vue"));
 const Scanning = defineAsyncComponent(() => import("./Scanning.vue"));
-/** 预留业务模块仅提供布局预览，不加载数据源凭据或调用接入接口。 */
-const DataIntake = defineAsyncComponent(() => import("./DataIntake.vue"));
 const People = defineAsyncComponent(() => import("./People.vue"));
 const Roles = defineAsyncComponent(() => import("./Roles.vue"));
 const OperationsConsole = defineAsyncComponent(
@@ -188,11 +186,6 @@ const tabs = computed(() =>
         can("PLATFORM.DEPARTMENTS_MANAGE"),
     },
     {
-      code: "data-intake",
-      name: "业务数据接入",
-      visible: systemAdministrator.value,
-    },
-    {
       code: "scanning",
       name: "扫描作业",
       visible:
@@ -200,7 +193,7 @@ const tabs = computed(() =>
     },
     { code: "drive", name: "企业公盘", visible: can("DRIVE.ACCESS") },
     { code: "archive", name: "档案管理", visible: true },
-    { code: "production", name: "生产全链路监控", visible: can("PLATFORM.PRODUCTION_VIEW") },
+    { code: "production", name: "生产中心", visible: can("PLATFORM.PRODUCTION_VIEW") },
     { code: "production/dashboard", name: "生产经营大屏", visible: can("PLATFORM.PRODUCTION_VIEW") },
     { code: "production/admin", name: "生产批次管理", visible: can("PLATFORM.PRODUCTION_MANAGE") },
     { code: "meetings", name: "会议预约", visible: !systemAdministrator.value },
@@ -306,7 +299,6 @@ const managementGroups = computed(() =>
         "imports",
         "scanning",
         "evidence",
-        "data-intake",
       ],
     },
     {
@@ -391,7 +383,6 @@ const workspaceApplications = computed(() => {
     archive: "archive",
     production: "chart",
     meetings: "calendar",
-    "data-intake": "database",
     community: "message",
     approvals: "check",
   };
@@ -407,7 +398,6 @@ const workspaceApplications = computed(() => {
 
 const currentWorkspaceModule = computed(() => {
   if (allowedRoute.value === "production/dashboard") return "production";
-  if (allowedRoute.value === "data-intake") return "data-intake";
   if (inManagement.value) return "management";
   if (inArchive.value) return "archive";
   return allowedRoute.value;
@@ -415,11 +405,6 @@ const currentWorkspaceModule = computed(() => {
 const workspaceSubnav = computed(() =>
   currentWorkspaceModule.value === "management"
     ? managementGroups.value
-        .map((group) => ({
-          ...group,
-          items: group.items.filter((tab) => tab.code !== "data-intake"),
-        }))
-        .filter((group) => group.items.length)
     : currentWorkspaceModule.value === "archive"
       ? [{ name: "档案业务", items: archiveTabs.value }]
       : [],
@@ -786,9 +771,7 @@ onUnmounted(() => {
           "
           :route="allowedRoute === 'meeting-config' ? 'meeting-config' : route"
           v-model:list-view="meetingListView"
-        /><Catalog v-else-if="allowedRoute === 'catalog'" /><DataIntake
-          v-else-if="allowedRoute === 'data-intake'"
-        /><Imports
+        /><Catalog v-else-if="allowedRoute === 'catalog'" /><Imports
           v-else-if="allowedRoute === 'imports'"
           :initial-type="initialImportType"
         /><Scanning

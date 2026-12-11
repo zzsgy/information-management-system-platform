@@ -148,7 +148,7 @@ onBeforeUnmount(() => overviewRequest?.abort());
   <div class="production-work">
     <div class="page-heading">
       <div>
-        <h1>{{ admin ? "生产后台管理" : "生产全链路监控" }}</h1>
+        <h1>{{ admin ? "生产后台管理" : "生产中心" }}</h1>
         <p>
           {{
             admin

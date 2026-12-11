@@ -273,7 +273,7 @@ onUnmounted(() => {
       <div>
         <h1>生产经营总览</h1>
         <p>
-          {{ lastRead ? "最近更新 " + stamp(lastRead) : "生产全链路监控" }} · 每
+          {{ lastRead ? "最近更新 " + stamp(lastRead) : "生产中心" }} · 每
           30 秒刷新
         </p>
       </div>

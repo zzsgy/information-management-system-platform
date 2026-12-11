@@ -190,7 +190,6 @@ defineProps<{
 }
 
 .workspace-subnav a[aria-current="page"] {
-  box-shadow: inset 3px 0 var(--brand);
   font-weight: 650;
 }
 
