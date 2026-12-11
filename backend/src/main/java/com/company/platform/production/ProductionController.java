@@ -14,6 +14,19 @@ import org.springframework.web.bind.annotation.*;
 public class ProductionController {
     private final Production service;
     public ProductionController(Production service) { this.service=service; }
+    /** 生产查看权可读取启用设备；持管理权时一并返回停用项。 */
+    @GetMapping("/equipment")
+    public Map<String,Object> equipment(HttpServletRequest r) {return ok(service.equipment(actor(r)),r);}
+    /** 管理员新增设备；同车间编号重复返回冲突，操作号重试复用回执。 */
+    @PostMapping("/equipment")
+    public Map<String,Object> createEquipment(@RequestBody Map<String,Object> body,HttpServletRequest r) {
+        return ok(service.saveEquipment(actor(r),op(r),ApiController.requestId(r),null,body),r);
+    }
+    /** 管理员按原版本更新设备及启用状态；过期版本返回冲突，已有批次和报警仍保留旧编号。 */
+    @PutMapping("/equipment/{id}")
+    public Map<String,Object> updateEquipment(@PathVariable String id,@RequestBody Map<String,Object> body,HttpServletRequest r) {
+        return ok(service.saveEquipment(actor(r),op(r),ApiController.requestId(r),Inputs.uuid(id),body),r);
+    }
     /** 有生产查看权者可查看企业级批次摘要和报警。 */
     @GetMapping("/overview")
     public Map<String,Object> overview(HttpServletRequest r) {return ok(service.overview(actor(r)),r);}

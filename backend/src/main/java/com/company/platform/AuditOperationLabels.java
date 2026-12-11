@@ -210,6 +210,8 @@ final class AuditOperationLabels {
     /** 常见业务事件已有明确对象时，补充人可读的动作描述。 */
     private static final Map<String,String> EVENTS = Map.ofEntries(
         Map.entry("PRODUCTION_BATCH_CREATE","创建生产批次"),
+        Map.entry("PRODUCTION_EQUIPMENT_CREATE","新增生产设备配置"),
+        Map.entry("PRODUCTION_EQUIPMENT_UPDATE","修改生产设备配置"),
         Map.entry("PRODUCTION_NODE_UPDATE","登记生产工序或设备"),
         Map.entry("PRODUCTION_QC_CONFIRM","确认本批全检报告"),
         Map.entry("PRODUCTION_RECORD_SUBMIT","提交生产节点单据"),

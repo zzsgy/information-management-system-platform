@@ -277,3 +277,57 @@
   padding-left: 22px;
   font-size: 13px;
 }
+.production-work .pr-module-links {
+  display: flex;
+  gap: 6px;
+  border-bottom: 1px solid var(--line);
+}
+.production-work .pr-module-links a {
+  padding: 7px 12px;
+  border-bottom: 2px solid transparent;
+  color: var(--text-secondary);
+  text-decoration: none;
+}
+.production-work .pr-module-links a[aria-current="page"] {
+  color: var(--brand);
+  border-color: var(--brand);
+  font-weight: 600;
+}
+.production-work .pr-equipment-editor {
+  padding: 16px;
+  margin-bottom: 20px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-muted);
+}
+.production-work .pr-equipment-filters,
+.production-work .pr-device-choices {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px;
+}
+.production-work .pr-equipment-filters {
+  margin-bottom: 12px;
+}
+.production-work .pr-equipment-filters label {
+  flex: 0 1 230px;
+}
+.production-work .pr-equipment table {
+  width: 100%;
+  min-width: 620px;
+}
+.production-work .pr-equipment th[scope="row"] {
+  text-align: left;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+  background: var(--surface);
+}
+.production-work .pr-device-choices {
+  margin-top: 5px;
+}
+.production-work .pr-device-choices button {
+  padding: 2px 8px;
+  min-height: 26px;
+  font-size: 12px;
+}

@@ -1,10 +1,13 @@
 <script setup lang="ts">
 import { ref, computed, watch, onBeforeUnmount } from "vue";
 import { dateTime } from "./api";
+import ProductionEquipmentField from "./ProductionEquipmentField.vue";
 import {
   downloadProductionAttachment,
+  nodeWorkshop,
   productionWriter,
   type ProductionDetail,
+  type ProductionEquipment,
   type ProductionRoute,
   type ProductionSubmission,
 } from "./productionApi";
@@ -17,6 +20,7 @@ const props = defineProps<{
   route: ProductionRoute;
   admin: boolean;
   canSubmit: boolean;
+  equipmentItems: ProductionEquipment[];
 }>();
 const emit = defineEmits<{ saved: []; busy: [locked: boolean] }>();
 /** 管理员仅可维护当前或下一节点；原始材料可在所属节点单独补录。 */
@@ -28,6 +32,7 @@ const progressNodes = computed(() =>
 );
 const nextNode = ref(props.batch.nodeKey),
   equipment = ref(props.batch.equipment || "");
+const chosenNode = computed(() => progressNodes.value.find(n => n.key === nextNode.value));
 watch(
   () => props.batch.version,
   () => {
@@ -212,12 +217,8 @@ async function download(item: ProductionSubmission) {
             </option>
           </select></label
         >
-        <label
-          >设备或罐号<input
-            v-model="equipment"
-            maxlength="100"
-            placeholder="填写此节点使用的设备或罐号"
-        /></label>
+        <ProductionEquipmentField v-if="chosenNode" v-model="equipment" :items="equipmentItems"
+          :workshop="nodeWorkshop(chosenNode.location)" :node-name="chosenNode.name" />
         <p v-if="nextNode === 'release'" class="pr-span muted">
           进入 QA
           放行前，需要全检节点的报告单号及结果，也需要放行节点的放行凭据单号。

@@ -4,17 +4,24 @@ import Icon from "../preview/PlatformIcon.vue";
 import EmptyState from "./EmptyState.vue";
 import ProductionBatchForm from "./ProductionBatchForm.vue";
 import ProductionAlarmDesk from "./ProductionAlarmDesk.vue";
+import ProductionEquipmentDesk from "./ProductionEquipmentDesk.vue";
 import {
+  getProductionEquipment,
   getProductionOverview,
   getProductionDetail,
   productionWriter,
   type ProductionDetail,
+  type ProductionEquipment,
   type ProductionOverview,
 } from "./productionApi";
 
 /** 同一模块复用批次与路线信息；管理操作由专用页面展示。 */
 const props = defineProps<{ mode: "employee" | "admin" }>();
 const admin = computed(() => props.mode === "admin");
+// 工作台按完整 hash 重新挂载页面，页签可收藏并用浏览器后退。
+const equipmentView = admin.value && new URLSearchParams(location.hash.split("?")[1]).get("view") === "equipment";
+const equipmentItems = ref<ProductionEquipment[]>([]);
+const equipmentLoading = ref(false), equipmentError = ref("");
 const overview = ref<ProductionOverview | null>(null),
   detail = ref<ProductionDetail | null>(null);
 const error = ref(""),
@@ -53,6 +60,24 @@ const newRoute = ref(""),
   newBatchNo = ref("");
 const writeBatch = productionWriter();
 let overviewRequest: AbortController | undefined;
+let equipmentRequest: AbortController | undefined;
+
+/** 设备目录独立刷新，即使目录读取失败也可以手工登记批次现场编号。 */
+async function loadEquipment() {
+  equipmentRequest?.abort();
+  const controller = new AbortController();
+  equipmentRequest = controller;
+  equipmentLoading.value = true;
+  equipmentError.value = "";
+  try {
+    const { items } = await getProductionEquipment(controller.signal);
+    if (!controller.signal.aborted) equipmentItems.value = items;
+  } catch (failure) {
+    if (!controller.signal.aborted) equipmentError.value = (failure as Error).message;
+  } finally {
+    if (!controller.signal.aborted) equipmentLoading.value = false;
+  }
+}
 
 /** 筛选后仅保留可见批次的选择；若原选项消失则选第一批。 */
 watch(
@@ -141,8 +166,14 @@ function focusBatch(id: string) {
     .getElementById("production-batch-area")
     ?.scrollIntoView({ block: "start" });
 }
-onMounted(() => load());
-onBeforeUnmount(() => overviewRequest?.abort());
+onMounted(() => {
+  void load();
+  if (admin.value) void loadEquipment();
+});
+onBeforeUnmount(() => {
+  overviewRequest?.abort();
+  equipmentRequest?.abort();
+});
 </script>
 <template>
   <div class="production-work">
@@ -168,7 +199,7 @@ onBeforeUnmount(() => overviewRequest?.abort());
           ><Icon name="chart" :size="16" />经营大屏</a
         >
         <button
-          v-if="admin && overview?.canManage"
+          v-if="admin && overview?.canManage && !equipmentView"
           type="button"
           class="primary"
           :aria-expanded="showCreate"
@@ -195,6 +226,17 @@ onBeforeUnmount(() => overviewRequest?.abort());
         当前账号没有生产后台管理权限。
       </div>
       <template v-else>
+        <nav v-if="admin" class="pr-module-links" aria-label="生产后台栏目">
+          <a href="#/production/admin" :aria-current="!equipmentView ? 'page' : undefined">批次与报警</a>
+          <a href="#/production/admin?view=equipment" :aria-current="equipmentView ? 'page' : undefined">设备配置</a>
+        </nav>
+        <div v-if="equipmentError" class="pr-error" role="alert">
+          设备目录读取失败。{{ equipmentError }}
+          <button type="button" class="text-button" @click="loadEquipment">重新加载</button>
+        </div>
+        <ProductionEquipmentDesk v-if="equipmentView" :items="equipmentItems" :routes="overview.routes"
+          :loading="equipmentLoading" :load-failed="!!equipmentError" @reload="loadEquipment" />
+        <template v-else>
         <form
           v-if="showCreate && admin"
           class="pr-card pr-form"
@@ -313,6 +355,7 @@ onBeforeUnmount(() => overviewRequest?.abort());
               :route="route"
               :admin="admin"
               :can-submit="overview.canSubmit"
+              :equipment-items="equipmentItems"
               @busy="formBusy = $event"
               @saved="load()"
             />
@@ -331,9 +374,11 @@ onBeforeUnmount(() => overviewRequest?.abort());
         <ProductionAlarmDesk
           v-if="admin"
           :data="overview"
+          :equipment-items="equipmentItems"
           @saved="load()"
           @batch="focusBatch"
         />
+        </template>
       </template>
     </template>
   </div>

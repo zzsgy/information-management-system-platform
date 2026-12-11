@@ -1,15 +1,18 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
 import { dateTime } from "./api";
+import ProductionEquipmentField from "./ProductionEquipmentField.vue";
 import {
+  nodeWorkshop,
   productionWriter,
   type ProductionAlarm,
+  type ProductionEquipment,
   type ProductionOverview,
 } from "./productionApi";
 import EmptyState from "./EmptyState.vue";
 
 /** 管理员查看设备报警和对应批次，共用设备报警可以稍后核实批号。 */
-const props = defineProps<{ data: ProductionOverview }>();
+const props = defineProps<{ data: ProductionOverview; equipmentItems: ProductionEquipment[] }>();
 const emit = defineEmits<{ saved: []; batch: [id: string] }>();
 const open = ref(false),
   busy = ref(false),
@@ -31,13 +34,15 @@ const availableWorkshops = computed(() => [
 const alarms = computed(() =>
   props.data.alarms.filter((row) => row.active || showResolved.value),
 );
+const equipmentNodes = computed(() => [...new Set(props.equipmentItems
+  .filter(item => item.enabled && item.workshop === workshop.value).map(item => item.nodeName))]);
 const write = productionWriter();
 watch(batchId, (id) => {
   const batch = props.data.batches.find((row) => row.id === id);
   nodeName.value = batch?.nodeName || "";
   equipment.value = batch?.equipment || "";
   if (batch)
-    workshop.value = batch.location.includes("B15") ? "B15" : batch.workshop;
+    workshop.value = nodeWorkshop(batch.location) || batch.workshop;
 });
 /** 人工登记触发快照。恢复与触发分别保存，不修改原来的读数。 */
 async function createAlarm() {
@@ -112,7 +117,7 @@ async function resolveAlarm(item: ProductionAlarm) {
           </select></label
         >
         <label
-          >报警所在车间<select v-model="workshop">
+          >报警所在车间<select v-model="workshop" @change="equipment = ''">
             <option v-for="shop in availableWorkshops" :key="shop">
               {{ shop }}
             </option>
@@ -121,13 +126,17 @@ async function resolveAlarm(item: ProductionAlarm) {
         <label
           >触发时工序<input
             v-model="nodeName"
+            list="production-alarm-equipment-nodes"
+            @input="equipment = ''"
             maxlength="100"
             required
             placeholder="如溶糖"
         /></label>
-        <label
-          >设备或罐号<input v-model="equipment" maxlength="100" required
-        /></label>
+        <datalist id="production-alarm-equipment-nodes">
+          <option v-for="node in equipmentNodes" :key="node" :value="node" />
+        </datalist>
+        <ProductionEquipmentField v-model="equipment" :items="equipmentItems" :workshop="workshop"
+          :node-name="nodeName" required />
         <label
           >仪表或测点<input
             v-model="instrument"

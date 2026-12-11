@@ -6,6 +6,7 @@ import java.math.BigDecimal;
 import java.nio.file.Path;
 import java.util.*;
 import java.util.function.Supplier;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -33,6 +34,58 @@ public class Production {
         LEFT JOIN portal.production_batch b ON b.id=a.batch_id
         """;
     private static final String ALARM_FIELDS="id,batch_id,workshop,batch_no,product_name,node_name,equipment,instrument,value,limit_value,unit,direction,active,occurred_at,resolved_at";
+
+    /** 管理人员可查看停用项；其他有生产查看权的人员只获得启用设备供选择。 */
+    @Transactional(readOnly=true)
+    public Map<String,Object> equipment(Actor actor) {
+        actor.require(VIEW);
+        var items = db.rows("""
+            SELECT id,workshop,code,name,node_name,status,enabled,version
+            FROM portal.production_equipment WHERE enabled OR ?
+            ORDER BY workshop,lower(code)
+            """, actor.actions().contains(MANAGE));
+        return Sql.map("items", items.stream()
+                .map(row -> Sql.view(row, "id,workshop,code,name,node_name,status,enabled,version")).toList());
+    }
+
+    /** 管理员新增或修改目录项；编号在设备所在车间唯一，修改必须携带列表中的版本。 */
+    @Transactional
+    public Map<String,Object> saveEquipment(Actor actor, UUID operation, UUID request, UUID id, Map<String,Object> body) {
+        boolean create = id == null;
+        return command(actor, operation, request, MANAGE, create ? "PRODUCTION_EQUIPMENT_CREATE" : "PRODUCTION_EQUIPMENT_UPDATE", id, body, () -> {
+            if (create) Inputs.only(body, "workshop","code","name","nodeName","status","enabled");
+            else Inputs.only(body, "workshop","code","name","nodeName","status","enabled","version");
+            String workshop = Inputs.choice(body.get("workshop"), "B33","B15");
+            String code = Inputs.text(body, "code", 64);
+            String name = Inputs.text(body, "name", 80);
+            String node = Inputs.text(body, "nodeName", 120);
+            String status = Inputs.choice(body.get("status"), "CONFIRMED","EXAMPLE");
+            if (!(body.get("enabled") instanceof Boolean enabled)) throw ApiFault.invalid("请选择设备启用状态");
+            UUID equipmentId = create ? UUID.randomUUID() : id;
+            try {
+                if (create) {
+                    db.update("""
+                        INSERT INTO portal.production_equipment(id,workshop,code,name,node_name,status,enabled)
+                        VALUES(?,?,?,?,?,?,?)
+                        """, equipmentId, workshop, code, name, node, status, enabled);
+                } else {
+                    int version = Inputs.integer(body.get("version"), 0, 1, Integer.MAX_VALUE);
+                    if (version == 0) throw ApiFault.invalid("请提交设备版本号");
+                    int changed = db.update("""
+                        UPDATE portal.production_equipment SET workshop=?,code=?,name=?,node_name=?,status=?,enabled=?,version=version+1
+                        WHERE id=? AND version=?
+                        """, workshop, code, name, node, status, enabled, id, version);
+                    if (changed == 0) {
+                        db.required("SELECT id FROM portal.production_equipment WHERE id=?", id);
+                        throw ApiFault.conflict("设备配置已变化，请刷新后重试");
+                    }
+                }
+            } catch (DuplicateKeyException duplicate) {
+                throw ApiFault.conflict("本车间已使用这个设备编号");
+            }
+            return equipmentId;
+        });
+    }
 
     /** 公司级看板读取路线、批次摘要、全部未恢复报警及最近恢复记录，不包含原件或员工备注。 */
     @Transactional(readOnly=true)

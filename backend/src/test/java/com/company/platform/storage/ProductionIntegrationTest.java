@@ -82,6 +82,46 @@ class ProductionIntegrationTest {
         return (UUID)production.submit(actor,key(),key(),id,Sql.map("nodeKey",node,"documentType","现场单据","documentNo",number,"result",result,"uploadId",upload)).get("id");
     }
     private Map<String,Object> node(UUID id,String key){return Map.of("nodeKey",key,"equipment","","version",production.detail(admin,id).get("version"));}
+    /** 设备台账变更只影响后续选择，旧批次和报警继续展示原始编号。 */
+    @Test void equipmentCanBeConfiguredWithoutChangingHistory() {
+        var manager = user("PRODUCTION_MANAGER");
+        @SuppressWarnings("unchecked") var initial = (List<Map<String,Object>>)production.equipment(manager).get("items");
+        assertEquals(Map.of("TK101","溶糖罐","TK102","溶糖罐","TK201","乳化管","TK202","乳化管"), initial.stream()
+                .filter(row -> "B33".equals(row.get("workshop")) && "CONFIRMED".equals(row.get("status")))
+                .collect(java.util.stream.Collectors.toMap(row -> (String)row.get("code"), row -> (String)row.get("name"))));
+        var entry = Sql.map("workshop","B15","code","Sample-01","name","干粉分装秤","nodeName","干粉分装","status","EXAMPLE","enabled",true);
+        assertEquals(403,assertThrows(ApiFault.class,()->production.saveEquipment(staff,key(),key(),null,entry)).status);
+        UUID op = key();
+        var created = production.saveEquipment(manager,op,key(),null,entry);
+        assertEquals(created,production.saveEquipment(manager,op,key(),null,entry));
+        UUID id = (UUID)created.get("id");
+        UUID batchId = batch(manager);
+        production.updateNode(manager,key(),key(),batchId,Sql.map("nodeKey","instruction","equipment","Sample-01","version",1));
+        production.recordAlarm(manager,key(),key(),Sql.map("batchId",batchId,"workshop","B15","equipment","Sample-01","nodeName","干粉分装",
+                "instrument","重量","value",40,"limitValue",45,"unit","g","direction","LOW"));
+        entry.put("version",1);entry.put("code","B15-DF-02");entry.put("status","CONFIRMED");entry.put("enabled",false);
+        UUID update = key();
+        production.saveEquipment(manager,update,key(),id,entry);
+        assertEquals(created,production.saveEquipment(manager,update,key(),id,entry));
+        assertEquals(409,assertThrows(ApiFault.class,()->production.saveEquipment(manager,key(),key(),id,entry)).status);
+        @SuppressWarnings("unchecked") var hidden = (List<Map<String,Object>>)production.equipment(viewer).get("items");
+        assertTrue(hidden.stream().noneMatch(row -> id.equals(row.get("id"))));
+        @SuppressWarnings("unchecked") var all = (List<Map<String,Object>>)production.equipment(manager).get("items");
+        var saved = all.stream().filter(row -> id.equals(row.get("id"))).findFirst().orElseThrow();
+        assertEquals("B15-DF-02", saved.get("code")); assertEquals(2,saved.get("version")); assertEquals(false,saved.get("enabled"));
+        var historical = production.detail(viewer,batchId);
+        assertEquals("Sample-01",historical.get("equipment"));
+        @SuppressWarnings("unchecked") var alarms = (List<Map<String,Object>>)historical.get("alarms");
+        assertEquals("Sample-01",alarms.getFirst().get("equipment"));
+    }
+
+    /** 不同车间可共用编号；同一车间的大写或小写编号归同一设备。 */
+    @Test void equipmentCodeIsUniqueInsideItsWorkshop() {
+        var entry = Sql.map("workshop","B15","code","TK101","name","测试设备","nodeName","公用系统","status","EXAMPLE","enabled",true);
+        production.saveEquipment(admin,key(),key(),null,entry);
+        entry.put("code","tk101");
+        assertEquals(409,assertThrows(ApiFault.class,()->production.saveEquipment(admin,key(),key(),null,entry)).status);
+    }
     /** 业务管理员只凭模块角色即可建批。单据与原件仅本人或管理员可查看；原单提交不会推进批次。 */
     @Test void permissionsProgressAndEvidence(){
         var manager=user("PRODUCTION_MANAGER");

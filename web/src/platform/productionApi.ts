@@ -23,6 +23,26 @@ export interface ProductionRoute {
   /** 原生产车间。 */ workshop: string;
   /** 按实际进度顺序排列的节点。 */ nodes: ProductionNode[];
 }
+/** 设备配置可改名或停用，登记到原批次和报警的设备文字作为当时快照保留。 */
+export interface ProductionEquipment {
+  id: string;
+  workshop: string;
+  code: string;
+  name: string;
+  nodeName: string;
+  /** 车间已确认的编号和演示用编号分别显示。 */
+  status: "CONFIRMED" | "EXAMPLE";
+  enabled: boolean;
+  version: number;
+}
+/** 按当前角色读取设备目录，包含启停状态，以便管理员维护和表单筛选。 */
+export function getProductionEquipment(signal?: AbortSignal) {
+  return api<{ items: ProductionEquipment[] }>("/production/equipment", { signal });
+}
+/** 节点的办理位置决定设备所在车间。例如 B33 批次转入 B15 分装后使用 B15 目录。 */
+export function nodeWorkshop(location: string) {
+  return location.match(/\bB\d+\b/)?.[0] ?? "";
+}
 /** 批次概览中的当前进度。公司批号标签与内部主键分开使用。 */
 export interface ProductionBatch {
   /** 管理员选定并核对的全检原记录主键。 */ qcSubmissionId: string | null;
