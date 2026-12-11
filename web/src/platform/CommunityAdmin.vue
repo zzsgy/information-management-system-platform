@@ -347,13 +347,13 @@ onMounted(load);
               >{{ library ? (item.parentId ? '文章评论' : '技术文章') : item.kind==='POLL' ? '社区投票' : channelNames[item.channel] + ' · ' + (item.parentId ? '评论' : '帖子') }}</span
             ><time>{{ dateTime(item.createdAt) }}</time>
           </div>
-          <h3 v-if="item.title">{{ item.title }}</h3>
+          <h3 v-if="item.title"><CommunityMessageBody compact :body="item.title" /></h3>
           <p v-if="item.maxChoices" class="muted">{{ item.allowOptions?'开放征集':'固定选项' }} · {{ item.maxChoices===1?'单选':'最多选 '+item.maxChoices+' 项' }} · {{ item.closesAt?dateTime(item.closesAt)+' 截止':'长期开放' }}</p>
           <div v-if="item.tags?.length" class="review-tags" aria-label="帖子标签">
             <span v-for="name in item.tags" :key="name"># {{ name }}</span>
           </div>
           <p v-if="item.parentId && item.parentTitle" class="muted">
-            评论于「{{ item.parentTitle }}」
+            评论于「<CommunityMessageBody compact :body="item.parentTitle" />」
           </p>
           <CommunityBlogBody v-if="item.kind==='BLOG'" :value="item.body" :image-base="'/api/v1/admin/technical-library/articles/'+item.id+'/images'"/>
           <CommunityMessageBody v-else class="content-text" :body="item.body"/>
@@ -363,7 +363,7 @@ onMounted(load);
             aria-label="投票选项"
           >
             <li v-for="(option, index) in item.options" :key="index">
-              {{ option }}
+              <CommunityMessageBody compact :body="option" />
             </li>
           </ul>
           <a
@@ -385,7 +385,7 @@ onMounted(load);
             ><span v-if="item.hasImage" class="state pending">含图片</span>
           </div>
           <p v-if="item.resolvedResponse" class="response">
-            <b>办理结果</b> {{ item.resolvedResponse }}
+            <b>办理结果</b> <CommunityMessageBody compact :body="item.resolvedResponse" />
           </p>
           <div v-if="tab === 'review'" class="review-actions">
             <button

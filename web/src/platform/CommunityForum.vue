@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import CommunityMessageBody from "./CommunityMessageBody.vue";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import Icon from '../preview/PlatformIcon.vue';
 import { api, profile } from './api';
@@ -153,12 +154,12 @@ onBeforeUnmount(() => { clearTimeout(searchTimer); ++generation; ++overviewGener
         <p v-if="overviewError" role="alert" class="form-error">{{ overviewError }} <button class="forum-text" @click="loadOverview">重试</button></p>
         <section class="forum-card forum-section"><h2><span aria-hidden="true">🔥</span> 热议吃瓜榜 <small class="forum-period">近 30 天</small></h2>
           <ol v-if="overview?.hot.length" class="forum-ranking"><li v-for="(p, index) in overview.hot" :key="p.id">
-            <button @click="openPost(p.id)"><b>{{ index + 1 }}</b><span>{{ p.title }}</span><small :title="'热度 ' + p.heat">{{ p.heat }}</small></button>
+            <button @click="openPost(p.id)"><b>{{ index + 1 }}</b><span><CommunityMessageBody compact :body="p.title" /></span><small :title="'热度 ' + p.heat">{{ p.heat }}</small></button>
           </li></ol><p v-else-if="overview" class="forum-side-empty">近 30 天暂无热议动态</p>
         </section>
         <section class="forum-card forum-section"><h2><span aria-hidden="true">📣</span> 建议回音壁</h2>
           <button v-for="p in overview?.echo" :key="p.id" type="button" class="forum-echo" @click="openPost(p.id)">
-            <strong>{{ p.title }}</strong><small><Icon name="check" :size="13"/>已办结</small><span>{{ p.resolution }}</span>
+            <strong><CommunityMessageBody compact :body="p.title" /></strong><small><Icon name="check" :size="13"/>已办结</small><span><CommunityMessageBody compact :body="p.resolution || ''" /></span>
           </button><p v-if="overview && !overview.echo.length" class="forum-side-empty">暂无已办结的建议</p>
         </section>
       </aside>

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import CommunityMessageBody from "./CommunityMessageBody.vue";
 import { onActivated, onDeactivated, ref } from "vue";
 import Icon from "../preview/PlatformIcon.vue";
 import { api } from "./api";
@@ -74,7 +75,7 @@ onDeactivated(() => { request++; });
         <a class="headline" :href="item.href">
           <span v-if="library" class="rank" aria-hidden="true">{{ index + 1 }}</span>
           <span class="headline-copy">
-            <strong :title="item.title">{{ item.title }}</strong>
+            <strong><CommunityMessageBody compact :body="item.title" /></strong>
             <span class="headline-meta">
               <span class="category">{{ item.category }}</span>
               <span v-if="library" class="participants" title="点赞或发表公开评论的去重人数">{{ item.participantCount }} 人互动</span>

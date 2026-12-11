@@ -164,6 +164,7 @@ const tabs = computed(() =>
     { code: "technical-library", name: "技术文库", visible: true },
     { code: "community", name: "百林社区", visible: true },
     { code: "approvals", name: "审批中心", visible: true },
+    { code: "approval-admin", name: "审批流程管理", visible: can("PLATFORM.APPROVAL_MANAGE_OWN") || can("PLATFORM.APPROVAL_MANAGE_ALL") },
     { code: "library-admin", name: "技术文库管理", visible: can("PLATFORM.LIBRARY_MANAGE") },
     { code: "community-admin", name: "社区管理", visible: can("PLATFORM.COMMUNITY_MANAGE") },
     {
@@ -290,6 +291,7 @@ const managementGroups = computed(() =>
       name: "业务管理",
       codes: [
         "portal-admin",
+        "approval-admin",
         "community-admin",
         "library-admin",
         "meeting-config",
@@ -759,7 +761,7 @@ onUnmounted(() => {
         <ProductionWorkspace v-else-if="allowedRoute === 'production' || allowedRoute === 'production/admin'"
           :mode="allowedRoute === 'production/admin' ? 'admin' : 'employee'" />
         <PortalSearchResults v-else-if="allowedRoute === 'search'" />
-        <ApprovalCenter v-else-if="allowedRoute === 'approvals'" :administrator="systemAdministrator" />
+        <ApprovalCenter v-else-if="allowedRoute === 'approvals' || allowedRoute === 'approval-admin'" :management="allowedRoute === 'approval-admin'" />
         <TechnicalLibrary v-else-if="allowedRoute === 'technical-library'" :route="route" />
         <CommunityForum :route="route" v-else-if="allowedRoute === 'community'" />
         <CommunityAdmin v-else-if="allowedRoute === 'community-admin' || allowedRoute === 'library-admin'" :library="allowedRoute === 'library-admin'" />

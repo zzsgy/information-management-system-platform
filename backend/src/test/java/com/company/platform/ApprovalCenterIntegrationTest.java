@@ -33,14 +33,49 @@ class ApprovalCenterIntegrationTest {
     }
 
     /** 每个测试员工独立创建，避免重用已有业务资料。 */
-    private Actor employee(Actor admin) {
+    private Actor employee(Actor admin, String... duties) {
         UUID id=UUID.randomUUID();
         String password=UUID.randomUUID().toString();
         db.update("""
             INSERT INTO iam.user_account(id,employee_no,name,department_id,company_email,password_hash,password_setup_required)
             VALUES(?,?,?,?,?,?,false)
             """,id,id.toString(),"审批验收员工",admin.user().get("departmentId"),id+"@biolink.com",Crypto.password(password));
+        for (String role : duties) {
+            assertEquals(1, db.update("""
+                INSERT INTO iam.user_role(id,user_id,role_id,module,role_code,valid_from,state,assigned_by)
+                SELECT gen_random_uuid(),?,id,module,code,now(),'ACTIVE',? FROM iam.role WHERE module='PLATFORM' AND code=?
+                """,id,admin.userId(),role));
+        }
         return login(id.toString(),password);
+    }
+
+    /** 从真实任职读取动作，验证删除能力、管理范围以及旧申请的快照。 */
+    @Test void managementDutiesPreserveHistoryAndOwnership() {
+        Actor admin=login(System.getenv("IMS_PLATFORM_ADMIN_NO"),System.getenv("IMS_PLATFORM_ADMIN_PASSWORD"));
+        Actor owner=employee(admin,"APPROVAL_OWN_MANAGER"), peer=employee(admin,"APPROVAL_OWN_MANAGER","APPROVAL_DELETER");
+        Actor manager=employee(admin,"APPROVAL_ALL_MANAGER"), deleter=employee(admin,"APPROVAL_DELETER");
+        Actor reviewer=employee(admin), applicant=employee(admin);
+        String original="原流程-"+UUID.randomUUID(), renamed="新流程-"+UUID.randomUUID();
+        var template=Sql.map("name",original,"instructions","说明","approvers",List.of(reviewer.userId()));
+        UUID id=(UUID)service.create(owner,template).get("id"), request=UUID.randomUUID();
+        var payload=Sql.map("templateId",id,"subject","旧单","details","按原节点办理","version",1);
+        service.submit(applicant,request,payload);
+        assertThrows(ApiFault.class,()->service.editor(peer,id));
+        assertThrows(ApiFault.class,()->service.receipt(peer,id,true));
+        assertThrows(ApiFault.class,()->service.receipt(deleter,id,true));
+        assertThrows(ApiFault.class,()->service.receipt(manager,id,true));
+        var changes=Sql.map("name",renamed,"instructions","新说明","approvers",List.of(peer.userId()));
+        var edit=new Commands.Context(manager,UUID.randomUUID(),UUID.randomUUID(),"PUT",null,1);
+        service.change(edit,id,changes,false);
+        assertEquals(409,assertThrows(ApiFault.class,()->service.change(edit,id,changes,false)).status);
+        assertEquals(409,assertThrows(ApiFault.class,()->service.submit(applicant,UUID.randomUUID(),payload)).status);
+        var remove=new Commands.Context(admin,UUID.randomUUID(),UUID.randomUUID(),"DELETE",null,2);
+        service.change(remove,id,Map.of(),true);
+        assertThrows(ApiFault.class,()->service.submit(applicant,UUID.randomUUID(),payload));
+        assertEquals(Sql.map("id",request),service.submit(applicant,request,payload));
+        service.decide(reviewer,request,1,Sql.map("result","APPROVED"));
+        assertEquals(original,((Map<?,?>)service.detail(applicant,request)).get("template"));
+        assertThrows(ApiFault.class,()->service.editor(owner,id));
     }
 
     @Test void orderedDecisionsStayPrivateAndAreSafeToRetry() {

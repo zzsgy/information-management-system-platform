@@ -7,6 +7,7 @@ const readerPanels = reactive({
 });
 </script>
 <script setup lang="ts">
+import CommunityMessageBody from "./CommunityMessageBody.vue";
 import {
   computed,
   nextTick,
@@ -400,13 +401,13 @@ watch(body, track);
                 :key="post.id"
                 :href="articleLink(post.id)"
                 :aria-current="articleId === post.id ? 'page' : undefined"
-                >{{ post.title }}</a
+                ><CommunityMessageBody compact :body="post.title" /></a
               >
               <a
                 v-if="articleId && detail && index < 0"
                 :href="articleLink(articleId)"
                 aria-current="page"
-                >{{ detail.title }}</a
+                ><CommunityMessageBody compact :body="detail.title" /></a
               >
               <div v-if="pages > 1" class="tech-pager">
                 <a v-if="page > 1" :href="listLink(page - 1)">上一页</a
@@ -461,7 +462,7 @@ watch(body, track);
             <a class="tech-crumb" :href="link({ topic })">{{
               detail.articleTopic
             }}</a>
-            <h2 class="tech-title">{{ detail.title }}</h2>
+            <h2 class="tech-title"><CommunityMessageBody compact :body="detail.title" /></h2>
             <div class="tech-byline">
               <span>{{ detail.displayName }} · {{ portalTime(detail.createdAt) }}</span>
               <button v-if="like" class="secondary" type="button" :aria-pressed="like.selected"
@@ -481,12 +482,12 @@ watch(body, track);
             </div>
             <nav class="tech-neighbors" aria-label="相邻文章">
               <a v-if="index > 0" :href="articleLink(articles[index - 1]!.id)"
-                >上一篇 · {{ articles[index - 1]!.title }}</a
+                >上一篇 · <CommunityMessageBody compact :body="articles[index - 1]!.title" /></a
               >
               <a
                 v-if="index >= 0 && index < articles.length - 1"
                 :href="articleLink(articles[index + 1]!.id)"
-                >下一篇 · {{ articles[index + 1]!.title }}</a
+                >下一篇 · <CommunityMessageBody compact :body="articles[index + 1]!.title" /></a
               >
             </nav>
           </article>
@@ -506,7 +507,7 @@ watch(body, track);
               class="tech-entry"
               :href="link({ mode: 'edit', edit: item.id })"
             >
-              <strong>{{ item.title }}</strong
+              <strong><CommunityMessageBody compact :body="item.title" /></strong
               ><small
                 >{{ item.topic }} ·
                 {{ item.status ? forumStatuses[item.status] : "草稿"
@@ -526,7 +527,7 @@ watch(body, track);
               class="tech-entry"
               :href="articleLink(item.id)"
             >
-              <strong>{{ item.title }}</strong
+              <strong><CommunityMessageBody compact :body="item.title" /></strong
               ><small
                 >{{ item.articleTopic }} · {{ item.displayName }} ·
                 {{ portalTime(item.createdAt) }}</small

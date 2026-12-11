@@ -46,7 +46,7 @@ async function participate(path: string, data: object) {
     </header>
     <div class="forum-post-copy">
       <span v-if="!published" class="forum-status">{{ forumStatuses[post.status] }}</span>
-      <h3 v-if="post.title && (inPolls || post.title !== post.body)">{{ post.title }}</h3>
+      <h3 v-if="post.title && (inPolls || post.title !== post.body)"><CommunityMessageBody compact :body="post.title" /></h3>
       <CommunityMessageBody v-if="!inPolls || post.body!==post.title" :body="post.body"/>
       <a v-if="post.hasImage" class="forum-post-image" :href="'/api/v1/community/posts/' + post.id + '/image'" target="_blank" rel="noopener" aria-label="打开动态配图">
         <img :src="'/api/v1/community/posts/' + post.id + '/image'" loading="lazy" alt="动态配图"/>

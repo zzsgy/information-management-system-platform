@@ -13,6 +13,9 @@ public class DirectoryService {
             "COMMUNITY_MANAGER", List.of("PLATFORM.COMMUNITY_MANAGE"),
             "LIBRARY_MANAGER", List.of("PLATFORM.LIBRARY_MANAGE"),
             "PRODUCTION_MANAGER", List.of("PLATFORM.PRODUCTION_VIEW","PLATFORM.PRODUCTION_SUBMIT","PLATFORM.PRODUCTION_MANAGE"),
+            "APPROVAL_OWN_MANAGER", List.of("PLATFORM.APPROVAL_MANAGE_OWN"),
+            "APPROVAL_ALL_MANAGER", List.of("PLATFORM.APPROVAL_MANAGE_ALL"),
+            "APPROVAL_DELETER", List.of("PLATFORM.APPROVAL_DELETE"),
             "TRANSFER_MANAGER", List.of("PLATFORM.PERSONNEL_TRANSFER"));
     /** 对外部门和权限字段白名单。 */
     public static final String DEPARTMENT_FIELDS = "id,code,name,parent_id,status,sort_order,row_version";

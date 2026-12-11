@@ -4,14 +4,17 @@ import { api, can, COLLECTION, dateTime, mutate } from "./api";
 import Icon from "../preview/PlatformIcon.vue";
 
 /** 已发布模板包含公开的办理顺序，工号仅在管理员选人时显示。 */
-interface Template { id: string; name: string; instructions: string; approvers: string[] }
+interface Template { id: string; name: string; instructions: string; approvers: string[]; version: number; manageable: boolean }
 interface Person { id: string; name: string; employeeNo: string }
 type State = "PENDING" | "APPROVED" | "REJECTED";
 interface Entry { id: string; subject: string; template: string; applicant: string; createdAt: string; state: State }
 interface Step { position: number; name: string; result: State | null; note: string; decidedAt: string | null }
 interface Detail extends Entry { details: string; currentStep: number; canDecide: boolean; steps: Step[] }
 interface RequestPage { items: Entry[]; hasNext: boolean }
-defineProps<{ administrator: boolean }>();
+const props = defineProps<{ management: boolean }>();
+const canManage = computed(() => can("PLATFORM.APPROVAL_MANAGE_OWN") || can("PLATFORM.APPROVAL_MANAGE_ALL"));
+/** 编辑时绑定打开表单的版本，其他管理员的修改须重新读取。 */
+const editTarget = ref<{id:string; version:number}>();
 const askPassword = inject<(message: string) => Promise<string | null>>("askPassword")!;
 const tabs = [
   { key: "flows", label: "已上线流程" }, { key: "mine", label: "我发起的" },
@@ -21,6 +24,7 @@ type Tab = typeof tabs[number]["key"];
 const statuses: Record<State,string> = { PENDING: "审批中", APPROVED: "已通过", REJECTED: "已驳回" };
 const tab = ref<Tab>("flows");
 const templates = ref<Template[]>([]);
+const visibleFlows = computed(() => props.management ? templates.value.filter(flow=>flow.manageable) : templates.value);
 const records = ref<RequestPage>({ items: [], hasNext: false });
 const page = ref(1);
 const loading = ref(false);
@@ -64,8 +68,25 @@ function choose(flow: Template) {
   applicationId.value = crypto.randomUUID(); error.value = ""; notice.value = "";
 }
 function configure() {
+  editTarget.value = undefined;
   selected.value = undefined; editing.value = true; employeeNo.value = "";
   flowName.value = ""; instructions.value = ""; approvers.value = []; notice.value = ""; error.value = "";
+}
+function editFlow(flow: Template) {
+  return perform(async () => {
+    const data = await api<{ name:string; instructions:string; version:number; people:Person[] }>("/admin/approvals/templates/"+flow.id);
+    configure(); editTarget.value = { id:flow.id, version:data.version };
+    flowName.value = data.name; instructions.value = data.instructions; approvers.value = data.people;
+  });
+}
+/** 复用平台的一次性身份确认，并明确说明在途申请的处理方式。 */
+function removeFlow(flow: Template) {
+  return perform(async () => {
+    const password = await askPassword("删除「"+flow.name+"」后将停止新申请。在途申请继续办理，历史记录保留。");
+    if (!password) return;
+    await mutate("/admin/approvals/templates/"+flow.id,"DELETE",{},flow.id,"APPROVAL_TEMPLATE","DELETE_APPROVAL_TEMPLATE",password,flow.version);
+    await load("flows"); notice.value = "流程已删除。";
+  });
 }
 /** 按工号从服务端确认有效身份，添加顺序就是办理顺序。 */
 function addPerson() {
@@ -77,18 +98,19 @@ function addPerson() {
 }
 function publish() {
   return perform(async () => {
-    const password = await askPassword("发布后，员工即可按此顺序发起审批。请输入本人密码确认。");
+    const target = editTarget.value;
+    const password = await askPassword(target ? "修改仅应用于之后发起的申请。请输入本人密码确认。" : "发布后，员工即可按此顺序发起审批。请输入本人密码确认。");
     if (!password) return;
-    await mutate("/admin/approvals/templates","POST",{
-      name: flowName.value, instructions: instructions.value, approvers: approvers.value.map(p => p.id),
-    }, COLLECTION,"COLLECTION","CREATE_APPROVAL_TEMPLATE",password);
-    await load("flows"); notice.value = "流程已上线。";
+    const body = { name:flowName.value, instructions:instructions.value, approvers:approvers.value.map(p => p.id) };
+    if (target) await mutate("/admin/approvals/templates/"+target.id,"PUT",body,target.id,"APPROVAL_TEMPLATE","EDIT_APPROVAL_TEMPLATE",password,target.version);
+    else await mutate("/admin/approvals/templates","POST",body,COLLECTION,"COLLECTION","CREATE_APPROVAL_TEMPLATE",password);
+    await load("flows"); notice.value = target ? "流程已更新。" : "流程已上线。";
   });
 }
 function submit() {
   return perform(async () => {
     await api("/approvals/requests/" + applicationId.value, { method: "PUT", body: JSON.stringify({
-      templateId: selected.value!.id, subject: subject.value, details: details.value,
+      templateId: selected.value!.id, version: selected.value!.version, subject: subject.value, details: details.value,
     }) });
     await load("mine"); notice.value = "申请已提交。";
   });
@@ -110,17 +132,23 @@ onMounted(() => load("flows"));
 
 <template>
   <section class="approval-center" aria-labelledby="approval-heading">
-    <header class="page-heading"><div><h1 id="approval-heading">审批中心</h1></div>
-      <button v-if="administrator" class="primary" :disabled="busy || loading" @click="configure">新增流程</button>
+    <header class="approval-heading">
+      <div class="heading-icon"><Icon name="check" :size="24"/></div>
+      <h1 id="approval-heading">{{ management ? '审批流程管理' : '审批中心' }}</h1>
+      <div class="heading-actions">
+        <a v-if="management" href="#/approvals">返回审批中心</a>
+        <a v-else-if="canManage" href="#/approval-admin">流程管理</a>
+        <button v-if="canManage" class="primary" :disabled="busy || loading" @click="configure">新增流程</button>
+      </div>
     </header>
-    <nav class="approval-tabs" aria-label="审批范围">
+    <nav v-if="!management" class="approval-tabs" aria-label="审批范围">
       <button v-for="item in tabs" :key="item.key" :aria-current="tab === item.key && !editing ? 'page' : undefined"
         :disabled="busy" @click="notice = ''; load(item.key)">{{ item.label }}</button>
     </nav>
     <p v-if="error" class="form-error" role="alert">{{ error }}</p>
     <p v-if="notice" role="status">{{ notice }}</p>
     <section v-if="editing" class="panel approval-form">
-      <h2>新增审批流程</h2>
+      <h2>{{ editTarget ? '编辑审批流程' : '新增审批流程' }}</h2>
       <form @submit.prevent="publish">
         <label>流程名称<input v-model.trim="flowName" required maxlength="80" /></label>
         <label>填写说明<textarea v-model.trim="instructions" required maxlength="2000" rows="3" /></label>
@@ -130,7 +158,7 @@ onMounted(() => load("flows"));
         <ol v-if="approvers.length" class="steps"><li v-for="(p,index) in approvers" :key="p.id">{{ p.name }} · {{ p.employeeNo }}
           <button type="button" class="text-button" :aria-label="'移除 '+p.name" @click="approvers.splice(index,1)">移除</button></li></ol>
         <footer><button type="button" class="secondary" :disabled="busy" @click="editing=false">取消</button>
-          <button class="primary" :disabled="busy || !approvers.length">发布流程</button></footer>
+          <button class="primary" :disabled="busy || !approvers.length">{{ editTarget ? '保存修改' : '发布流程' }}</button></footer>
       </form>
     </section>
     <section v-else-if="selected" class="panel approval-form">
@@ -157,16 +185,30 @@ onMounted(() => load("flows"));
     </section>
     <p v-else-if="loading" role="status">正在读取审批信息…</p>
     <button v-else-if="error" class="secondary" @click="load(tab,page)">重新加载</button>
-    <template v-else-if="tab === 'flows'">
-      <div class="flow-grid">
-        <a v-if="archiveEntry" class="panel flow" href="#/workflow"><Icon name="archive" :size="22" /><strong>档案业务审批</strong><span>进入档案办理台</span></a>
-        <a v-if="can('PLATFORM.LIBRARY_MANAGE')" class="panel flow" href="#/library-admin"><Icon name="file" :size="22" /><strong>技术文库审核</strong><span>进入技术文库管理</span></a>
-        <a v-if="can('PLATFORM.COMMUNITY_MANAGE')" class="panel flow" href="#/community-admin"><Icon name="message" :size="22" /><strong>社区内容审核</strong><span>进入社区管理</span></a>
-        <button v-for="flow in templates" :key="flow.id" class="panel flow" @click="choose(flow)"><Icon name="check" :size="22" />
-          <strong>{{ flow.name }}</strong><span>{{ flow.approvers.join(' → ') }}</span></button>
-      </div>
-      <p v-if="!templates.length" class="empty panel">暂无已上线的自定义审批流程</p>
-    </template>
+    <div v-else-if="tab === 'flows'" class="flow-directory">
+      <section v-if="!management && (archiveEntry || can('PLATFORM.LIBRARY_MANAGE') || can('PLATFORM.COMMUNITY_MANAGE'))" class="panel directory-section">
+        <h2>业务审批</h2>
+        <div class="flow-grid">
+          <a v-if="archiveEntry" class="flow" href="#/workflow"><Icon name="archive" :size="21"/><strong>档案业务审批</strong><Icon name="chevron" :size="16"/></a>
+          <a v-if="can('PLATFORM.LIBRARY_MANAGE')" class="flow" href="#/library-admin"><Icon name="file" :size="21"/><strong>技术文库审核</strong><Icon name="chevron" :size="16"/></a>
+          <a v-if="can('PLATFORM.COMMUNITY_MANAGE')" class="flow" href="#/community-admin"><Icon name="message" :size="21"/><strong>社区内容审核</strong><Icon name="chevron" :size="16"/></a>
+        </div>
+      </section>
+      <section class="panel directory-section">
+        <h2>{{ management ? '可管理的流程' : '自定义流程' }}</h2>
+        <ul v-if="visibleFlows.length" class="template-list">
+          <li v-for="flow in visibleFlows" :key="flow.id">
+            <div><strong>{{ flow.name }}</strong><small>{{ flow.approvers.join(' → ') }}</small></div>
+            <div class="row-actions" v-if="management">
+              <button class="secondary" :disabled="busy" @click="editFlow(flow)">编辑</button>
+              <button v-if="can('PLATFORM.APPROVAL_DELETE')" class="text-button" :disabled="busy" @click="removeFlow(flow)">删除</button>
+            </div>
+            <button v-else class="secondary" :aria-label="'发起申请 · '+flow.name" @click="choose(flow)">发起申请</button>
+          </li>
+        </ul>
+        <p v-else class="directory-empty"><Icon name="file" :size="22"/>{{ management ? '暂无可管理的流程' : '暂无已上线的自定义审批流程' }}</p>
+      </section>
+    </div>
     <section v-else class="panel request-list">
       <p v-if="!records.items.length" class="empty">此列表暂无申请</p>
       <button v-for="r in records.items" :key="r.id" class="request-row" :disabled="busy" @click="openRequest(r.id)">
@@ -179,18 +221,35 @@ onMounted(() => load("flows"));
 </template>
 
 <style scoped>
-.approval-center { width:100%; max-width:76rem; margin-inline:auto; }
-.approval-center h2 { margin:0; font-size:1.13rem; }
-.approval-center h3 { margin:4px 0 0; font-size:1rem; }
-.approval-center small, .flow span { color:var(--text-secondary); }
-.approval-tabs { display:flex; flex-wrap:wrap; gap:4px; margin-block:12px 20px; border-bottom:1px solid var(--line); }
-.approval-tabs button { background:transparent; color:var(--text-secondary); border:0; border-bottom:3px solid transparent; border-radius:0; padding:10px 14px; }
-.approval-tabs button[aria-current] { color:var(--brand-hover); border-color:var(--brand); font-weight:700; }
-.flow-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,245px),1fr)); gap:14px; }
-.flow { display:grid; grid-template-columns:30px 1fr; gap:6px 10px; align-content:start; text-align:start; text-decoration:none; padding:20px; color:var(--ink); white-space:normal; overflow-wrap:anywhere; }
-.flow svg { grid-row:span 2; color:var(--brand); }
-.flow span { grid-column:2; font-size:.86rem; }
-.flow:is(:hover,:focus-visible), .request-row:hover { background:var(--brand-soft); }
+.approval-center { width:100%; max-width:72rem; margin-inline:auto; color:var(--ink); }
+.approval-heading { display:flex; align-items:center; gap:14px; padding:clamp(16px,2.5vw,28px); border:1px solid var(--line); border-radius:14px; background:linear-gradient(110deg,var(--surface),color-mix(in srgb,var(--brand-soft) 55%,var(--surface))); }
+.heading-icon { display:grid; place-items:center; width:44px; height:44px; border-radius:12px; background:var(--brand); color:var(--on-brand,#fff); }
+.approval-heading h1 { margin:0; font-size:clamp(1.25rem,2vw,1.6rem); }
+.heading-actions,.row-actions { display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
+.heading-actions { margin-inline-start:auto; }
+.heading-actions a { color:var(--brand-hover); }
+.approval-center h2 { font-size:1.06rem; margin:0; }
+.approval-center h3 { font-size:1rem; margin:4px 0 0; }
+.approval-center small { color:var(--text-secondary); }
+.approval-tabs { display:flex; width:fit-content; max-width:100%; margin:16px 0; padding:4px; gap:2px; border:1px solid var(--line); border-radius:10px; background:var(--surface); }
+.approval-tabs button { border:0; background:transparent; color:var(--text-secondary); padding:8px clamp(7px,1.4vw,18px); border-radius:7px; }
+.approval-tabs button[aria-current] { color:var(--brand-hover); background:var(--brand-soft); font-weight:700; }
+.flow-directory { display:grid; gap:16px; }
+.approval-heading + .flow-directory,.approval-heading + .approval-form { margin-top:16px; }
+.directory-section { padding:clamp(16px,2vw,24px); }
+.directory-section h2 { margin:0 0 16px; }
+.flow-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr)); gap:10px; }
+.flow { display:flex; gap:12px; align-items:center; padding:14px; background:var(--surface-muted); border:1px solid var(--line); border-radius:9px; color:var(--ink); text-decoration:none; }
+.flow svg { color:var(--brand-hover); flex:none; }
+.flow svg:last-child { margin-left:auto; }
+.flow:is(:hover,:focus-visible),.request-row:hover { background:var(--brand-soft); }
+.template-list { list-style:none; margin:0; padding:0; }
+.template-list li { display:flex; gap:12px; justify-content:space-between; align-items:center; padding:12px 0; border-top:1px solid var(--line); }
+.template-list small { display:block; margin-top:5px; }
+.template-list li > div:first-child { min-width:0; overflow-wrap:anywhere; }
+.template-list button { flex:none; }
+.directory-empty { display:flex; align-items:center; gap:12px; margin:0; padding:16px; color:var(--text-secondary); background:var(--surface-muted); border-radius:8px; }
+@media(max-width:600px){ .approval-heading { flex-wrap:wrap; gap:8px; } .template-list li { flex-wrap:wrap; } }
 .approval-form, .approval-form form { display:grid; gap:16px; }
 .approval-form, .request-list { padding:clamp(16px,2vw,28px); }
 .approval-form { max-width:50rem; }

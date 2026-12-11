@@ -19,8 +19,7 @@ public class ApprovalCenterController {
     /** 当前登录员工可读取已上线的独立通用流程。 */
     @GetMapping("/approvals/templates")
     public Object templates(HttpServletRequest r) {
-        actor(r);
-        return ok(approvals.templates(),r);
+        return ok(approvals.templates(actor(r)),r);
     }
 
     /** 管理员按完整工号核对拟选审批人，停用或未知工号不可选。 */
@@ -37,6 +36,23 @@ public class ApprovalCenterController {
                 r.getMethod()+" "+r.getRequestURI(),r.getHeader("X-Reauth-Token"),null);
         return ok(commands.run(ctx,body,"COLLECTION",ApiController.COLLECTION,"CREATE_APPROVAL_TEMPLATE",
                 ()->approvals.requireAdmin(actor),()->approvals.create(actor,body),key->Sql.map("id",key)),r);
+    }
+
+    /** 管理者按授权范围读取或修改模板；重复提交沿用统一审计与再验证。 */
+    @GetMapping("/admin/approvals/templates/{id}")
+    public Object editor(@PathVariable UUID id,HttpServletRequest r) {
+        return ok(approvals.editor(actor(r),id),r);
+    }
+
+    @RequestMapping(value="/admin/approvals/templates/{id}",method={RequestMethod.PUT,RequestMethod.DELETE})
+    public Object change(@PathVariable UUID id,@RequestBody Map<String,Object> body,HttpServletRequest r) {
+        var actor=actor(r);
+        boolean delete="DELETE".equals(r.getMethod());
+        String version=r.getHeader("X-Expected-Version");
+        var ctx=new Commands.Context(actor,ApiController.requestId(r),Inputs.uuid(r.getHeader("X-Operation-Id")),
+                r.getMethod()+" "+r.getRequestURI(),r.getHeader("X-Reauth-Token"),version==null?null:Inputs.integer(version,0,1,Integer.MAX_VALUE));
+        return ok(commands.run(ctx,body,"APPROVAL_TEMPLATE",id,delete?"DELETE_APPROVAL_TEMPLATE":"EDIT_APPROVAL_TEMPLATE",
+                ()->approvals.receipt(actor,id,delete),()->approvals.change(ctx,id,body,delete),key->approvals.receipt(actor,key,delete)),r);
     }
 
     /** 仅返回本人发起、当前待办或已办理的分页记录。 */

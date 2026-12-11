@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import CommunityMessageBody from "./CommunityMessageBody.vue";
 import { computed, ref, watch } from "vue";
 import { api } from "./api";
 import { portalTime } from "./portal";
@@ -90,7 +91,7 @@ async function send(add: boolean) {
       :aria-pressed="o.selected || chosen.includes(o.id)"
       @click="pick(o.id)"
     >
-      <span>{{ o.label }}</span
+      <span><CommunityMessageBody compact :body="o.label" /></span
       ><small
         >{{ o.selected ? "已投 · " : chosen.includes(o.id) ? "已选 · " : ""
         }}{{ o.votes }} 票{{ post.voters ? ' · '+Math.round(o.votes*100/post.voters)+'%' : '' }}</small
