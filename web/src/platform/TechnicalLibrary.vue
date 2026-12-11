@@ -1,3 +1,11 @@
+<script lang="ts">
+import { reactive } from "vue";
+/** 同一标签页切换文章时沿用两侧目录的选择，窄屏的展开菜单单独控制。 */
+const readerPanels = reactive({
+  catalog: { width: 0, collapsed: false },
+  outline: { width: 0, collapsed: false },
+});
+</script>
 <script setup lang="ts">
 import {
   computed,
@@ -13,6 +21,7 @@ import { portalTime } from "./portal";
 import { CommunityBlogBody } from "./blogMarkdown";
 import CommunityBlogEditor from "./CommunityBlogEditor.vue";
 import CommunityDiscussion from "./CommunityDiscussion.vue";
+import ReaderSidebarControls from "./ReaderSidebarControls.vue";
 import {
   forumStatuses,
   type ForumPost,
@@ -96,6 +105,19 @@ async function toggleLike() {
 }
 
 const headerHeight = ref(80);
+const layout = ref<HTMLElement>();
+const layoutWidth = ref(0);
+let layoutSize: ResizeObserver | undefined;
+// 每侧最多使用阅读区的四分之一，双栏同时拉宽时仍给正文留出空间。
+const maxPanelWidth = computed(() => Math.max(160, Math.min(420, Math.floor(layoutWidth.value / 4))));
+function panelWidth(side: keyof typeof readerPanels) {
+  const preferred = readerPanels[side].width;
+  const [min, max] = side === "catalog" ? [176, 256] as const : [200, 268] as const;
+  const automatic = Math.min(max, Math.max(min, Math.round(layoutWidth.value * 0.16)));
+  return Math.min(maxPanelWidth.value, preferred || automatic);
+}
+/** 文章可从任意标题级别起笔，本文目录以最外层实际标题为起点。 */
+const outlineBase = computed(() => sections.value.reduce((level, item) => Math.min(level, item.level), 6));
 let headerSize: ResizeObserver | undefined;
 let frame = 0,
   live = true;
@@ -279,6 +301,11 @@ function headingLink(id: string) {
   return articleLink(articleId) + "&heading=" + encodeURIComponent(id);
 }
 onMounted(() => {
+  if (articleId && layout.value) {
+    layoutWidth.value = layout.value.clientWidth;
+    layoutSize = new ResizeObserver(([entry]) => { layoutWidth.value = (entry!.target as HTMLElement).clientWidth; });
+    layoutSize.observe(layout.value);
+  }
   const header = document.querySelector(".topbar");
   if (header) {
     const measure = () => {
@@ -295,6 +322,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   live = false;
   headerSize?.disconnect();
+  layoutSize?.disconnect();
   cancelAnimationFrame(frame);
   window.removeEventListener("scroll", track);
 });
@@ -303,6 +331,7 @@ watch(body, track);
 <template>
   <section
     class="tech-library"
+    :class="{ 'tech-reader': !!articleId }"
     :style="{ '--tech-sticky-top': headerHeight + 'px' }"
   >
     <header class="tech-header">
@@ -331,8 +360,15 @@ watch(body, track);
       {{ error }}
       <button type="button" class="text-button" @click="load">重试</button>
     </p>
-    <div class="tech-layout" :class="{ 'has-outline': !!sections.length }">
-      <aside class="tech-catalog" :class="{ expanded: catalogOpen }">
+    <div ref="layout" class="tech-layout" :class="{ 'has-outline': !!sections.length }"
+      :style="articleId ? {
+        '--tech-catalog-width': (readerPanels.catalog.collapsed ? 32 : panelWidth('catalog')) + 'px',
+        '--tech-outline-width': (readerPanels.outline.collapsed ? 32 : panelWidth('outline')) + 'px',
+      } : undefined">
+      <aside class="tech-catalog" :class="{ expanded: catalogOpen, 'rail-closed': readerPanels.catalog.collapsed }">
+        <ReaderSidebarControls v-if="articleId" side="catalog" label="文库目录" :width="panelWidth('catalog')"
+          :max-width="maxPanelWidth" :collapsed="readerPanels.catalog.collapsed"
+          @resize="readerPanels.catalog.width = $event" @toggle="readerPanels.catalog.collapsed = !readerPanels.catalog.collapsed" />
         <button
           class="tech-toggle"
           :aria-expanded="catalogOpen"
@@ -340,7 +376,7 @@ watch(body, track);
         >
           文库目录
         </button>
-        <nav aria-label="文库目录">
+        <nav id="reader-catalog" aria-label="文库目录">
           <h2>文库目录</h2>
           <a
             :href="link()"
@@ -383,8 +419,11 @@ watch(body, track);
       <aside
         v-if="sections.length"
         class="tech-outline"
-        :class="{ expanded: outlineOpen }"
+        :class="{ expanded: outlineOpen, 'rail-closed': readerPanels.outline.collapsed }"
       >
+        <ReaderSidebarControls side="outline" label="本文目录" :width="panelWidth('outline')"
+          :max-width="maxPanelWidth" :collapsed="readerPanels.outline.collapsed"
+          @resize="readerPanels.outline.width = $event" @toggle="readerPanels.outline.collapsed = !readerPanels.outline.collapsed" />
         <button
           class="tech-toggle"
           :aria-expanded="outlineOpen"
@@ -392,13 +431,13 @@ watch(body, track);
         >
           本文目录
         </button>
-        <nav aria-label="本文目录">
+        <nav id="reader-outline" aria-label="本文目录">
           <h2>本文目录</h2>
           <a
             v-for="section in sections"
             :key="section.id"
             :href="headingLink(section.id)"
-            :style="{ '--depth': section.level - 1 }"
+            :style="{ '--depth': section.level - outlineBase }"
             :aria-current="current === section.id ? 'location' : undefined"
             @click.prevent="jump(section)"
             >{{ section.text }}</a

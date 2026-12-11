@@ -143,6 +143,39 @@ test("首页社区与技术文库双栏展示，排行可进入文章点赞", as
   if (articles.length) {
     await library.getByRole("listitem").first().getByRole("link").click();
     await expect(page.getByRole("heading", { level: 2, name: articles[0].title, exact: true })).toBeVisible();
+    // 宽屏文章与侧栏之间只留网格栏距，防止正文二次居中重新产生大块空白。
+    await page.setViewportSize({ width: 2048, height: 900 });
+    await expect(page.getByRole("separator", { name: "调整文库目录宽度" })).toHaveAttribute("aria-valuenow", "256");
+    const paper = (await page.locator(".tech-paper").boundingBox())!;
+    const catalog = (await page.locator(".tech-catalog").boundingBox())!;
+    const columnGap = await page.locator(".tech-layout").evaluate(el => parseFloat(getComputedStyle(el).columnGap));
+    expect(Math.abs(paper.x - catalog.x - catalog.width - columnGap)).toBeLessThan(2);
+    const toc = page.locator(".tech-outline");
+    if (await toc.count()) {
+      const outline = (await toc.boundingBox())!;
+      expect(Math.abs(outline.x - paper.x - paper.width - columnGap)).toBeLessThan(2);
+      expect(outline.width).toBeGreaterThan(200);
+    }
+    for (const name of (await toc.count()) ? ["文库目录", "本文目录"] : ["文库目录"]) {
+      const grip = page.getByRole("separator", { name: "调整" + name + "宽度" });
+      await grip.scrollIntoViewIfNeeded();
+      const box = (await grip.boundingBox())!;
+      const initial = Number(await grip.getAttribute("aria-valuenow"));
+      const x = box.x + box.width / 2, y = box.y + 20;
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      await page.mouse.move(x + (name === "文库目录" ? 64 : -64), y);
+      await page.mouse.up();
+      await expect(grip).toHaveAttribute("aria-valuenow", String(initial + 64));
+      await expect.poll(async () => (await page.locator(".tech-paper").boundingBox())!.width).toBeCloseTo(paper.width - 64, 0);
+      await page.getByRole("button", { name: "收起" + name }).click();
+      await expect(page.getByRole("navigation", { name, exact: true })).toBeHidden();
+      await expect.poll(async () => (await page.locator(".tech-paper").boundingBox())!.width).toBeGreaterThan(paper.width);
+      await page.getByRole("button", { name: "展开" + name }).click();
+      await expect(grip).toHaveAttribute("aria-valuenow", String(initial + 64));
+      for (let i = 0; i < 4; i++) await grip.press(name === "文库目录" ? "ArrowLeft" : "ArrowRight");
+      await expect(grip).toHaveAttribute("aria-valuenow", String(initial));
+    }
     const like = page.getByRole("button", { name: /^(已点赞|点赞) \d+$/ });
     const original = await like.getAttribute("aria-pressed");
     await like.click();
