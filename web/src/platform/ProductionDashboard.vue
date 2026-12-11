@@ -1,11 +1,18 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import ProductionMetricArt from "./ProductionMetricArt.vue";
+import ProductionRouteMap from "./ProductionRouteMap.vue";
+import ProductionAlarmFocus from "./ProductionAlarmFocus.vue";
+import Icon from "../preview/PlatformIcon.vue";
+import brandWhite from "./assets/biolink-logo-white.png";
+import brand from "./assets/biolink-logo.png";
 import {
   getProductionOverview,
   type ProductionOverview,
 } from "./productionApi";
 
+/** 离线设计预览可以传入试用快照；平台路由直接读取已登录用户的生产概览。 */
+const props = defineProps<{ previewData?: ProductionOverview }>();
 /** 业务阶段来自路线配置，待检、全检与 QA 放行分别按具体节点展示。 */
 const stages = [
   { code: "prep", name: "指令与领料" },
@@ -21,6 +28,7 @@ const data = ref<ProductionOverview | null>(null),
   lastRead = ref<Date | null>(null);
 const shop = ref(""),
   product = ref(""),
+  lane = ref(""),
   stage = ref(""),
   alarmOnly = ref(false);
 const dark = ref(true),
@@ -41,6 +49,9 @@ const filtered = computed(() =>
 const workshops = computed(() => [
   ...new Set(data.value?.routes.map((r) => r.workshop) || []),
 ]);
+const shownRoutes = computed(() => (data.value?.routes || []).filter(r =>
+  (!shop.value || r.workshop === shop.value) && (!product.value || filtered.value.some(b => b.routeCode === r.code)),
+));
 const products = computed(() => [
   ...new Set(
     data.value?.batches
@@ -70,6 +81,7 @@ const visible = computed(() =>
   filtered.value.filter(
     (b) =>
       (!stage.value || b.stage === stage.value) &&
+      (!lane.value || b.routeCode === lane.value) &&
       (!alarmOnly.value || affected.value.has(b.id)),
   ),
 );
@@ -79,6 +91,15 @@ const current = computed(() =>
 const route = computed(() =>
   data.value?.routes.find((r) => r.code === current.value?.routeCode),
 );
+/** 只取当前批路线中相邻的工序，同名清洗步骤按节点键定位。 */
+const adjacentSteps = computed(() => {
+  const nodes = route.value?.nodes || [];
+  const index = nodes.findIndex(n => n.key === current.value?.nodeKey);
+  if (index < 0) return [];
+  return nodes.slice(Math.max(0, index - 1), index + 2).map(n => ({
+    ...n, label: n.key === current.value?.nodeKey ? "当前工序" : n === nodes[index - 1] ? "上一工序" : "下一工序",
+  }));
+});
 const records = computed(() =>
   (data.value?.alarms || []).filter((a) =>
     selected.value
@@ -133,7 +154,7 @@ async function refresh(manual = false) {
   busy.value = true;
   try {
     const before = data.value && new Set(openAlarms.value.map((a) => a.id));
-    const updated = await getProductionOverview(request.signal, manual);
+    const updated = props.previewData ?? await getProductionOverview(request.signal, manual);
     if (request.signal.aborted) return;
     data.value = updated;
     lastRead.value = new Date();
@@ -205,14 +226,19 @@ function show(batchId: string | null, alarmId = "") {
   modal.value?.showModal();
 }
 function stageFilter(code: string) {
+  const repeat = !lane.value && stage.value === code;
+  lane.value = "";
   alarmOnly.value = false;
-  stage.value = stage.value === code ? "" : code;
+  inProcess.value = false;
+  stage.value = repeat ? "" : code;
 }
 function metricFilter(code: string) {
   if (code === "attention") {
+    lane.value = "";
     stage.value = "";
     alarmOnly.value = !alarmOnly.value;
   } else if (code === "active") {
+    lane.value = "";
     stage.value = "";
     alarmOnly.value = false;
     inProcess.value = !inProcess.value;
@@ -229,9 +255,19 @@ const displayRows = computed(() =>
     : visible.value,
 );
 function clearFilters() {
+  lane.value = "";
   stage.value = "";
   alarmOnly.value = false;
   inProcess.value = false;
+}
+/** 点路线节点时联动下方台账；再点同一节点恢复全部环节。 */
+function pickStation(routeCode: string, stageCode: string) {
+  const repeat = lane.value === routeCode && stage.value === stageCode;
+  clearFilters();
+  if (!repeat) {
+    lane.value = routeCode;
+    stage.value = stageCode;
+  }
 }
 function stamp(value: string | Date) {
   return new Date(value).toLocaleString("zh-CN", {
@@ -259,8 +295,10 @@ onMounted(() => {
     /* 默认采用深海蓝。 */
   }
   void refresh(true);
-  timer = setInterval(() => void refresh(), 30000);
-  document.addEventListener("visibilitychange", resume);
+  if (!props.previewData) {
+    timer = setInterval(() => void refresh(), 30000);
+    document.addEventListener("visibilitychange", resume);
+  }
 });
 onUnmounted(() => {
   clearInterval(timer);
@@ -273,23 +311,18 @@ onUnmounted(() => {
 <template>
   <section ref="screen" class="production-board" :class="{ day: !dark }">
     <header class="board-heading">
-      <div>
-        <h1>生产经营总览</h1>
-        <p>
-          {{ lastRead ? "最近更新 " + stamp(lastRead) : "生产中心" }} · 每
-          30 秒刷新
-        </p>
-      </div>
+      <div class="board-brand"><img :src="dark ? brandWhite : brand" alt="BIO-LINK 百林科" /><h1>生产经营总览</h1></div>
       <nav aria-label="大屏操作">
-        <a v-if="data?.canSubmit" href="#/production">岗位填报</a
-        ><a v-if="data?.canManage" href="#/production/admin">批次管理</a>
-        <button @click="toggleTheme">
+        <a v-if="!previewData" href="#/home"><Icon name="home" :size="15"/> 工作台</a>
+        <a v-if="!previewData && data?.canSubmit" href="#/production">岗位填报</a
+        ><a v-if="!previewData && data?.canManage" href="#/production/admin">批次管理</a>
+        <button @click="toggleTheme"><Icon name="sun" :size="15"/>
           {{ dark ? "切换浅色" : "切换深海蓝" }}</button
-        ><button :aria-pressed="sound" @click="toggleSound">
+        ><button v-if="!previewData" :aria-pressed="sound" @click="toggleSound">
           提示音{{ sound ? "开" : "关" }}
         </button>
         <button @click="fullScreen">全屏</button
-        ><button :disabled="busy" @click="refresh(true)">刷新</button>
+        ><button v-if="!previewData" :disabled="busy" @click="refresh(true)">刷新</button>
       </nav>
     </header>
     <p v-if="error" class="board-error" role="alert">
@@ -298,6 +331,8 @@ onUnmounted(() => {
     <p v-if="actionMessage" role="status">{{ actionMessage }}</p>
     <template v-if="data">
       <div class="controls">
+        <div class="read-status" :class="{ stale: error }"><i aria-hidden="true"></i>{{ previewData ? '本地试用预览' : error ? '刷新失败' : '数据已更新' }}
+          <time v-if="!previewData && lastRead">{{ stamp(lastRead) }}</time><small v-if="!previewData">每 30 秒刷新</small></div>
         <label
           >生产车间
           <select v-model="shop">
@@ -312,23 +347,29 @@ onUnmounted(() => {
             <option v-for="p in products" :key="p">{{ p }}</option>
           </select></label
         >
-      </div>
-      <p v-if="sampleBatches || sampleAlarms" class="board-note">
+      <p v-if="sampleBatches || sampleAlarms" class="board-note sample-note">
         当前统计含试用数据：{{ sampleBatches }} 批，{{ sampleAlarms }} 条未恢复报警。
       </p>
+      </div>
       <div class="metrics">
         <button
           v-for="m in kpis"
           :key="m.key"
           :data-metric="m.key"
+          :aria-pressed="m.key === 'active' ? inProcess : m.key === 'attention' ? alarmOnly : !lane && stage === (m.key === 'qc' ? 'inspect' : 'stored')"
           @click="metricFilter(m.key)"
         >
           <span>{{ m.title }}</span
-          ><strong
+          ><strong :key="m.n"
             >{{ m.n }}<small>{{ m.unit }}</small></strong
           ><small>{{ m.hint }}</small
           ><ProductionMetricArt :kind="m.key" />
         </button>
+      </div>
+      <div class="command-panels">
+        <ProductionRouteMap :routes="shownRoutes" :batches="filtered" :stages="stages" :affected="affected"
+          :selected-route="lane" :selected-stage="stage" @pick="pickStation" @stage="stageFilter" @open="show"/>
+        <ProductionAlarmFocus :alarms="alarms" @open="show"/>
       </div>
       <div class="board-panels">
         <section class="board-pane">
@@ -350,6 +391,7 @@ onUnmounted(() => {
                   : stages.find((s) => s.code === stage)?.name || "全部环节"
             }}
             · {{ displayRows.length }} 批
+            <span v-if="lane"> · {{ shownRoutes.find(r => r.code === lane)?.name }}</span>
           </p>
           <div class="board-scroll">
             <table>
@@ -419,23 +461,6 @@ onUnmounted(() => {
           </div>
         </section>
       </div>
-      <section class="board-pane flow">
-        <h2>批次流向</h2>
-        <div>
-          <button
-            v-for="s in stages"
-            :key="s.code"
-            :aria-pressed="stage === s.code"
-            @click="
-              inProcess = false;
-              stageFilter(s.code);
-            "
-          >
-            {{ s.name }}
-            <b>{{ filtered.filter((b) => b.stage === s.code).length }}</b>
-          </button>
-        </div>
-      </section>
     </template>
     <p v-else-if="!error" role="status">正在读取生产批次…</p>
     <dialog
@@ -454,8 +479,13 @@ onUnmounted(() => {
           </h2>
           <button @click="modal?.close()">关闭</button>
         </header>
-        <template v-if="current"
-          ><dl>
+        <template v-if="current">
+          <ol v-if="adjacentSteps.length" class="batch-track" aria-label="本批工序位置">
+            <li v-for="n in adjacentSteps" :key="n.key" :aria-current="n.key === current.nodeKey ? 'step' : undefined">
+              <small>{{ n.label }}</small><b>{{ n.name }}</b>
+            </li>
+          </ol>
+          <dl>
             <dt>原生产车间</dt>
             <dd>{{ current.workshop }}</dd>
             <dt>当前工序</dt>

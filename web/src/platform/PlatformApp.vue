@@ -658,8 +658,8 @@ onUnmounted(() => {
   </main>
   <div
     v-else
-    class="platform-shell with-workspace-sidebar"
-    :class="{ 'workspace-home': allowedRoute === 'home' }"
+    class="platform-shell"
+    :class="{ 'workspace-home': allowedRoute === 'home', 'with-workspace-sidebar': allowedRoute !== 'production/dashboard', 'production-display': allowedRoute === 'production/dashboard' }"
   >
     <AnnouncementPrompt :key="profile.user.id" />
     <TodoReminderPopup :key="profile.user.id" />
@@ -738,7 +738,7 @@ onUnmounted(() => {
     <ServiceHealthNotice
       v-if="
         can('PLATFORM.OPERATIONS_MANAGE') &&
-        allowedRoute !== 'operations-console'
+        allowedRoute !== 'operations-console' && allowedRoute !== 'production/dashboard'
       "
     />
     <main class="page-container">
