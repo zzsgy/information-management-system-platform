@@ -75,6 +75,26 @@ const pages = computed(() => Math.ceil(total.value / 12));
 const index = computed(() =>
   articles.value.findIndex((item) => item.id === articleId),
 );
+/** 阅读者的点赞使用与首页排行一致的 LIKE 表态。 */
+const like = computed(() => detail.value?.reactions.find(item => item.code === "LIKE"));
+const liking = ref(false), likeError = ref("");
+async function toggleLike() {
+  const reaction = like.value;
+  if (!reaction || liking.value) return;
+  liking.value = true;
+  likeError.value = "";
+  try {
+    const result = await api<{ selected: boolean; count: number }>(`/community/posts/${articleId}/reactions/LIKE`, {
+      method: "PUT", body: JSON.stringify({ selected: !reaction.selected }),
+    });
+    if (like.value) Object.assign(like.value, result);
+  } catch (failure) {
+    likeError.value = (failure as Error).message;
+  } finally {
+    liking.value = false;
+  }
+}
+
 const headerHeight = ref(80);
 let headerSize: ResizeObserver | undefined;
 let frame = 0,
@@ -403,9 +423,12 @@ watch(body, track);
               detail.articleTopic
             }}</a>
             <h2 class="tech-title">{{ detail.title }}</h2>
-            <p class="tech-byline">
-              {{ detail.displayName }} · {{ portalTime(detail.createdAt) }}
-            </p>
+            <div class="tech-byline">
+              <span>{{ detail.displayName }} · {{ portalTime(detail.createdAt) }}</span>
+              <button v-if="like" class="secondary" type="button" :aria-pressed="like.selected"
+                :disabled="liking" @click="toggleLike">{{ like.selected ? "已点赞" : "点赞" }} {{ like.count }}</button>
+            </div>
+            <p v-if="likeError" class="form-error" role="alert">{{ likeError }}</p>
             <div
               ref="body"
               class="tech-prose"

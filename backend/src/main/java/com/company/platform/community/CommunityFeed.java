@@ -76,6 +76,36 @@ public class CommunityFeed {
         return Sql.map("items", postViews(page, actor), "total", total);
     }
 
+    /** 首页只投影最近五条公开动态和独立投票，历史附投票的动态仍只占一行。 */
+    public List<Map<String,Object>> latestHeadlines() {
+        return db.rows("""
+                SELECT id,kind,channel,coalesce(nullif(title,''),nullif(left(body,120),''),'图片动态') AS title,created_at
+                FROM portal.community_content
+                WHERE parent_id IS NULL AND kind IN ('POST','POLL') AND status='PUBLISHED'
+                ORDER BY created_at DESC,id DESC LIMIT 5
+                """).stream().map(row -> Sql.view(row,"id,kind,channel,title,created_at")).toList();
+    }
+
+    /** 首页文库按点赞或公开评论的员工去重；人数相同则按文章发布时间、编号倒序。 */
+    public List<Map<String,Object>> popularArticles() {
+        return db.rows("""
+                WITH articles AS (
+                    SELECT id,title,article_topic,created_at FROM portal.community_content
+                    WHERE parent_id IS NULL AND kind='BLOG' AND status='PUBLISHED'
+                ), participants(article_id,user_id) AS (
+                    SELECT r.post_id,r.user_id FROM portal.community_reaction r
+                    JOIN articles a ON a.id=r.post_id WHERE r.code='LIKE'
+                    UNION
+                    SELECT c.parent_id,c.author_id FROM portal.community_content c
+                    JOIN articles a ON a.id=c.parent_id WHERE c.status='PUBLISHED'
+                )
+                SELECT a.*,coalesce(t.participant_count,0) AS participant_count FROM articles a
+                LEFT JOIN (SELECT article_id,count(*) AS participant_count FROM participants GROUP BY article_id) t
+                    ON t.article_id=a.id
+                ORDER BY participant_count DESC,a.created_at DESC,a.id DESC LIMIT 5
+                """).stream().map(row -> Sql.view(row,"id,title,article_topic,created_at,participant_count")).toList();
+    }
+
     /** 读取一个公开或本人帖子。其他账号的未公开内容和不存在的标识统一返回 404。 */
     public Map<String,Object> post(Actor actor, UUID id) {
         var row = db.required(POST_SELECT + FROM_POSTS + " AND p.id=? AND (p.status='PUBLISHED' OR p.author_id=?)", id, actor.userId());

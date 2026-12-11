@@ -126,6 +126,65 @@ class CommunityIntegrationTest {
         assertEquals(400,request(reader,"/community/polls/"+fixed+"/ballot","PUT",Map.of("optionIds",selected),Map.of()).statusCode());
     }
 
+    /** 首页榜单从全部公开文章取前五；点赞和重复、匿名评论仍按同一个账号统计。 */
+    @Test void homeFeedsSeparateRecentCommunityFromPopularArticles() throws Exception {
+        String latest="/community/headlines", popular="/technical-library/popular";
+        assertEquals(401,request(null,popular,"GET",null,Map.of()).statusCode());
+        var discussionIds=new ArrayList<String>();
+        for (int i=0;i<5;i++) {
+            var dynamic=post("首页动态 "+i);
+            if (i==4) dynamic.put("options",List.of("甲","乙"));
+            discussionIds.add(ok(submit(posts,dynamic)).path("id").asString());
+        }
+        String poll=ok(submit("/community/polls",Sql.map("title","首页投票","allowOptions",false,"maxChoices",1,
+                "options",List.of("甲","乙")))).path("id").asString();
+        var articles=new ArrayList<String>();
+        for (int i=0;i<7;i++) {
+            String id=UUID.randomUUID().toString();
+            articles.add(id);
+            ok(request(author,"/technical-library/articles/"+id+"/draft","PUT",
+                    Sql.map("title","技术笔记 "+i,"body","### 设备维护","version",0,"publish",true),Map.of()));
+            if (i<6) manage("/admin/technical-library/content/"+id+"/review","POST",
+                    Map.of("status","PUBLISHED"),id,"COMMUNITY_CONTENT","REVIEW_COMMUNITY_CONTENT",1);
+        }
+        var community=read(reader,latest);
+        assertEquals(5,community.size());
+        assertEquals(poll,community.get(0).path("id").asString());
+        for (int i=1;i<5;i++) assertEquals(discussionIds.get(5-i),community.get(i).path("id").asString());
+
+        String top=articles.get(0), runnerUp=articles.get(1);
+        String like=posts+"/"+top+"/reactions/LIKE";
+        for (int i=0;i<2;i++) assertEquals(1,ok(request(reader,like,"PUT",Map.of("selected",true),Map.of())).path("count").asInt());
+        for (boolean anonymous:List.of(true,false))
+            ok(request(reader,posts+"/"+top+"/comments","POST",Map.of("anonymous",anonymous,"body","学习记录"),
+                    Map.of("X-Operation-Id",UUID.randomUUID().toString())));
+        ok(request(author,like,"PUT",Map.of("selected",true),Map.of()));
+        ok(request(admin,posts+"/"+top+"/reactions/WATCH","PUT",Map.of("selected",true),Map.of()));
+        String hiddenComment=ok(request(admin,posts+"/"+top+"/comments","POST",Map.of("anonymous",false,"body","撤回评论"),
+                Map.of("X-Operation-Id",UUID.randomUUID().toString()))).path("id").asString();
+        manage("/admin/technical-library/content/"+hiddenComment+"/review","POST",Map.of("status","HIDDEN"),hiddenComment,
+                "COMMUNITY_CONTENT","REVIEW_COMMUNITY_CONTENT",1);
+        ok(request(author,posts+"/"+runnerUp+"/reactions/LIKE","PUT",Map.of("selected",true),Map.of()));
+        var ranked=read(reader,popular);
+        assertEquals(5,ranked.size());
+        assertEquals(top,ranked.get(0).path("id").asString());
+        assertEquals(2,ranked.get(0).path("participantCount").asInt());
+        assertEquals(runnerUp,ranked.get(1).path("id").asString());
+        // 隔离库重复运行时可能已有其他热门文章，剩余的零互动名额按发布时间补齐。
+        int newestZero=5;
+        for (var item:ranked) {
+            assertNotEquals(articles.get(6),item.path("id").asString());
+            if (item.path("participantCount").asInt()==0)
+                assertEquals(articles.get(newestZero--),item.path("id").asString());
+        }
+        assertFalse(ranked.get(0).has("body"));
+        ok(request(author,like,"PUT",Map.of("selected",false),Map.of()));
+        assertEquals(runnerUp,read(reader,popular).get(0).path("id").asString());
+        manage("/admin/technical-library/content/"+top+"/review","POST",Map.of("status","HIDDEN"),top,
+                "COMMUNITY_CONTENT","REVIEW_COMMUNITY_CONTENT",2);
+        assertFalse(read(reader,popular).toString().contains(top));
+    }
+
     /** 无当日活动的旧帖仍可凭月内互动入榜；去重、窗口边界与下架均由数据库验证。 */
     @Test void monthlyRankingCountsExplicitDailyViewsAndPublicInteractions() throws Exception {
         String id=ok(submit(posts,post("月榜验收"))).path("id").asString(), path=posts+"/"+id+"/view";

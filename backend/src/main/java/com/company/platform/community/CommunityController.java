@@ -36,6 +36,12 @@ public class CommunityController {
         return ok(feed.overview(), request);
     }
 
+    /** 已登录员工首页的最近五条公开社区内容，仅返回标题行所需资料。 */
+    @GetMapping("/headlines")
+    public Map<String,Object> headlines(HttpServletRequest request) {
+        return ok(feed.latestHeadlines(),request);
+    }
+
     /** 分页按频道、模式及关键词检索帖子；无效筛选条件返回 400。 */
     @GetMapping("/posts")
     public Map<String,Object> posts(@RequestParam Map<String,String> query, HttpServletRequest request) {

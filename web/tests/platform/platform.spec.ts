@@ -113,6 +113,51 @@ test("管理侧栏保留选中底色，业务数据接入旧链接回到首页",
   await expect(page.getByRole("heading", { name: "社区管理", exact: true })).toBeVisible();
 });
 
+test("首页社区与技术文库双栏展示，排行可进入文章点赞", async ({ page }) => {
+  await signIn(page);
+  const community = page.getByRole("region", { name: "百林社区", exact: true });
+  const library = page.getByRole("region", { name: "技术文库", exact: true });
+  const publicData = async (path: string) => {
+    const response = await page.request.get("/api/v1/" + path);
+    expect(response.ok()).toBeTruthy();
+    return (await response.json()).data as { id: string; title: string; participantCount?: number }[];
+  };
+  const posts = await publicData("community/headlines");
+  const articles = await publicData("technical-library/popular");
+  expect(posts.length).toBeLessThanOrEqual(5);
+  expect(articles.length).toBeLessThanOrEqual(5);
+  await expect(community.getByRole("listitem")).toHaveCount(posts.length);
+  await expect(library.getByRole("listitem")).toHaveCount(articles.length);
+  for (const [index, article] of articles.entries()) {
+    const row = library.getByRole("listitem").nth(index);
+    await expect(row.getByRole("link")).toHaveAttribute("href", "#/technical-library?article="+article.id);
+    await expect(row).toContainText(article.title);
+    await expect(row).toContainText(article.participantCount+" 人互动");
+  }
+  const left = (await community.boundingBox())!, right = (await library.boundingBox())!;
+  const news = (await page.locator(".workspace-news").boundingBox())!;
+  expect(Math.abs(right.x - news.x)).toBeLessThan(2);
+  expect(Math.abs(right.y - left.y)).toBeLessThan(2);
+  expect(right.x).toBeGreaterThan(left.x);
+  await page.locator(".workspace-feeds").screenshot({ path: resolve(screenshots, "workspace-community-library.png") });
+  if (articles.length) {
+    await library.getByRole("listitem").first().getByRole("link").click();
+    await expect(page.getByRole("heading", { level: 2, name: articles[0].title, exact: true })).toBeVisible();
+    const like = page.getByRole("button", { name: /^(已点赞|点赞) \d+$/ });
+    const original = await like.getAttribute("aria-pressed");
+    await like.click();
+    await expect(like).toHaveAttribute("aria-pressed", original === "true" ? "false" : "true");
+    await like.click();
+    await expect(like).toHaveAttribute("aria-pressed", original!);
+    await page.getByRole("link", { name: "返回工作台", exact: true }).click();
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(library).toBeVisible();
+  const mobileLeft = (await community.boundingBox())!, mobileRight = (await library.boundingBox())!;
+  expect(mobileRight.y).toBeGreaterThanOrEqual(mobileLeft.y + mobileLeft.height);
+  expect(mobileRight.x + mobileRight.width).toBeLessThanOrEqual(391);
+});
+
 test("技术文库导入本地配图，保存到私稿后刷新仍可阅读", async ({page}) => {
   await signIn(page);
   await page.getByRole("navigation",{name:"我的应用"}).getByRole("link",{name:"技术文库",exact:true}).click();

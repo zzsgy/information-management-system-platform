@@ -165,6 +165,7 @@ public class CommunityPublishing {
         if (selected) db.update("INSERT INTO portal.community_reaction(post_id,user_id,code) VALUES(?,?,?) ON CONFLICT DO NOTHING",
                 post, actor.userId(), code);
         else db.update("DELETE FROM portal.community_reaction WHERE post_id=? AND user_id=? AND code=?", post, actor.userId(), code);
-        return Sql.map("selected", selected);
+        long count = db.count("SELECT count(*) FROM portal.community_reaction WHERE post_id=? AND code=?", post, code);
+        return Sql.map("selected", selected, "count", count);
     }
 }

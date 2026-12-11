@@ -36,6 +36,10 @@ public class TechnicalLibraryController {
         return ok(feed.publicArticle(actor,id),request);
     }
 
+    /** 登录员工首页的热门文章，按公开互动人数排序，不公开参与人的身份。 */
+    @GetMapping("/technical-library/popular")
+    public Object popular(HttpServletRequest request) { return ok(feed.popularArticles(),request); }
+
     /** 专题目录只统计公开快照。 */
     @GetMapping("/technical-library/topics")
     public Object topics(HttpServletRequest request) { return ok(articles.topics(),request); }

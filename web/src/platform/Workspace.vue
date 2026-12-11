@@ -12,7 +12,7 @@ import {
 import PortalTasks from "./PortalTasks.vue";
 import WorkspaceRoomSchedule from "./WorkspaceRoomSchedule.vue";
 import HomeQuote from "./HomeQuote.vue";
-import HomeCommunityFeed from "./HomeCommunityFeed.vue";
+import HomeContentFeed from "./HomeContentFeed.vue";
 import type { HomeQuotePreferences } from "./homeQuotePreferences";
 import biolinkLogo from "./assets/biolink-logo.png";
 import dingtalkIcon from "./assets/dingtalk-site-icon.png";
@@ -183,13 +183,10 @@ onDeactivated(() => window.removeEventListener("announcement-confirmed", confirm
             </div>
           </section>
         </div>
-        <section class="panel portal-panel planned-panel community-panel" aria-labelledby="community-title">
-          <div class="planned-heading">
-            <h2 id="community-title"><Icon name="message" :size="18" />百林社区</h2>
-            <a class="text-button" href="#/community">进入百林社区 <Icon name="arrow" :size="15" /></a>
-          </div>
-          <HomeCommunityFeed />
-        </section>
+        <div class="workspace-split workspace-feeds">
+          <HomeContentFeed section="community" />
+          <HomeContentFeed section="library" />
+        </div>
       </div>
       <div class="workspace-column workspace-side-column">
         <section class="panel portal-panel shortcut-panel" aria-labelledby="shortcut-title">
@@ -404,7 +401,6 @@ html[data-theme="watercolor"] .workspace .welcome {
   flex-direction: column;
   gap: 11px;
 }
-.community-panel { --planned-accent: var(--brand); }
 .software-panel { flex-grow: 1; }
 .planned-heading {
   display: flex;
@@ -464,7 +460,7 @@ html[data-theme="watercolor"] .workspace .welcome {
   .workspace-tasks { order: 1; }
   .workspace-split { order: 2; }
   .shortcut-panel { order: 3; }
-  .community-panel { order: 4; }
+  .workspace-feeds { order: 4; }
   .software-panel { order: 5; }
 }
 @container workspace (max-width: 40rem) {
