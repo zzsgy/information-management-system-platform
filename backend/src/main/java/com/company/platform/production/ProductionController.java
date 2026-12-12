@@ -55,6 +55,9 @@ public class ProductionController {
     /** 有生产查看权者可查看企业级批次摘要和报警。 */
     @GetMapping("/overview")
     public Map<String,Object> overview(HttpServletRequest r) {return ok(service.overview(actor(r)),r);}
+    /** 只读经营大屏的投产入库、现场动态和当前工序起点。无查询参数，缺少生产查看权返回 403。 */
+    @GetMapping("/board-insights")
+    public Map<String,Object> boardInsights(HttpServletRequest r) {return ok(service.boardInsights(actor(r)),r);}
     /** 单批详情只返回本人或管理员获准查看的单据。 */
     @GetMapping("/batches/{id}")
     public Map<String,Object> detail(@PathVariable String id,HttpServletRequest r) {return ok(service.detail(actor(r),Inputs.uuid(id)),r);}

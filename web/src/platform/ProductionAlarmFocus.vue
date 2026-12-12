@@ -1,75 +1,355 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from "vue";
+import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import type { ProductionAlarm } from "./productionApi";
+import { displayEquipment } from "./productionBoardView";
 
-/** 巡播读取当前筛选范围的未恢复报警，刷新后按记录 ID 保住选择。 */
-const props = defineProps<{ alarms: ProductionAlarm[] }>();
+/** 全厂报警按发生时的设备呈现。选中报警或打开详情后，暂停自动轮换。 */
+const props = defineProps<{ alarms: ProductionAlarm[]; focusId: string }>();
 const emit = defineEmits<{ open: [batchId: string | null, alarmId: string] }>();
-const selectedId = ref(""), paused = ref(false);
-const panel = ref<HTMLElement>();
-const index = computed(() => Math.max(0, props.alarms.findIndex(a => a.id === selectedId.value)));
-const alarm = computed(() => props.alarms[index.value]);
+const panel = ref<HTMLElement>(),
+  selectedId = ref("");
+const paused = ref(
+  window.matchMedia("(prefers-reduced-motion: reduce)").matches,
+);
+const current = computed(
+  () => props.alarms.find((a) => a.id === selectedId.value) || props.alarms[0],
+);
+const index = computed(() => props.alarms.indexOf(current.value));
+/** 仅在识别为罐体时展示罐体轮廓，其他设备用仪表符号。 */
+const tank = computed(() => /TK\d+|罐/i.test(current.value?.equipment || ""));
 let cycle: ReturnType<typeof setInterval>;
-const reduced = window.matchMedia("(prefers-reduced-motion: reduce)");
-function move(offset: number) {
-  const count = props.alarms.length;
-  if (count) selectedId.value = props.alarms[(index.value + offset + count) % count].id;
+function select(id: string) {
+  paused.value = true;
+  selectedId.value = id;
 }
+watch(
+  () => props.focusId,
+  (id) => {
+    if (id) select(id);
+  },
+  { immediate: true },
+);
 onMounted(() => {
-  paused.value = reduced.matches;
   cycle = setInterval(() => {
-    // 阅读卡片或打开详情时停在本条，“开启轮播”按钮保有焦点时仍能继续播放。
-    if (props.alarms.length > 1 && !paused.value && !document.hidden && !document.querySelector("dialog[open]") &&
-        !panel.value?.querySelector(".focus-face:hover, .focus-face:focus-within")) move(1);
+    if (
+      props.alarms.length < 2 ||
+      paused.value ||
+      document.hidden ||
+      document.querySelector("dialog[open]") ||
+      panel.value?.querySelector(".alarm-face:hover,.alarm-face:focus-within")
+    )
+      return;
+    selectedId.value = props.alarms[(index.value + 1) % props.alarms.length].id;
   }, 7000);
 });
 onUnmounted(() => clearInterval(cycle));
 </script>
 
 <template>
-  <section ref="panel" class="board-pane focus-panel" aria-label="报警聚焦">
-    <header class="pane-title"><h2>报警聚焦</h2><span v-if="alarm" class="focus-pager">{{ index + 1 }} / {{ alarms.length }}</span></header>
-    <template v-if="alarm">
-      <div :key="alarm.id" class="focus-face">
-        <span class="target" aria-hidden="true"><i></i></span>
-        <small class="focus-state">{{ alarm.sampleAlarm ? '模拟报警' : '设备报警' }} · 未恢复</small>
-        <h3>{{ alarm.equipment }}</h3>
-        <p>{{ alarm.workshop }} · {{ alarm.nodeName || '工序待核对' }}</p>
-        <div class="meter"><div><small>{{ alarm.instrument }} · 触发读数</small><strong>{{ alarm.value }} <em>{{ alarm.unit }}</em></strong></div>
-          <div><small>{{ alarm.direction === 'HIGH' ? '上限' : '下限' }}</small><b>{{ alarm.limitValue }} <em>{{ alarm.unit }}</em></b></div></div>
-        <button class="focus-link" @click="emit('open', alarm.batchId, alarm.id)">{{ alarm.batchNo || '批号待核对' }} ↗</button>
+  <section ref="panel" class="focus-panel" aria-label="全厂设备报警">
+    <header>
+      <h2>
+        全厂设备报警 <b>{{ alarms.length }}</b>
+      </h2>
+      <button v-if="alarms.length > 1" class="cycle" @click="paused = !paused">
+        {{ index + 1 }} / {{ alarms.length }}　{{
+          paused ? "开启轮播" : "暂停轮播"
+        }}
+      </button>
+    </header>
+    <template v-if="current">
+      <button
+        class="alarm-face"
+        :key="current.id"
+        @click="emit('open', current.batchId, current.id)"
+      >
+        <svg
+          viewBox="0 0 145 154"
+          stroke="currentColor"
+          stroke-width="1.3"
+          stroke-linejoin="round"
+          fill="none"
+          aria-hidden="true"
+        >
+          <ellipse
+            cx="72"
+            cy="127"
+            rx="58"
+            ry="17"
+            fill="currentColor"
+            fill-opacity=".05"
+            opacity=".6"
+          />
+          <ellipse
+            class="sweep"
+            cx="72"
+            cy="127"
+            rx="69"
+            ry="23"
+            stroke-dasharray="22 8 2 7"
+            opacity=".6"
+          />
+          <g v-if="tank">
+            <path
+              d="M40 109v24h9v-21m45 0v21h9v-24M65 33V10q7-5 14 0v23M62 25h20v8H62ZM52 33V21H37v-7m54 19V23h16v-8"
+            />
+            <path
+              d="M31 44c0-20 82-20 82 0v58c0 24-82 24-82 0z"
+              fill="currentColor"
+              fill-opacity=".1"
+            />
+            <ellipse cx="72" cy="44" rx="41" ry="13" />
+            <path
+              d="M31 50c0 20 82 20 82 0M31 95c0 21 82 21 82 0M37 59v40m6-38v44m62-47v43M59 41h26l-5-7H64zM72 42v48m-21-3 21 4 21-4-8 8H59zM113 78h9v16h-9M72 120v8"
+            />
+            <path d="M28 65h7m-7 7h7m-7 7h7m-7 7h7" stroke-width="2.7" />
+          </g>
+          <g v-else>
+            <path
+              d="M27 67 72 41l45 26v46l-45 21-45-21zM27 67l45 20 45-20M72 87v47"
+              fill="currentColor"
+              fill-opacity=".09"
+            />
+            <rect
+              x="44"
+              y="21"
+              width="56"
+              height="41"
+              rx="8"
+              fill="var(--f-panel)"
+            />
+            <path
+              d="M53 43h8l5-10 9 18 5-8h11M35 83l25 11m-25-5 25 11m-25-5 25 11m29 4 19-9"
+            />
+          </g>
+          <g stroke="var(--f-red)" transform="translate(113 55)">
+            <circle r="15" class="beacon" />
+            <circle r="9" fill="var(--f-panel)" />
+            <path d="M0 -5v6m0 3v1" stroke-width="2.4" />
+          </g>
+        </svg>
+        <span class="face-copy">
+          <strong :title="current.equipment">{{
+            displayEquipment(current.equipment)
+          }}</strong>
+          <span
+            >{{ current.workshop }} ·
+            {{ current.nodeName || "工序待核对" }}</span
+          >
+          <b
+            >{{ current.sampleAlarm ? "模拟" : "" }}{{ current.instrument }} ·
+            触发值</b
+          >
+          <span class="reading"
+            ><em>{{ current.value }}</em> {{ current.unit }}</span
+          >
+          <span
+            >{{ current.direction === "HIGH" ? "上限" : "下限" }}
+            {{ current.limitValue }} {{ current.unit }}</span
+          >
+          <span class="target">{{ current.batchNo || "批号待核对" }} ↗</span>
+        </span>
+      </button>
+      <div class="alarm-list board-scroll">
+        <button
+          v-for="a in alarms"
+          :key="a.id"
+          :class="{ chosen: current.id === a.id }"
+          @click="
+            select(a.id);
+            emit('open', a.batchId, a.id);
+          "
+        >
+          <span
+            ><b :title="a.equipment">{{ displayEquipment(a.equipment) }}</b
+            ><small
+              >{{ a.workshop }} · {{ a.nodeName || "待核对" }}</small
+            ></span
+          >
+          <span
+            ><b class="value">{{ a.instrument }} {{ a.value }} {{ a.unit }}</b
+            ><small>{{ a.batchNo || "待关联批次" }}</small></span
+          >
+        </button>
       </div>
-      <footer v-if="alarms.length > 1" class="focus-actions">
-        <button @click="paused = !paused">{{ paused ? '开启轮播' : '暂停轮播' }}</button>
-        <div><button aria-label="上一条报警" @click="move(-1)">‹</button><button aria-label="下一条报警" @click="move(1)">›</button></div>
-      </footer>
     </template>
-    <p v-else class="board-empty">当前范围内没有未恢复的报警。</p>
+    <div class="no-alarm" v-else>暂无未恢复的设备报警</div>
   </section>
 </template>
 
 <style scoped>
-.focus-panel {display:flex;flex-direction:column;min-width:0}
-.focus-pager {font:600 12px Consolas,monospace;color:var(--sub)}
-.focus-face {position:relative;isolation:isolate;flex:1;overflow:hidden;border:1px solid color-mix(in srgb,var(--warm) 23%,var(--edge));border-radius:9px;margin-top:13px;padding:14px 16px;background:linear-gradient(112deg,var(--surface),var(--alarm-bg));animation:signal-in .35s ease-out}
-@keyframes signal-in {from {opacity:.5;transform:translateY(4px)}}
-.focus-state {display:inline-flex;align-items:center;gap:7px;color:var(--warm);font-size:11px;font-weight:650}
-.focus-state::before {content:"";background:var(--warm);width:6px;height:6px;border-radius:50%}
-.focus-face h3 {position:relative;margin:10px 0 3px;font-size:clamp(18px,1.5vw,24px);line-height:1.25;color:var(--ink);overflow-wrap:anywhere}
-.focus-face p,.meter small {color:var(--sub);font-size:12px;margin:0}
-.target {pointer-events:none;z-index:-1;position:absolute;width:116px;height:116px;right:-24px;top:-25px;border-radius:50%;background:repeating-radial-gradient(circle,transparent 0 12px,color-mix(in srgb,var(--warm) 16%,transparent) 13px 14px);opacity:.8}
-.target i {display:block;width:100%;height:100%;border-radius:50%;background:conic-gradient(transparent 76%,color-mix(in srgb,var(--warm) 18%,transparent) 99%,transparent);animation:target-sweep 7s linear infinite}
-@keyframes target-sweep {to {transform:rotate(360deg)}}
-.meter {display:flex;align-items:stretch;gap:18px;margin:17px 0 13px;font-variant-numeric:tabular-nums}
-.meter > div {display:flex;flex-direction:column;justify-content:space-between;gap:4px;min-width:0}
-.meter > div + div {border-left:1px solid var(--edge);padding-left:16px}
-.meter strong,.meter b {font:600 clamp(26px,2.7vw,43px)/1.15 Bahnschrift,Consolas,monospace;color:var(--warm);overflow-wrap:anywhere}
-.meter b {font-size:clamp(20px,2vw,30px);color:var(--ink)}
-.meter em {font:500 12px/1 sans-serif;color:var(--sub);white-space:nowrap}
-.focus-link {font-size:12px;padding:5px 9px;color:var(--ink);max-width:100%;overflow-wrap:anywhere}
-.focus-actions {display:flex;align-items:center;justify-content:space-between;margin-top:10px}
-.focus-actions div {display:flex;gap:5px}
-.focus-actions button {font-size:12px;padding:3px 9px}
-.focus-actions div button {font:18px/1.1 sans-serif;min-width:30px}
-@media(prefers-reduced-motion:reduce){.target i,.focus-face{animation:none}}
+.focus-panel {
+  background: var(--f-panel);
+  border: 1px solid var(--f-edge);
+  border-radius: var(--f-radius);
+  display: grid;
+  grid-template-rows: 3.1em minmax(0, 1.05fr) minmax(0, 1fr);
+  overflow: hidden;
+  min-height: 0;
+  min-width: 0;
+}
+header,
+.alarm-list button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.7em;
+}
+header {
+  padding: 0 1em;
+}
+h2 {
+  font-size: 1.15em;
+  margin: 0;
+  letter-spacing: 0.04em;
+  color: var(--f-ink);
+}
+h2 b {
+  font-size: 0.95em;
+  color: var(--f-red);
+  margin-left: 0.35em;
+}
+button {
+  font: inherit;
+  cursor: pointer;
+  background: transparent;
+  color: var(--f-ink);
+  border: none;
+  border-radius: 0;
+  text-align: left;
+}
+button:hover,
+.target {
+  color: var(--f-cyan);
+}
+.cycle,
+.face-copy > span {
+  color: var(--f-muted);
+  font-size: 0.92em;
+}
+.cycle {
+  padding: 0;
+}
+.alarm-face {
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 42% 1fr;
+  align-items: center;
+  gap: 0.6em;
+  padding: 0.3em 1em 0.3em 0.4em;
+  overflow: hidden;
+  background:
+    radial-gradient(
+      ellipse at 10% 56%,
+      color-mix(in srgb, var(--f-cyan) 12%, transparent),
+      transparent 75%
+    ),
+    var(--f-soft);
+  border-block: 1px solid var(--f-edge);
+}
+.alarm-face:hover {
+  background-color: var(--f-soft);
+}
+.alarm-face svg {
+  width: 100%;
+  height: 100%;
+  color: var(--f-cyan);
+  min-height: 0;
+}
+.face-copy {
+  display: grid;
+  align-content: center;
+  line-height: 1.39;
+  gap: 0.11em;
+  min-width: 0;
+}
+.face-copy > *,
+.alarm-list b,
+.alarm-list small {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.face-copy strong {
+  font-size: 1.16em;
+}
+.face-copy b,
+.face-copy .reading,
+.value {
+  color: var(--f-red);
+}
+.face-copy .target {
+  color: var(--f-cyan);
+}
+.reading em {
+  font:
+    600 2.17em/1.04 "Segoe UI",
+    sans-serif;
+}
+.alarm-list {
+  min-height: 0;
+  overflow: auto;
+  padding: 0.26em 0.5em;
+}
+.alarm-list button {
+  width: 100%;
+  padding: 0.25em 0.55em;
+  height: 25%;
+  min-height: 2.92em;
+  line-height: 1.28;
+  border-radius: 0.4em;
+}
+.alarm-list span {
+  min-width: 0;
+  flex: 1;
+}
+.alarm-list small {
+  color: var(--f-muted);
+  font-size: 0.86em;
+}
+.alarm-list span + span {
+  text-align: right;
+}
+.alarm-list b {
+  font-size: 0.96em;
+}
+.alarm-list button:hover,
+.chosen {
+  background: var(--f-soft);
+  box-shadow: inset 0.15em 0 var(--f-red);
+}
+.no-alarm {
+  grid-row: 2/-1;
+  display: grid;
+  place-items: center;
+  color: var(--f-muted);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .sweep {
+    animation: ring 5s linear infinite;
+  }
+  .beacon {
+    animation: pulse 2s ease-in-out infinite;
+  }
+  .face-copy {
+    animation: rise 0.35s ease-out;
+  }
+}
+@keyframes ring {
+  to {
+    stroke-dashoffset: -78;
+  }
+}
+@keyframes pulse {
+  50% {
+    opacity: 0.14;
+  }
+}
+@keyframes rise {
+  from {
+    transform: translateY(3px);
+    opacity: 0.5;
+  }
+}
 </style>

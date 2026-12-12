@@ -145,6 +145,26 @@ export interface ProductionOverview {
 export function getProductionOverview(signal?: AbortSignal, activity = true) {
   return api<ProductionOverview>("/production/overview", { signal }, activity);
 }
+/** 仅大屏读取生产履历。日期为上海自然日，事件时间为带时区的时间戳。 */
+export interface BoardInsights {
+  /** 同日同批最多一行。不根据批次最后修改时间推断投产或入库。 */
+  days: { day: string; batchId: string; started: boolean; stored: boolean }[];
+  /** 公用设备可以没有批号，报警事件 id 中保留原记录标识。 */
+  events: {
+    id: string;
+    batchId: string | null;
+    at: string;
+    kind: "node" | "job" | "issue" | "alarm" | "recovery";
+    label: string;
+  }[];
+  /** 在途批次当前节点的首次进入时间。缺少履历时不计停留时间。 */
+  entered: { batchId: string; at: string }[];
+}
+
+/** 同概览要求生产查看权限。统计失败时大屏继续展示业务快照。 */
+export function getBoardInsights(signal: AbortSignal, activity: boolean) {
+  return api<BoardInsights>("/production/board-insights", { signal }, activity);
+}
 /** 按内部主键读取批次详情及当前账号有权打开的记录。 */
 export function getProductionDetail(id: string, signal?: AbortSignal, activity=true) {
   return api<ProductionDetail>(

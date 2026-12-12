@@ -109,6 +109,74 @@ public class Production {
         return Sql.map("canManage",actor.actions().contains(MANAGE),"canRegister",actor.actions().contains(ProductionWork.REGISTER),"canSubmit",actor.actions().contains(SUBMIT),
             "routes",routes.stream().filter(r->r.get("template")==null).toList(),"versions",routes.stream().filter(r->r.get("template")!=null).toList(),"batches",batches,"alarms",alerts);
     }
+    /** 经营大屏按批次标识联动当前筛选。仅限查看生产监控的账号，不返回单据、人员或异常原文。 */
+    @Transactional(readOnly=true)
+    public Map<String,Object> boardInsights(Actor actor) {
+        actor.require(VIEW);
+        // 先找全历史首次投产和入库，再取上海近 30 个自然日，避免把跨月在产批次的后续工序算作新投产。
+        var days=db.rows("""
+            WITH first_stage AS (
+                SELECT e.batch_id,n.stage,(min(e.changed_at) AT TIME ZONE 'Asia/Shanghai')::date AS day
+                FROM portal.production_node_event e
+                JOIN portal.production_batch b ON b.id=e.batch_id
+                JOIN portal.production_node n ON n.route_code=b.route_code AND n.key=e.node_key
+                WHERE n.stage IN ('prod','stored')
+                GROUP BY e.batch_id,n.stage
+            )
+            SELECT day,batch_id,bool_or(stage='prod') AS started,bool_or(stage='stored') AS stored
+            FROM first_stage
+            WHERE day BETWEEN (now() AT TIME ZONE 'Asia/Shanghai')::date-29 AND (now() AT TIME ZONE 'Asia/Shanghai')::date
+            GROUP BY day,batch_id ORDER BY day,batch_id
+            """).stream().map(r->Sql.view(r,"day,batch_id,started,stored")).toList();
+        // 路线只可按序前进。设备更新也会记入工序历史，只取当前节点首次出现的时刻，缺失时留空。
+        var entered=db.rows("""
+            SELECT e.batch_id,min(e.changed_at) AS at
+            FROM portal.production_batch b
+            JOIN portal.production_node_event e ON e.batch_id=b.id AND e.node_key=b.node_key
+            WHERE b.node_key<>'stored' GROUP BY e.batch_id
+            """).stream().map(r->Sql.view(r,"batch_id,at")).toList();
+        return Sql.map("days",days,"events",boardEvents(),"entered",entered);
+    }
+
+    /** 全厂最近 30 条业务动态按发生时间倒序。触发和恢复各有稳定标识，未关联批号的公用设备同样保留。 */
+    private List<Map<String,Object>> boardEvents() {
+        return db.rows("""
+            WITH recent_nodes AS (
+                SELECT e.id,e.batch_id,e.batch_version,e.node_key,e.changed_at,n.name
+                FROM portal.production_node_event e
+                JOIN portal.production_batch b ON b.id=e.batch_id
+                JOIN portal.production_node n ON n.route_code=b.route_code AND n.key=e.node_key
+                -- 新批次的仓库签收和物料交接已有岗位事件，避免同一动作显示两次。
+                WHERE b.product_id IS NULL OR e.node_key NOT IN ('prepare','pick')
+                ORDER BY e.changed_at DESC,e.id DESC LIMIT 30
+            )
+            SELECT 'node:'||e.id AS id,e.batch_id,e.changed_at AS at,'node' AS kind,
+                   CASE WHEN e.node_key=(SELECT prev.node_key FROM portal.production_node_event prev
+                                         WHERE prev.batch_id=e.batch_id AND prev.batch_version<e.batch_version
+                                         ORDER BY prev.batch_version DESC LIMIT 1)
+                        THEN '更新设备记录 · ' ELSE '进入 · ' END||e.name AS label
+            FROM recent_nodes e
+            UNION ALL
+            SELECT 'job:'||id,batch_id,occurred_at,'job',
+                   CASE kind WHEN 'DISPATCH' THEN '生产指令已送达' WHEN 'RECEIVE' THEN '仓库已签收指令'
+                             WHEN 'READY' THEN '备料完成' WHEN 'HANDOVER' THEN '登记物料交接'
+                             WHEN 'CHECK' THEN '领料已核对签字' ELSE '岗位办理' END
+            FROM portal.production_job_event
+            UNION ALL
+            SELECT 'issue:'||id,batch_id,created_at,'issue','上报生产异常' FROM portal.production_issue
+            UNION ALL
+            SELECT 'decision:'||d.id,i.batch_id,d.decided_at,'issue','异常处理 · '||d.decision
+            FROM portal.production_issue_decision d JOIN portal.production_issue i ON i.id=d.issue_id
+            UNION ALL
+            SELECT 'alarm:'||id,batch_id,occurred_at,'alarm',workshop||' · '||equipment||' · '||instrument||'报警'
+            FROM portal.production_alarm
+            UNION ALL
+            SELECT 'recovery:'||id,batch_id,resolved_at,'recovery',workshop||' · '||equipment||' · '||instrument||'恢复'
+            FROM portal.production_alarm WHERE resolved_at IS NOT NULL
+            ORDER BY at DESC,id DESC LIMIT 30
+            """).stream().map(r->Sql.view(r,"id,batch_id,at,kind,label")).toList();
+    }
+
     /** 本批原单仅投影本人或生产管理员可见的资料。 */
     @Transactional(readOnly=true)
     public Map<String,Object> detail(Actor actor,UUID id) {

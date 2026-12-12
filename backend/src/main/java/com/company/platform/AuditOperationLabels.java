@@ -9,6 +9,7 @@ final class AuditOperationLabels {
     /** 同一路径的读写共用对象名称，具体业务动作可按请求方法单独覆盖。 */
     private static final Map<String,String> OBJECTS = Map.ofEntries(
         Map.entry("/production/overview","生产监控看板"),
+        Map.entry("/production/board-insights","生产经营趋势与动态"),
         Map.entry("/production/batches","生产批次"),
         Map.entry("/production/batches/{id}","生产批次详情"),
         Map.entry("/production/batches/{id}/node","批次当前工序"),

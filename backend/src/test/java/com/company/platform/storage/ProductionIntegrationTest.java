@@ -112,6 +112,10 @@ class ProductionIntegrationTest {
         assertEquals(1,((List<?>)row.get("openIssues")).size());
         assertTrue(portal.tasks(staff,Map.of()).toString().contains(issue.get("id").toString()));
         assertTrue(portal.inbox(staff,Map.of()).toString().contains("物料批号待复核"));
+        var events=(List<Map<String,Object>>)production.boardInsights(viewer).get("events");
+        assertTrue(events.stream().anyMatch(e->("issue:"+issue.get("id")).equals(e.get("id")) && batch.equals(e.get("batchId"))));
+        assertFalse(events.toString().contains("物料批号待复核"));
+        assertFalse(events.toString().contains("代领一"));
         assertFalse(portal.inbox(other,Map.of()).toString().contains(issue.get("id").toString()));
         assertEquals("#/production?batch="+batch,portal.readMessage(staff,(UUID)issue.get("id")).get("entry"));
         assertEquals(403,assertThrows(ApiFault.class,()->production.job(other,key(),key(),batch,"DECIDE",Map.of("issueId",issue.get("id"),"decision","继续办理","resolution","已核对"))).status);
@@ -230,6 +234,43 @@ class ProductionIntegrationTest {
         assertEquals(2,((List<?>)production.detail(viewer,id).get("history")).size());
         assertEquals(409,assertThrows(ApiFault.class,()->production.updateNode(manager,key(),key(),id,node(id,"stored"))).status);
     }
+    /** 先后两次登记同一道工序，跨上海日界线也只投产一次。较早投产的批次不能因换罐重新计入当月。 */
+    @Test @SuppressWarnings("unchecked")
+    void boardCountsFirstEntryEvenWhenEquipmentChanges(){
+        Actor employee=user("EMPLOYEE");
+        assertEquals(403,assertThrows(ApiFault.class,()->production.boardInsights(employee)).status);
+        UUID id=batch(admin);
+        for(String step:List.of("prepare","pick","work_01"))production.updateNode(admin,key(),key(),id,node(id,step));
+        // 取窗口第一天上海零点，对应 UTC 前一日 16 时。第二条登记仍在今天。
+        db.update("""
+            UPDATE portal.production_node_event SET changed_at=
+                ((now() AT TIME ZONE 'Asia/Shanghai')::date-29)::timestamp AT TIME ZONE 'Asia/Shanghai'
+            WHERE batch_id=? AND node_key='work_01'
+            """,id);
+        var first=db.required("""
+            SELECT changed_at,(now() AT TIME ZONE 'Asia/Shanghai')::date-29 AS start_day
+            FROM portal.production_node_event WHERE batch_id=? AND node_key='work_01'
+            """,id);
+        var change=new HashMap<>(node(id,"work_01"));
+        change.put("equipment","TK102");
+        production.updateNode(admin,key(),key(),id,change);
+        var board=production.boardInsights(viewer);
+        var days=(List<Map<String,Object>>)board.get("days");
+        assertEquals(List.of(Map.of("day",first.get("start_day"),"batchId",id,"started",true,"stored",false)),
+                days.stream().filter(d->id.equals(d.get("batchId"))).toList());
+        var entered=(List<Map<String,Object>>)board.get("entered");
+        assertTrue(entered.contains(Map.of("batchId",id,"at",first.get("changed_at"))));
+        var events=(List<Map<String,Object>>)board.get("events");
+        assertEquals(30,events.size());
+        assertTrue(events.stream().anyMatch(e->id.equals(e.get("batchId")) && "更新设备记录 · 溶糖".equals(e.get("label"))));
+        assertEquals(events,production.boardInsights(viewer).get("events"));
+        db.update("""
+            UPDATE portal.production_node_event SET changed_at=changed_at-interval '1 second'
+            WHERE batch_id=? AND batch_version=4
+            """,id);
+        var outside=(List<Map<String,Object>>)production.boardInsights(viewer).get("days");
+        assertFalse(outside.stream().anyMatch(d->id.equals(d.get("batchId"))));
+    }
     /** 分装现场车间与批次生产车间分别存储；待归属报警不投射到任一批。 */
     @Test void manualAlarmsKeepSourceAndBatchAndRecoveryIndependent(){
         UUID id=batch(admin);
@@ -238,12 +279,17 @@ class ProductionIntegrationTest {
         @SuppressWarnings("unchecked") var active=(List<Map<String,Object>>)production.detail(viewer,id).get("alarms");
         assertEquals(1,active.size());assertEquals("B15",active.getFirst().get("workshop"));assertEquals("B33",production.detail(viewer,id).get("workshop"));
         assertEquals(true,active.getFirst().get("active"));
-        input.put("batchId",null);production.recordAlarm(admin,key(),key(),input);
+        input.put("batchId",null);
+        UUID shared=(UUID)production.recordAlarm(admin,key(),key(),input).get("id");
         assertEquals(1,((List<?>)production.detail(viewer,id).get("alarms")).size());
         assertEquals(403,assertThrows(ApiFault.class,()->production.resolve(viewer,key(),key(),alarm,Map.of())).status);
         production.resolve(admin,key(),key(),alarm,Map.of());
         @SuppressWarnings("unchecked") var history=(List<Map<String,Object>>)production.detail(viewer,id).get("alarms");
         assertNotNull(history.getFirst().get("resolvedAt"));assertEquals(false,history.getFirst().get("active"));
+        @SuppressWarnings("unchecked") var events=(List<Map<String,Object>>)production.boardInsights(viewer).get("events");
+        assertTrue(events.stream().anyMatch(e->("alarm:"+shared).equals(e.get("id")) && e.get("batchId")==null));
+        assertTrue(events.stream().anyMatch(e->("alarm:"+alarm).equals(e.get("id")) && id.equals(e.get("batchId"))));
+        assertTrue(events.stream().anyMatch(e->("recovery:"+alarm).equals(e.get("id")) && id.equals(e.get("batchId"))));
         assertEquals(409,assertThrows(ApiFault.class,()->production.resolve(admin,key(),key(),alarm,Map.of())).status);
     }
     /** 报告、QA放行凭证和入库凭证互相独立；管理员明确选中的结论即时进入看板。 */
@@ -263,6 +309,12 @@ class ProductionIntegrationTest {
         assertEquals(409,assertThrows(ApiFault.class,()->production.updateNode(admin,key(),key(),id,node(id,"stored"))).status);
         evidence(staff,id,"stored","WH-01","",null);production.updateNode(admin,key(),key(),id,node(id,"stored"));
         assertEquals("stored",production.detail(viewer,id).get("stage"));
+        var board=production.boardInsights(viewer);
+        @SuppressWarnings("unchecked") var days=(List<Map<String,Object>>)board.get("days");
+        assertEquals(1,days.stream().filter(d->id.equals(d.get("batchId")) && Boolean.TRUE.equals(d.get("started"))).count());
+        assertEquals(1,days.stream().filter(d->id.equals(d.get("batchId")) && Boolean.TRUE.equals(d.get("stored"))).count());
+        @SuppressWarnings("unchecked") var entered=(List<Map<String,Object>>)board.get("entered");
+        assertFalse(entered.stream().anyMatch(e->id.equals(e.get("batchId"))));
     }
     /** 真实上传、分片、合并、扫描和下载，跨批绑定或读取他人附件均不能成功。 */
     @Test void inspectedFileStaysWithItsBatchAndAuthor() throws Exception {

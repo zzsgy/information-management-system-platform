@@ -970,5 +970,5 @@ html,
   display: block;
   min-width: 0;
 }
-.platform-shell.production-display > :is(.topbar, .workspace-sidebar) { display: none; }
+.platform-shell.production-display > :is(.topbar, .workspace-sidebar, .page-footer) { display: none; }
 .platform-shell.production-display > .page-container { width: 100%; max-width: none; margin: 0; padding: 0; }
