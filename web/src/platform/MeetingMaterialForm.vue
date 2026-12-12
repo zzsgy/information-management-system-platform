@@ -28,7 +28,8 @@ const images = ref<MarkdownImageDraft[]>([]);
 const preparing = ref(false);
 let nextRowId = 0;
 function makeRow(values: MaterialRow = { subject: "", expected: "" }) {
-  return { departmentId: null, category: "DEPARTMENT", support: "", ...values, assigneeId: values.assigneeId ?? "", rowId: nextRowId++ };
+  return { departmentId: null, category: "DEPARTMENT", support: "", ...values,
+    assigneeId: values.assigneeId ?? "", assigneesFailed: false, rowId: nextRowId++ };
 }
 const rows = ref(props.existing?.data.rows?.map(makeRow) ?? (props.kind === "TOPICS" ? [makeRow()] : []));
 function addRow() {
@@ -56,13 +57,23 @@ const filledRows = computed(() => rows.value
   .map((row, index) => ({ row, number: index + 1 }))
   .filter(({ row }) => row.subject.trim() || row.expected.trim() || row.departmentId || row.support?.trim()
     || row.assigneeId || (props.kind === "COORDINATION" && row.category === "COMPANY")));
+/** 参会回复成功时保留仍在填写的材料，新增的空行不影响返回列表。 */
+const unsaved = computed(() => {
+  if (submittedSignature.value !== null) return !submittedUnchanged.value;
+  return !!narrative.value.trim() || filledRows.value.length > 0 || preparing.value;
+});
+defineExpose({ unsaved, kind: props.kind });
+
 const rowErrors = computed(() => filledRows.value.flatMap(({ row, number }) => {
   const missing = [];
   if (!row.subject.trim()) missing.push(subjectLabel.value);
   if (!row.expected.trim()) missing.push("期望结果 / 验收标准");
   if (props.kind === "COORDINATION") {
     if (!row.departmentId) missing.push("配合部门");
-    if (!row.assigneeId && !row.companyWide) missing.push("责任人");
+    if (!row.assigneeId && !row.companyWide) {
+      if (row.assigneesFailed) return [`第 ${number} 行责任人名单加载失败，请在该行重新加载后选择责任人。`];
+      missing.push("责任人");
+    }
   }
   return missing.length ? [`第 ${number} 行请填写「${missing.join("」和「")}」`] : [];
 }));
@@ -236,6 +247,7 @@ async function submit() {
                   :allow-company-wide="departments.some(unit => unit.id === row.departmentId && unit.companyWideEligible)"
                   :selected-name="row.assigneeName"
                   :label="'责任人 第 ' + (index + 1) + ' 行'"
+                  @load-failed="row.assigneesFailed = $event"
                 />
               </td>
               <td>

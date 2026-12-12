@@ -93,6 +93,11 @@ export class ApiError extends Error {
     super(message);
   }
 }
+/** 连接中断和网关暂时不可用时，客户端可能收不到业务接口的执行结果。 */
+export function isConnectionFailure(error: unknown): boolean {
+  return error instanceof ApiError &&
+    (error.code === "NETWORK_UNAVAILABLE" || [502, 503, 504].includes(error.status));
+}
 /** 只关联本次响应与已发送编号；弱引用不保留文件正文，也不改变浏览器Response属性。 */
 const sentRequests = new WeakMap<Response, string>();
 /** 优先使用服务器确认的编号；代理漏传响应头时保留客户端发送的追踪号。 */

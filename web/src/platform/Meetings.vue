@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, inject, nextTick, ref, useTemplateRef, watch } from "vue";
-import { api, profile, query, type Page } from "./api";
+import { api, ApiError, isConnectionFailure, profile, query, type Page } from "./api";
 import { portalTime } from "./portal";
 import Icon from "../preview/PlatformIcon.vue";
 import EmptyState from "./EmptyState.vue";
@@ -79,6 +79,12 @@ const roomName = ref(""),
 
 const declineInput = ref<HTMLTextAreaElement>();
 const cancelInput = ref<HTMLTextAreaElement>();
+const materialForms = useTemplateRef<InstanceType<typeof MeetingMaterialForm>[]>("materialForms");
+const unsavedMaterials = computed(() => materialForms.value?.filter(form => form.unsaved)
+  .map(form => materialLabels[form.kind]).join("、"));
+type MeetingReply = { decision: "ACCEPTED" } | { decision: "DECLINED"; reason: string };
+/** 响应丢失后保留原决定及理由，重查只读取本人状态。 */
+const pendingReply = ref<MeetingReply>();
 
 async function openDecline() {
   replyError.value = "";
@@ -148,9 +154,10 @@ const materialOrder: MaterialKind[] = ["REPORT", "COORDINATION", "WEEKLY_PLAN"];
 const formKinds = computed(() =>
   materialOrder.filter((kind) => detail.value?.materialTypes?.includes(kind)),
 );
-const own = computed(() =>
-  detail.value?.attendees.find((a) => !a.materialOnly && a.userId === profile.value?.user.id),
-);
+function ownInvitation(record: MeetingDetail) {
+  return record.attendees.find(person => !person.materialOnly && person.userId === profile.value?.user.id);
+}
+const own = computed(() => detail.value && ownInvitation(detail.value));
 /** Excel 和逐人提交状态由发起人查看。 */
 const organizer = computed(() => detail.value?.organizerId === profile.value?.user.id);
 const organizerFollowUp = computed(() => organizer.value &&
@@ -302,6 +309,7 @@ watch(
       current = false;
     });
     error.value = reason.value = feedback.value = returnReason.value = replyError.value = reminderError.value = "";
+    pendingReply.value = undefined;
     editor.value = cancelling.value = decline.value = returning.value = false;
     detail.value = undefined;
     item.value = undefined;
@@ -355,11 +363,10 @@ async function act(
   body: object,
   success: string,
   method = "POST",
-  displayError = error,
 ) {
   if (busy.value) return;
   busy.value = true;
-  displayError.value = "";
+  error.value = "";
   try {
     await api(path, { method, body: JSON.stringify(body) });
     if (configuring.value) {
@@ -371,7 +378,7 @@ async function act(
     }
     return true;
   } catch (e) {
-    displayError.value = (e as Error).message;
+    error.value = (e as Error).message;
   } finally {
     busy.value = false;
   }
@@ -387,14 +394,52 @@ function cancelEditor() {
   else editor.value = false;
 }
 
-async function replyMeeting(id: string, decision: "ACCEPTED" | "DECLINED") {
-  await act(
-    "/meetings/" + id + "/reply",
-    decision === "ACCEPTED" ? { decision } : { decision, reason: replyReason.value },
-    decision === "ACCEPTED" ? "已参加" : "已回复不参加",
-    "POST",
-    replyError,
-  );
+/** 写入只发送一次。缺少有效返回值时，用原决定核对服务端记录。 */
+async function sendReply(id: string, sent: MeetingReply) {
+  try {
+    await api("/meetings/" + id + "/reply", { method: "POST", body: JSON.stringify(sent) });
+  } catch (e) {
+    if (!isConnectionFailure(e) && !(e instanceof ApiError && e.code === "RESPONSE_FORMAT_INVALID")) throw e;
+    pendingReply.value = sent;
+  }
+}
+
+/** 回查时保留页面里的材料草稿，只对比本人回复和本次提交的拒绝理由。 */
+async function verifyReply(id: string, sent: MeetingReply) {
+  const record = await api<MeetingDetail>("/meetings/" + id, {}, false);
+  const saved = ownInvitation(record);
+  pendingReply.value = undefined;
+  if (saved?.reply === sent.decision && (sent.decision === "ACCEPTED" || saved.declineReason === sent.reason))
+    return true;
+  replyError.value = record.canReply
+    ? `本次回复尚未确认。服务器当前记录为「${replyLabel(saved?.reply)}」，请重新提交。`
+    : "本次会议已停止接收回复，请返回列表查看会议状态。";
+  return false;
+}
+
+async function replyMeeting(id: string, sent: MeetingReply) {
+  if (busy.value) return;
+  busy.value = true;
+  replyError.value = "";
+  try {
+    if (!pendingReply.value) await sendReply(id, sent);
+    if (pendingReply.value && !(await verifyReply(id, sent))) return;
+    const message = sent.decision === "ACCEPTED" ? "已参加" : "已回复不参加";
+    if (sent.decision === "ACCEPTED" && unsavedMaterials.value && own.value) {
+      own.value.reply = sent.decision;
+      own.value.declineReason = undefined;
+      decline.value = false;
+      inform(message + "，请继续提交未保存的材料");
+    } else {
+      finishMeetingAction(message);
+    }
+  } catch (e) {
+    replyError.value = pendingReply.value && isConnectionFailure(e)
+      ? "暂时无法确认参会回复。网络恢复后请核对结果，已填写的内容仍在本页。"
+      : (e as Error).message;
+  } finally {
+    busy.value = false;
+  }
 }
 /** 开始后留在详情查看材料，结束后滚动到纪要编辑区。 */
 async function changeMeetingPhase(action: "start" | "end") {
@@ -1141,6 +1186,7 @@ function replyLabel(reply?: string) {
           >
             <MeetingMaterialForm
               v-for="kind in formKinds"
+              ref="materialForms"
               :key="detail.id + ':' + kind"
               :meeting-id="detail.id"
               :id="'meeting-material-' + kind"
@@ -1321,11 +1367,16 @@ function replyLabel(reply?: string) {
             </button>
           </section>
           <footer v-if="detail.canReply" id="meeting-reply" class="meeting-reply-footer" aria-label="参会回复">
-            <div class="meeting-actions">
-              <button type="button" class="primary" :disabled="busy" @click="replyMeeting(detail.id, 'ACCEPTED')">参加</button>
+            <button v-if="pendingReply" type="button" class="secondary" :disabled="busy" @click="replyMeeting(detail.id, pendingReply)">
+              {{ busy ? "正在核对…" : "核对参会回复" }}
+            </button>
+            <div v-else class="meeting-actions">
+              <button type="button" class="primary" :disabled="busy || own?.reply === 'ACCEPTED'"
+                @click="replyMeeting(detail.id, { decision: 'ACCEPTED' })">参加</button>
               <button type="button" class="secondary" :disabled="busy" :aria-expanded="decline" @click="openDecline">不参加</button>
             </div>
-            <form v-if="decline" class="meeting-decline-form" @submit.prevent="replyMeeting(detail.id, 'DECLINED')">
+            <form v-if="decline && !pendingReply" class="meeting-decline-form"
+              @submit.prevent="replyMeeting(detail.id, { decision: 'DECLINED', reason: replyReason.trim() })">
               <label>
                 不参加的理由
                 <textarea v-numbered ref="declineInput" v-model="replyReason" required maxlength="1000" rows="3" />
@@ -1333,6 +1384,10 @@ function replyLabel(reply?: string) {
               <button type="submit" class="primary" :disabled="busy">提交回复</button>
             </form>
             <p v-if="replyError" class="form-error" role="alert">{{ replyError }}</p>
+            <p v-else-if="own?.reply === 'ACCEPTED' && !pendingReply" role="status">
+              已参加<span v-if="unsavedMaterials">，{{ unsavedMaterials }}尚未提交</span>。
+              <a href="#/meetings" @click.prevent="returnToList">返回会议列表</a>
+            </p>
           </footer>
         </div>
       </div>
