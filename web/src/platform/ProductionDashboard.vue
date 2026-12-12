@@ -1,11 +1,14 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from "vue";
-import ProductionMetricArt from "./ProductionMetricArt.vue";
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
+import {
+  alarmDeviation,
+  batchAlarmLabel,
+  displayAlarm,
+} from "./productionBoardAlarms";
 import ProductionFlowMap from "./ProductionFlowMap.vue";
 import ProductionBoardCharts from "./ProductionBoardCharts.vue";
 import ProductionAlarmFocus from "./ProductionAlarmFocus.vue";
-import ProductionSceneSummary from "./ProductionSceneSummary.vue";
-import Icon from "../preview/PlatformIcon.vue";
+import Icon from "./ProductionBoardIcon.vue";
 import brandWhite from "./assets/biolink-logo-white.png";
 import brand from "./assets/biolink-logo.png";
 import {
@@ -13,6 +16,7 @@ import {
   getBoardInsights,
   pickLabels,
   materialStage,
+  type ProductionAlarm,
   type ProductionOverview,
   type BoardInsights,
 } from "./productionApi";
@@ -20,6 +24,7 @@ import {
   boardScenes,
   displayEquipment,
   selectBoardBatches,
+  routeBatches,
   timeInStep,
   type BoardScene,
 } from "./productionBoardView";
@@ -43,6 +48,8 @@ const screen = ref<HTMLElement>(),
 const selected = ref(""),
   equipmentAlarm = ref(""),
   focusId = ref("");
+const range = ref<7 | 30>(7);
+const full = ref(false);
 const scene = ref<BoardScene>("all"),
   touring = ref(false),
   detail = ref(false);
@@ -52,6 +59,16 @@ const shop = ref(""),
   query = ref("");
 const filterKey = ref(""),
   filterName = ref("");
+const hasFilter = computed(
+  () =>
+    !!(
+      filterKey.value ||
+      query.value ||
+      shop.value ||
+      product.value ||
+      place.value
+    ),
+);
 const rowsPanel = ref<HTMLElement>();
 const now = ref(Date.now());
 const batches = computed(() => data.value?.batches || []);
@@ -66,9 +83,18 @@ const routes = computed(() => [
 const alarms = computed(() =>
   (data.value?.alarms || []).filter((a) => a.active),
 );
-const affected = computed(
-  () => new Set(alarms.value.flatMap((a) => (a.batchId ? [a.batchId] : []))),
-);
+/** 公用设备未关联批号时仅列在全厂报警中。每批保留全部未恢复记录。 */
+const byBatch = computed(() => {
+  const index = new Map<string, ProductionAlarm[]>();
+  for (const alarm of alarms.value) {
+    if (!alarm.batchId) continue;
+    const list = index.get(alarm.batchId);
+    if (list) list.push(alarm);
+    else index.set(alarm.batchId, [alarm]);
+  }
+  return index;
+});
+const affected = computed(() => new Set(byBatch.value.keys()));
 const samples = computed(() => batches.value.filter((b) => b.isSample).length);
 const simulated = computed(
   () => alarms.value.filter((a) => a.sampleAlarm).length,
@@ -102,8 +128,8 @@ const kpis = computed(() => [
     title: "跟踪中批次",
     unit: "批",
     n: batches.value.filter((b) => b.stage !== "stored").length,
-    hint: "未正式入库",
-    color: "cyan",
+    hint: "尚未正式入库",
+    color: "accent",
   },
   {
     key: "chart-prod",
@@ -114,7 +140,7 @@ const kpis = computed(() => [
       "另有 " +
       batches.value.filter((b) => b.stage === "pack").length +
       " 批分装中",
-    color: "blue",
+    color: "",
   },
   {
     key: "chart-inspect",
@@ -125,23 +151,25 @@ const kpis = computed(() => [
       "放行环节 " +
       batches.value.filter((b) => b.stage === "qa").length +
       " 批",
-    color: "violet",
+    color: "",
   },
   {
     key: "today",
     title: "今日入库",
     unit: "批",
     n: insights.value ? todayStored.value.length : null,
-    hint: "按首次入库记录",
-    color: "cyan",
+    hint: "按首次入库统计",
+    color: "",
   },
   {
     key: "issues",
     title: "异常待办",
     unit: "项",
     n: batches.value.reduce((v, b) => v + (b.openIssues?.length || 0), 0),
-    hint: "含暂停跟进",
-    color: "gold",
+    hint: batches.value.some((b) => b.openIssues?.length)
+      ? "待批次负责人处理"
+      : "暂无待办",
+    color: "orange",
   },
   {
     key: "attention",
@@ -181,13 +209,27 @@ const displayRows = computed(() => {
         (!product.value || b.productName === product.value) &&
         (!place.value || b.location === place.value) &&
         (!text ||
-          [b.productName, b.batchNo, b.equipment, b.nodeName]
+          [
+            b.productName,
+            b.batchNo,
+            b.equipment,
+            b.nodeName,
+            ...(byBatch.value.get(b.id)?.map((a) => a.equipment) ?? []),
+          ]
             .join(" ")
             .toLowerCase()
             .includes(text)),
     )
-    .sort((a, b) => risk(a) - risk(b));
+    .sort((a, b) => risk(a) - risk(b))
+    .map((batch) => ({ batch, warnings: byBatch.value.get(batch.id) || [] }));
 });
+/** 展开产品方向后继续按最新台账选批，保留执行版本而非静态批次列表。 */
+const line = ref<{ code: string; name: string }>();
+const lineItems = computed(() =>
+  line.value
+    ? routeBatches(batches.value, line.value.code, affected.value)
+    : [],
+);
 const current = computed(() => lookup.value.get(selected.value));
 const route = computed(() =>
   routes.value.find(
@@ -222,16 +264,14 @@ const adjacentSteps = computed(() => {
   const nodes = route.value?.nodes || [];
   const index = nodes.findIndex((n) => n.key === current.value?.nodeKey);
   if (index < 0) return [];
-  return nodes.slice(Math.max(0, index - 1), index + 2).map((n) => ({
-    ...n,
-    label:
-      n.key === current.value?.nodeKey
-        ? "当前工序"
-        : n === nodes[index - 1]
-          ? "上一工序"
-          : "下一工序",
+  return ["上一工序", "当前工序", "下一工序"].map((label, i) => ({
+    label,
+    name: nodes[index + i - 1]?.name || "—",
   }));
 });
+const recent = computed(
+  () => feed.value?.filter((e) => e.batchId === selected.value) || [],
+);
 const records = computed(() =>
   (data.value?.alarms || []).filter((a) =>
     selected.value
@@ -268,6 +308,10 @@ function pick(key: string, label: string) {
     filterKey.value = key;
     filterName.value = label;
   }
+}
+function changeRange(value: 7 | 30) {
+  range.value = value;
+  if (/^chart-(day|started|stored)-/.test(filterKey.value)) clearFilters();
 }
 function switchScene(key: BoardScene) {
   scene.value = key;
@@ -379,11 +423,29 @@ async function fullScreen() {
   }
 }
 /** 用系统内部标识选批，同号不同车间分别查看。 */
-function show(batchId: string | null, alarmId = "") {
+function showLine(code: string, name: string) {
+  line.value = { code, name };
+  selected.value = equipmentAlarm.value = "";
+  openDialog();
+}
+function listLine() {
+  if (!line.value) return;
+  clearFilters();
+  pick("route:" + line.value.code, line.value.name + " · 跟踪中");
+  detail.value = true;
+  modal.value?.close();
+}
+/** 列表内二次打开详情时回到同一对话框的顶部。 */
+function openDialog() {
   stopTour();
+  if (!modal.value?.open) modal.value?.showModal();
+  nextTick(() => modal.value?.scrollTo(0, 0));
+}
+function show(batchId: string | null, alarmId = "") {
+  line.value = undefined;
   selected.value = batchId || "";
   equipmentAlarm.value = alarmId;
-  modal.value?.showModal();
+  openDialog();
 }
 
 function eventAlarm(id: string) {
@@ -416,7 +478,11 @@ function resume() {
   if (document.hidden) stopTour();
   else void refresh();
 }
+function updateFull() {
+  full.value = document.fullscreenElement === screen.value;
+}
 onMounted(() => {
+  document.addEventListener("fullscreenchange", updateFull);
   try {
     dark.value =
       localStorage.getItem("ims.production.screen.theme") !== "light";
@@ -431,6 +497,7 @@ onMounted(() => {
   document.addEventListener("visibilitychange", resume);
 });
 onUnmounted(() => {
+  document.removeEventListener("fullscreenchange", updateFull);
   stopTour();
   clearInterval(clock);
   clearInterval(timer);
@@ -444,241 +511,205 @@ onUnmounted(() => {
   <section
     ref="screen"
     class="production-board"
-    :class="{ day: !dark, expanded: detail }"
+    :class="{ day: !dark, details: detail }"
     @click="stopTour"
   >
-    <header class="board-heading">
-      <div class="board-brand">
+    <header class="heading">
+      <div class="brand">
         <img :src="dark ? brandWhite : brand" alt="BIO-LINK 百林科" />
         <h1>生产经营总览</h1>
-        <span v-if="samples || simulated || previewData" class="sample-note"
+        <span class="demo" v-if="samples || simulated || previewData"
           >{{ previewData ? "离线演示" : "含试用" }} {{ samples }} 批 ·
-          {{ simulated }} 警</span
+          {{ simulated }} 条模拟报警</span
         >
       </div>
-      <div class="views">
-        <button :aria-pressed="!detail" @click="switchDetail(false)">
-          经营总览
-        </button>
-        <button :aria-pressed="detail" @click="switchDetail(true)">
+      <nav class="views segments">
+        <button @click="switchDetail(false)" :aria-pressed="!detail">
+          经营总览</button
+        ><button @click="switchDetail(true)" :aria-pressed="detail">
           生产明细
         </button>
-      </div>
-      <nav aria-label="大屏操作">
+      </nav>
+      <div class="tools">
         <button
           v-if="previewData"
+          class="tour"
           @click="
             switchDetail(false);
             emit('simulate');
           "
         >
-          模拟流转
+          <Icon name="step" />模拟流转
         </button>
         <button
           v-else
-          title="读取最新台账"
+          :title="
+            lastRead
+              ? '上次成功读取 ' + stamp(lastRead) + '，点击立即刷新'
+              : '读取最新台账'
+          "
           class="refresh"
           :class="{ stale: error }"
           :disabled="busy"
           @click="refresh(true)"
         >
-          <i></i
-          >{{
+          <Icon name="reset" />{{
             error
               ? "刷新失败"
               : busy
                 ? "正在读取"
                 : lastRead
-                  ? stamp(lastRead) + " 更新"
+                  ? stamp(lastRead).slice(-5) + " 更新"
                   : "刷新"
           }}
         </button>
-        <button :aria-pressed="touring" @click.stop="toggleTour">
-          {{ touring ? "暂停巡览" : "自动巡览" }}
+        <button class="tour" :aria-pressed="touring" @click.stop="toggleTour">
+          <Icon :name="touring ? 'pause' : 'flow'" />{{
+            touring ? "暂停巡览" : "自动巡览"
+          }}
         </button>
-        <button @click="toggleTheme">
-          <Icon name="sun" :size="15" /> {{ dark ? "浅色" : "深色" }}
+        <button
+          v-if="!previewData"
+          class="single"
+          :title="sound ? '关闭提示音' : '开启提示音'"
+          :aria-label="sound ? '关闭提示音' : '开启提示音'"
+          :aria-pressed="sound"
+          @click="toggleSound"
+        >
+          <Icon :name="sound ? 'sound' : 'mute'" />
         </button>
-        <button v-if="!previewData" :aria-pressed="sound" @click="toggleSound">
-          提示音{{ sound ? "开" : "关" }}
+        <button
+          class="single"
+          :aria-label="dark ? '浅色' : '深色'"
+          :title="dark ? '浅色模式' : '深色模式'"
+          @click="toggleTheme"
+        >
+          <Icon :name="dark ? 'sun' : 'moon'" />
         </button>
-        <button @click="fullScreen">全屏</button>
+        <button
+          class="single"
+          :aria-label="full ? '退出全屏' : '全屏'"
+          :title="full ? '退出全屏' : '全屏'"
+          @click="fullScreen"
+        >
+          <Icon :name="full ? 'min' : 'max'" />
+        </button>
         <a
           v-if="!previewData"
+          class="single"
           href="#/home"
           title="返回工作台"
           aria-label="工作台"
-          ><Icon name="home" :size="16"
+          ><Icon name="home"
         /></a>
-      </nav>
+      </div>
     </header>
     <div
       v-if="error || actionMessage || (data && !insights)"
       class="board-error"
       role="alert"
     >
-      {{ error || actionMessage || "统计暂不可用，已保留生产概览。"
-      }}{{ error && data ? " · 当前保留上次成功读取的记录" : "" }}
-      <button v-if="actionMessage" @click="actionMessage = ''">关闭</button>
+      <span v-if="error"
+        >{{ error
+        }}{{
+          data && lastRead ? " · 保留 " + stamp(lastRead) + " 的记录" : ""
+        }}</span
+      >
+      <span v-else-if="data && !insights">统计暂不可用，已保留生产概览。</span>
+      <span v-if="actionMessage"
+        >{{ actionMessage }}
+        <button @click="actionMessage = ''">关闭</button></span
+      >
     </div>
     <template v-if="data">
-      <div class="metrics">
+      <div class="metrics panel">
         <button
           v-for="m in kpis"
           :key="m.key"
           :data-metric="m.key"
-          :style="{ '--tone': 'var(--f-' + m.color + ')' }"
-          :aria-pressed="filterKey === m.key"
           :disabled="m.n === null"
+          :aria-pressed="filterKey === m.key"
           @click="pick(m.key, m.title)"
         >
           <span>{{ m.title }}</span>
-          <strong :key="m.n ?? 'missing'"
-            >{{ m.n ?? "—" }}<small>{{ m.unit }}</small></strong
-          >
-          <small>{{ m.n === null ? "统计暂不可用" : m.hint }}</small>
-          <ProductionMetricArt
-            v-if="m.key !== 'issues' && m.key !== 'chart-prod'"
-            :kind="
-              m.key === 'today'
-                ? 'stored'
-                : m.key === 'chart-inspect'
-                  ? 'qc'
-                  : m.key
-            "
-          />
-          <svg
-            v-else
-            class="metric-art"
-            viewBox="0 0 100 76"
-            fill="none"
-            stroke="currentColor"
-            stroke-linejoin="round"
-            stroke-width="1.45"
-            aria-hidden="true"
-          >
-            <path
-              d="M6 56l47-19 40 17-47 19zM21 61l46-19M66 64 23 48m14 19 42-18M81 60 39 43"
-              opacity=".3"
-            />
-            <g v-if="m.key === 'issues'">
-              <path
-                d="M29 18h42v41H29zM41 14h18v9H41zM36 32l3 3 6-6m-9 14 3 3 6-6m3-7h16m-16 11h7"
-                fill="var(--f-panel)"
-              />
-              <circle cx="68" cy="51" r="13" fill="var(--f-panel)" />
-              <path d="M68 43v10m0 3v2" stroke-width="3" />
-            </g>
-            <path
-              v-else
-              d="M15 48V29l19 8v-9l19 7v23zM53 58l29-12V32L53 44M82 32l-10-4V12l-9-3v15l-13-4-16 8M34 37l-3-2m34-10 7 3M15 29l24-10 8 3M21 38l6 3v5l-6-3zm12 5 6 3v5l-6-3zm26 3 17-7"
-              fill="var(--f-soft)"
-            />
-          </svg>
+          <div>
+            <b :class="m.n || m.key === 'active' ? m.color : ''">{{
+              m.n ?? "—"
+            }}</b
+            ><span>{{ m.unit }}</span
+            ><small>{{ m.n === null ? "统计暂不可用" : m.hint }}</small>
+          </div>
         </button>
       </div>
-
-      <div class="board-grid">
+      <div class="grid">
         <ProductionBoardCharts
           v-if="!detail"
           :batches="batches"
           :insights="insights"
           :selected="filterKey"
           :now="now"
+          :range="range"
           :analysis="scene === 'analysis'"
+          @range="changeRange"
           @pick="pick"
         />
-        <section v-if="!detail" class="pane main-flow">
-          <header class="pane-title">
-            <h2>
-              {{
-                scene === "quality"
-                  ? "质量与放行"
-                  : scene === "analysis"
-                    ? "生产分析"
-                    : "生产动态流转"
-              }}
-            </h2>
-            <div class="scenes">
-              <button
-                v-for="s in boardScenes"
-                :key="s.key"
-                :aria-pressed="scene === s.key"
-                @click="switchScene(s.key)"
-              >
-                {{ s.label }}
-              </button>
-            </div>
-          </header>
-          <ProductionSceneSummary
-            v-if="scene === 'quality' || scene === 'analysis'"
-            :scene="scene"
-            :batches="batches"
-            :insights="insights"
-            :now="now"
-            @open="show"
-            @pick="pick"
-          />
-          <ProductionFlowMap
-            v-else
-            :batches="batches"
-            :routes="routes"
-            :mode="scene"
-            :selected="filterKey"
-            :affected="affected"
-            @pick="pick"
-            @open="show"
-          />
-        </section>
+        <ProductionFlowMap
+          v-if="!detail"
+          :batches="batches"
+          :routes="routes"
+          :scene="scene"
+          :selected="filterKey"
+          :by-batch="byBatch"
+          :insights="insights"
+          :now="now"
+          :range="range"
+          @scene="switchScene"
+          @pick="pick"
+          @open="show"
+          @route="showLine"
+        />
         <ProductionAlarmFocus
           :alarms="alarms"
           :focus-id="focusId"
+          :stamp="stamp"
           @open="show"
         />
-        <section class="pane progress">
-          <header class="pane-title">
-            <h2>
-              现场批次进度
-              <small
-                >{{ filterName || "全部环节" }} ·
-                {{ displayRows.length }} 批</small
-              >
-            </h2>
-            <div class="filters">
-              <button
-                v-if="filterKey || query || shop || product || place"
-                @click="clearFilters"
-              >
-                清除筛选
-              </button>
-              <input
+        <section class="progress panel">
+          <header class="bar">
+            <h2>现场批次进度</h2>
+            <span class="quiet"
+              >{{ filterName || "全部环节" }} ·
+              {{ displayRows.length }} 批</span
+            >
+            <button v-if="hasFilter" class="link clear" @click="clearFilters">
+              清除筛选
+            </button>
+            <div class="search">
+              <Icon name="search" /><input
                 v-model="query"
                 type="search"
                 placeholder="产品、批号、设备"
                 aria-label="产品、批号、设备"
                 @focus="stopTour"
               />
-              <button v-if="!detail" @click="switchDetail(true)">
-                展开明细 ↗
-              </button>
-              <template v-else-if="!previewData">
-                <a v-if="data.canSubmit" href="#/production">岗位填报</a>
-                <a v-if="data.canManage" href="#/production/admin">批次管理</a>
-              </template>
             </div>
+            <button class="link" @click="switchDetail(!detail)">
+              {{ detail ? "返回总览" : "展开明细" }}
+              <Icon :name="detail ? 'min' : 'expand'" />
+            </button>
           </header>
-          <div v-if="detail" class="filters secondary-filters">
-            <select v-model="shop" aria-label="生产车间">
+          <div v-if="detail" class="filters">
+            <select aria-label="生产车间" v-model="shop">
               <option value="">全部生产车间</option>
               <option v-for="w in workshops" :key="w">{{ w }}</option>
             </select>
-            <select v-model="place" aria-label="当前位置">
+            <select aria-label="当前位置" v-model="place">
               <option value="">全部位置</option>
-              <option v-for="w in locations" :key="w">{{ w }}</option>
+              <option v-for="l in locations" :key="l">{{ l }}</option>
             </select>
-            <select v-model="product" aria-label="产品">
+            <select aria-label="产品" v-model="product">
               <option value="">全部产品</option>
-              <option v-for="w in products" :key="w">{{ w }}</option>
+              <option v-for="p in products" :key="p">{{ p }}</option>
             </select>
             <button
               :aria-pressed="filterKey === 'stored'"
@@ -686,12 +717,21 @@ onUnmounted(() => {
             >
               已正式入库
             </button>
+            <template v-if="!previewData">
+              <a v-if="data.canSubmit" class="link" href="#/production"
+                >岗位填报 <Icon name="expand"
+              /></a>
+              <a v-if="data.canManage" class="link" href="#/production/admin"
+                >批次管理 <Icon name="expand"
+              /></a>
+            </template>
           </div>
-          <div class="board-scroll" ref="rowsPanel">
+          <div ref="rowsPanel" class="scroll table">
             <table>
               <thead>
                 <tr>
-                  <th>产品 / 批号</th>
+                  <th>产品</th>
+                  <th>生产批号</th>
                   <th>原车间 → 当前位置</th>
                   <th>当前工序</th>
                   <th>设备或罐号</th>
@@ -700,32 +740,56 @@ onUnmounted(() => {
                 </tr>
               </thead>
               <tbody>
-                <tr v-for="b in displayRows" :key="b.id" @click="show(b.id)">
+                <tr
+                  v-for="{ batch: b, warnings } in displayRows"
+                  :key="b.id"
+                  @click="show(b.id)"
+                >
+                  <td :title="b.productName">{{ b.productName }}</td>
                   <td>
                     <button
                       class="batch-link"
-                      @click.stop="
-                        stopTour();
-                        show(b.id);
-                      "
+                      @click.stop="show(b.id)"
+                      :title="b.batchNo"
                     >
-                      <b>{{ b.productName }}</b> <small>{{ b.batchNo }}</small>
+                      {{ b.batchNo }}
                     </button>
                   </td>
-                  <td>
-                    <small>{{ b.workshop }} → </small>{{ b.location }}
+                  <td :title="b.location">
+                    {{
+                      b.workshop + " 车间" === b.location
+                        ? b.location
+                        : b.workshop + " → " + b.location
+                    }}
                   </td>
-                  <td>
-                    <b>{{ b.nodeName }}</b>
-                    <small v-if="materialStage(b)">{{
-                      materialStage(b)
-                    }}</small>
-                    <template v-if="b.pickingState === 'PARTIAL'">
-                      <small class="warn" v-for="m in b.materials" :key="m.id"
-                        >{{ m.name }} · 已收 {{ m.received }} / 待交
-                        {{ m.remaining }} {{ m.unit }}</small
+                  <td :title="b.nodeName">
+                    {{ b.nodeName }}
+                    <template
+                      v-if="b.pickingState === 'PARTIAL' && b.materials?.length"
+                    >
+                      <small
+                        v-for="m in b.materials"
+                        :key="m.id"
+                        class="orange"
+                        :title="
+                          m.name +
+                          ' · 已收 ' +
+                          m.received +
+                          ' ' +
+                          m.unit +
+                          ' · 待交 ' +
+                          m.remaining +
+                          ' ' +
+                          m.unit
+                        "
+                        >{{ b.materials.length > 1 ? m.name + " · " : "" }}已收
+                        {{ m.received }} {{ m.unit }} · 待交 {{ m.remaining }}
+                        {{ m.unit }}</small
                       >
                     </template>
+                    <small v-else-if="materialStage(b)">{{
+                      materialStage(b)
+                    }}</small>
                     <small v-if="detail && b.qcResult"
                       >全检 · {{ b.qcResult }}</small
                     >
@@ -747,62 +811,88 @@ onUnmounted(() => {
                   <td>
                     <button
                       v-if="b.openIssues?.length"
-                      class="badge warn"
+                      class="flag orange"
                       @click.stop="show(b.id)"
                     >
                       异常待办 {{ b.openIssues.length }} 项
                     </button>
-                    <span v-if="affected.has(b.id)" class="badge red"
-                      >设备报警</span
+                    <button
+                      v-if="warnings.length"
+                      class="flag red"
+                      @click.stop="show(b.id, warnings[0].id)"
+                      :title="
+                        warnings
+                          .map((a) => a.equipment + ' · ' + displayAlarm(a))
+                          .join('、')
+                      "
+                    >
+                      {{
+                        warnings.length > 1
+                          ? "设备报警 " + warnings.length + " 条"
+                          : batchAlarmLabel(b, warnings[0])
+                      }}
+                    </button>
+                    <span
+                      v-if="b.qcResult?.includes('不合格')"
+                      class="flag orange"
+                      >全检不合格</span
                     >
                     <span
-                      v-if="!b.openIssues?.length && !affected.has(b.id)"
-                      class="badge"
+                      v-else-if="!b.openIssues?.length && !warnings.length"
+                      class="flag"
+                      :class="b.stage === 'stored' ? 'green' : 'quiet'"
                       >{{
                         b.stage === "stored"
                           ? "已入库"
                           : b.pickingState === "PARTIAL"
                             ? "部分交接"
-                            : b.stage === "qa"
-                              ? "放行登记"
-                              : "跟踪中"
+                            : b.nodeKey === "pick" &&
+                                b.pickingState === "CHECKED"
+                              ? "待投产"
+                              : b.stage === "qa"
+                                ? "放行登记"
+                                : "跟踪中"
                       }}</span
                     >
                   </td>
                 </tr>
               </tbody>
             </table>
-            <p v-if="!displayRows.length" class="empty">
-              {{
-                batches.length ? "当前筛选下暂无批次。" : "尚未建立生产批次。"
-              }}
+            <p class="empty" v-if="!displayRows.length">
+              {{ batches.length ? "当前筛选下暂无批次" : "尚未建立生产批次" }}
+              <button v-if="hasFilter" @click="clearFilters" class="link">
+                查看全部
+              </button>
             </p>
           </div>
         </section>
-        <section class="pane timeline">
-          <header class="pane-title">
+        <section class="timeline panel">
+          <header class="bar">
             <h2>生产动态</h2>
-            <small>{{
+            <span class="quiet">{{
               previewData ? "模拟事件" : "全厂 · 每 30 秒刷新"
-            }}</small>
+            }}</span>
           </header>
-          <div class="board-scroll">
+          <div class="scroll">
             <button
               v-for="e in feed"
               :key="e.id"
               class="event"
               :data-kind="e.kind"
+              :title="stamp(e.at) + ' ' + e.label"
               :disabled="!e.canOpen"
               @click="show(e.batchId, e.alarmId)"
-              :title="stamp(e.at) + ' ' + e.label"
             >
               <time>{{ e.shortTime }}</time>
+              <i></i>
               <span
-                >{{ lookup.get(e.batchId || "")?.batchNo || "批号待核对" }} ·
-                {{ e.shortLabel }}</span
+                ><b>{{
+                  lookup.get(e.batchId || "")?.batchNo || "待关联批号"
+                }}</b>
+                <span>{{ e.shortLabel }}</span></span
               >
             </button>
-            <p v-if="!insights?.events.length" class="empty">
+            <p v-if="!feed?.length" class="empty">
               {{ insights ? "暂无生产事件" : "生产动态暂不可用" }}
             </p>
           </div>
@@ -812,115 +902,197 @@ onUnmounted(() => {
     <p v-else-if="!error" role="status">正在读取生产批次…</p>
     <dialog
       ref="modal"
-      aria-label="生产记录详情"
+      aria-labelledby="record-title"
       @click="$event.target === modal && modal?.close()"
     >
-      <article>
-        <header>
-          <h2>
+      <div class="drawer">
+        <header class="bar">
+          <h2 id="record-title">
             {{
-              current
-                ? current.productName + " · " + current.batchNo
-                : "设备报警详情"
+              line
+                ? line.name
+                : current
+                  ? current.productName + " · " + current.batchNo
+                  : "设备报警详情"
             }}
           </h2>
-          <button @click="modal?.close()">关闭</button>
+          <button @click="modal?.close()" aria-label="关闭">
+            <Icon name="close" />
+          </button>
         </header>
-        <template v-if="current">
-          <ol
-            v-if="adjacentSteps.length"
-            class="batch-track"
-            aria-label="本批工序位置"
-          >
-            <li
-              v-for="n in adjacentSteps"
-              :key="n.key"
-              :aria-current="n.key === current.nodeKey ? 'step' : undefined"
+        <template v-if="line">
+          <div class="space summary">
+            <strong>跟踪中 {{ lineItems.length }} 批</strong
+            ><span
+              >车间在产
+              {{ lineItems.filter((b) => b.stage === "prod").length }} 批</span
             >
-              <small>{{ n.label }}</small
-              ><b>{{ n.name }}</b>
-            </li>
-          </ol>
-          <dl>
-            <dt>原生产车间</dt>
-            <dd>{{ current.workshop }}</dd>
-            <dt>当前工序</dt>
-            <dd>{{ current.nodeName }}</dd>
-            <dt>当前所在位置</dt>
-            <dd>{{ current.location }}</dd>
-            <dt>当前工序已停留</dt>
-            <dd>
-              {{
+          </div>
+          <button
+            class="listitem"
+            v-for="b in lineItems"
+            @click="show(b.id)"
+            :key="b.id"
+          >
+            <div>
+              <b>{{ b.batchNo }}</b
+              ><small class="quiet">{{ b.productName }}</small>
+            </div>
+            <span>{{ b.location }}</span
+            ><span>{{ b.nodeName }}</span
+            ><span
+              >{{ displayEquipment(b.equipment)
+              }}<small v-if="b.openIssues?.length" class="orange"
+                >异常待办 {{ b.openIssues.length }} 项</small
+              ><small v-if="affected.has(b.id)" class="red"
+                >关联报警</small
+              ></span
+            ><Icon name="next" />
+          </button>
+          <p class="quiet" v-if="!lineItems.length">暂无跟踪批次</p>
+          <button class="link showall" @click="listLine">
+            在明细中筛选 <Icon name="expand" />
+          </button>
+        </template>
+        <template v-if="current">
+          <div class="summary">
+            <div class="space">
+              <b>{{ current.location }} · {{ current.nodeName }}</b
+              ><strong class="accent">{{
+                current.equipment || "设备未登记"
+              }}</strong>
+            </div>
+            <div class="space quiet">
+              <span>原生产车间 {{ current.workshop }}</span
+              ><span>{{
                 current.stage === "stored"
                   ? "已入库"
-                  : timeInStep(entered.get(current.id), now)
-              }}
-            </dd>
-            <dt>设备或罐号</dt>
-            <dd>{{ current.equipment || "尚未登记" }}</dd>
-            <dt>全检结论</dt>
-            <dd>
-              {{ current.qcResult || "尚未确认"
-              }}{{ current.qcDocumentNo ? " · " + current.qcDocumentNo : "" }}
-            </dd>
-          </dl>
+                  : "当前工序停留 " + timeInStep(entered.get(current.id), now)
+              }}</span>
+            </div>
+            <div v-if="current.currentOwner">
+              当前负责人 · {{ current.currentOwner }}
+            </div>
+          </div>
+          <div
+            class="steps"
+            v-if="adjacentSteps.length"
+            aria-label="本批工序位置"
+          >
+            <template v-for="(n, i) in adjacentSteps" :key="n.label"
+              ><Icon v-if="i" name="arr" />
+              <div
+                :class="{ accent: i === 1 }"
+                :aria-current="i === 1 ? 'step' : undefined"
+              >
+                <small>{{ n.label }}</small
+                ><b>{{ n.name }}</b>
+              </div></template
+            >
+          </div>
+          <div class="space qc">
+            <span>成品全检</span
+            ><b :class="{ orange: current.qcResult?.includes('不合格') }"
+              >{{ current.qcResult || "暂无全检结论"
+              }}{{
+                current.qcDocumentNo ? " · " + current.qcDocumentNo : ""
+              }}</b
+            >
+          </div>
           <section v-if="current.pickingState">
             <h3>物料交接</h3>
             <p>{{ pickLabels[current.pickingState] }}</p>
-            <p v-for="m in current.materials">
-              {{ m.name }} · 计划 {{ m.planned }} {{ m.unit }} · 已收
-              {{ m.received }} {{ m.unit }} ·
-              {{ current.pickingState === "CHECKED" ? "未领" : "待交" }}
-              {{ m.remaining }} {{ m.unit }}
-            </p>
-            <h3>异常待办（{{ current.openIssues?.length || 0 }}）</h3>
-            <p v-for="i in current.openIssues">
-              {{ i.description }} · {{ i.assignee }} ·
-              {{ i.decision || "待处理" }}
+            <div v-for="m in current.materials" :key="m.id" class="material">
+              <div class="space">
+                <b>{{ m.name }} · 计划 {{ m.planned }} {{ m.unit }}</b>
+              </div>
+              <progress
+                v-if="m.planned > 0"
+                :value="m.received"
+                :max="m.planned"
+                :aria-label="m.name + '领料进度'"
+              ></progress>
+              <div class="space">
+                <span
+                  >{{
+                    current.pickingState === "CHECKED" ? "未领" : "仓库待交"
+                  }}
+                  {{ m.remaining }} {{ m.unit }}</span
+                ><span class="accent"
+                  >生产已收 {{ m.received }} {{ m.unit }}</span
+                >
+              </div>
+            </div>
+          </section>
+          <section v-if="current.openIssues?.length">
+            <h3 class="orange">异常待办 {{ current.openIssues.length }} 项</h3>
+            <p v-for="issue in current.openIssues" :key="issue.id">
+              {{ issue.description }} · {{ issue.assignee }} ·
+              {{ issue.decision || "待处理" }}
             </p>
           </section>
-          <details v-if="route" class="journey">
-            <summary>{{ route.name }} · 查看适用节点</summary>
-            <ol>
+          <details v-if="route" :key="current.id">
+            <summary>{{ route.name }} · 查看本批全部工序</summary>
+            <ol class="stepsAll">
               <li
-                v-for="n in route.nodes"
-                :key="n.key"
-                :class="{ 'board-step': n.key === current.nodeKey }"
+                v-for="s in route.nodes"
+                :key="s.key"
+                :class="{ accent: s.key === current.nodeKey }"
               >
-                {{ n.name }}{{ n.key === current.nodeKey ? "（当前）" : "" }}
+                {{ s.name }}{{ s.key === current.nodeKey ? "（当前）" : "" }}
               </li>
             </ol>
-          </details></template
-        >
-        <h3>{{ current ? "关联报警" : "报警记录" }}</h3>
-        <div
-          v-for="a in records"
-          :key="a.id"
-          class="alarm-card"
-          :class="{ highlight: a.id === equipmentAlarm }"
-        >
-          <b
-            >{{ a.sampleAlarm ? "模拟报警 · " : "" }}{{ a.equipment }} ·
-            {{ a.instrument }} · {{ a.active ? "未恢复" : "已恢复" }}</b
+          </details>
+        </template>
+        <section v-if="!line">
+          <h3>{{ current ? "关联报警" : "报警记录" }}</h3>
+          <div
+            class="log"
+            v-for="a in records"
+            :key="a.id"
+            :class="{ outlined: a.id === equipmentAlarm }"
           >
-          <p>
-            {{ a.workshop }} · {{ a.nodeName || "工序待核对" }} ·
-            {{ a.batchNo || "批号待核对" }}
+            <div class="space">
+              <b
+                >{{ a.sampleAlarm ? "模拟报警 · " : "" }}{{ a.equipment }} ·
+                {{ displayAlarm(a) }}</b
+              ><strong :class="a.active ? 'red' : 'green'">{{
+                a.active ? "未恢复" : "已恢复"
+              }}</strong>
+            </div>
+            <p>
+              {{ a.workshop }} · 触发工序 {{ a.nodeName || "工序待核对" }} ·
+              {{ a.batchNo || "待关联批号" }}
+            </p>
+            <p>
+              触发值 {{ a.value }} {{ a.unit }}　{{
+                a.direction === "HIGH" ? "上限" : "下限"
+              }}
+              {{ a.limitValue }} {{ a.unit }}　偏差 {{ alarmDeviation(a) }}
+              {{ a.unit }}
+            </p>
+            <small class="quiet"
+              >{{ stamp(a.occurredAt) }} 触发　{{
+                a.resolvedAt
+                  ? stamp(a.resolvedAt) + " 恢复"
+                  : "持续 " + timeInStep(a.occurredAt, now)
+              }}</small
+            >
+          </div>
+          <p v-if="!records.length" class="quiet">暂无关联报警记录</p>
+        </section>
+        <section v-if="current">
+          <h3>本批近期动态</h3>
+          <div v-for="e in recent" :key="e.id" class="history">
+            <time>{{ stamp(e.at) }}</time
+            >{{ e.label }}
+          </div>
+          <p v-if="!recent.length" class="quiet">
+            {{ insights ? "全厂最近动态中暂无本批记录" : "生产动态暂不可用" }}
           </p>
-          <p>
-            触发 {{ a.value }} {{ a.unit }} /
-            {{ a.direction === "HIGH" ? "上限" : "下限" }} {{ a.limitValue }}
-            {{ a.unit }}
-          </p>
-          <small
-            >{{ stamp(a.occurredAt)
-            }}{{ a.resolvedAt ? " · 恢复 " + stamp(a.resolvedAt) : "" }}</small
-          >
-        </div>
-        <p v-if="!records.length">尚无关联报警记录。</p>
-      </article>
+        </section>
+      </div>
     </dialog>
   </section>
 </template>
-
-<style scoped src="./productionBoard.css"></style>
+<style src="./productionBoard.css"></style>

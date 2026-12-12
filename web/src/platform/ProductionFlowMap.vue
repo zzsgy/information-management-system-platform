@@ -1,685 +1,1143 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import type { ProductionBatch, ProductionRoute } from "./productionApi";
-import { flowKey, flowChanges } from "./productionFlow";
+import type {
+  BoardInsights,
+  ProductionAlarm,
+  ProductionBatch,
+  ProductionRoute,
+} from "./productionApi";
+import {
+  flowChanges,
+  matchesFlowNode,
+  partialHandover,
+} from "./productionFlow";
+import {
+  boardScenes,
+  displayEquipment,
+  routeBatches,
+  timeInStep,
+  type BoardScene,
+} from "./productionBoardView";
+import { boardDay, dailyStats } from "./productionBoardStats";
+import { batchAlarmLabel, isCurrentAlarm } from "./productionBoardAlarms";
+import EquipmentArt from "./ProductionEquipmentArt.vue";
+import Icon from "./ProductionBoardIcon.vue";
 
-/** 父级给定车间与产品范围。地图筛选只联动明细，不改变全图其他分支的数量。 */
+/** 地图使用全厂快照，底部表格的筛选不改变各路线、岗位的总数。 */
 const props = defineProps<{
   batches: ProductionBatch[];
   routes: ProductionRoute[];
-  mode: "all" | "B33" | "B15";
+  scene: BoardScene;
   selected: string;
-  affected: Set<string>;
+  byBatch: Map<string, ProductionAlarm[]>;
+  insights: BoardInsights | null;
+  now: number;
+  range: 7 | 30;
 }>();
 const emit = defineEmits<{
-  pick: [key: string, label: string, ids: string[]];
+  pick: [key: string, label: string];
   open: [id: string];
+  scene: [key: BoardScene];
+  route: [code: string, name: string];
 }>();
-
-// 图形坐标均以 700 × 340 画布为基准。首尾保留共用节点，中段按实际四种模板分线。
-const upstream = [
-  ["instruction", "生产指令", "M6 4h12v17H3V4h3m1-2h7v5H7zM7 12h7m-7 4h5"],
-  ["prepare", "仓库备料", "M2 21V8l10-6 10 6v13h-5V10H7v11H2zm5-7h10m-10 4h10"],
-  [
-    "pick",
-    "生产领料",
-    "M3 2h3l2 14h12m-10-3V5h10v8zM12 20a1.5 1.5 0 1 1-3 0 1.5 1.5 0 1 1 3 0m8 0a1.5 1.5 0 1 1-3 0 1.5 1.5 0 1 1 3 0",
-  ],
+const front = [
+  ["instruction", "生产指令", "doc"],
+  ["prepare", "仓库备料", "store"],
+  ["pick", "生产领料", "cart"],
 ];
-const production = [
-  ["B33_WHITE_V1", "白球", "B33", "mixer"],
-  ["B33_FINISHED_V1", "成品", "B33", "tower"],
-  ["B15_AFFINITY_V1", "亲和产品", "B15", "vessel"],
-  ["B15_HAP_V1", "羟基磷灰石", "B15", "dryer"],
+const end = [
+  ["pack", "B15 分装"],
+  ["quarantine", "仓库待检"],
+  ["qc", "QC 全检"],
+  ["release", "QA 放行"],
+  ["stored", "正式入库"],
 ];
-const downstream = [
-  ["pack", "B15 分装间", "violet"],
-  ["quarantine", "仓库待检区", "gold"],
-  ["qc", "QC 全检", "gold"],
-  ["release", "QA 放行", "blue"],
-  ["stored", "正式入库", "cyan"],
-];
-
-/** 小范围多批次时仍保留每个具体批次的独立选择。 */
-const positions = computed(() => {
-  const groups = new Map<string, ProductionBatch[]>();
-  for (const batch of props.batches) {
-    const key = flowKey(batch);
-    if (!groups.has(key)) groups.set(key, []);
-    groups.get(key)!.push(batch);
-  }
-  function station(key: string, name: string, x: number, y: number) {
-    const items = groups.get(key) || [];
-    const alarm = items.some((b) => props.affected.has(b.id));
-    const issue = items.some((b) => b.openIssues?.length);
-    const state = alarm ? "关联报警" : issue ? "异常待办" : "";
-    const caption = [...new Set(items.map((b) => b.nodeName))].join(" / ");
-    return {
-      key,
-      name,
-      x,
-      y,
-      items,
-      count: items.length,
-      caption,
-      alarm,
-      issue,
-      title: [name, items.length + " 批", state, caption === name ? "" : caption].filter(Boolean).join(" · "),
-    };
-  }
-  const first = upstream.map(([key, name, icon], i) => ({
-    ...station(key, name, 104 + 246 * i, 29),
-    icon,
-  }));
-  const lines = production.map(([key, name, shop, art], i) => ({
-    ...station(key, shop + " " + name, 92 + 172 * i, 160),
-    shop,
-    label: name,
-    art,
-  }));
-  const last = downstream.map(([key, name, tone], i) => ({
-    ...station(key, name, 74 + 138 * i, 300),
-    tone,
-  }));
-  return { first, lines, last };
-});
-
-type Station =
-  | (typeof positions.value.first)[number]
-  | (typeof positions.value.lines)[number]
-  | (typeof positions.value.last)[number];
-function pick(group: Station) {
-  emit(
-    "pick",
-    group.key,
-    group.name,
-    group.items.map((b) => b.id),
-  );
+// 各产品的执行版本可增减工序，工序名称和下一步均取本批路线。
+const lines = [
+  { code: "B33_WHITE_V1", shop: "B33", name: "白球", kind: "white" },
+  { code: "B33_FINISHED_V1", shop: "B33", name: "成品", kind: "finished" },
+  { code: "B15_AFFINITY_V1", shop: "B15", name: "亲和产品", kind: "affinity" },
+  { code: "B15_HAP_V1", shop: "B15", name: "羟基磷灰石", kind: "hap" },
+] as const;
+const heading = {
+  all: "生产动态流转",
+  B33: "B33 车间进度",
+  B15: "B15 车间进度",
+  quality: "质量与放行",
+  analysis: "生产分析",
+};
+const routes = computed(
+  () => new Map(props.routes.map((r) => [r.code, r.nodes])),
+);
+function nextStep(batch: ProductionBatch) {
+  const steps = routes.value.get(batch.executionRoute || batch.routeCode);
+  const index = steps?.findIndex((n) => n.key === batch.nodeKey) ?? -1;
+  return index < 0 ? undefined : steps?.[index + 1]?.name;
 }
-function state(group: Station) {
-  return {
-    chosen: group.key === props.selected,
-    running: group.count > 0,
-    alarm: group.alarm,
-    issue: group.issue,
-    arrival: arrivals.value.some((a) => a.key === group.key),
-  };
+/** 提示标签只缩短公共节点，生产段始终保留该批工序名。 */
+function stageName(b: ProductionBatch) {
+  switch (b.nodeKey) {
+    case "quarantine":
+      return "待检区接收";
+    case "qc":
+      return "QC 全检";
+    case "fill":
+      return b.nodeName.replace("浆料分装及贴签", "浆料分装");
+    case "pick":
+      return b.pickingState === "CHECKED" ? "待投产" : b.nodeName;
+    default:
+      return b.nodeName;
+  }
+}
+function compactNo(b: ProductionBatch) {
+  return b.isSample ? b.batchNo.replace(/^试用-/, "") : b.batchNo;
 }
 
-/** 拍平快照保留上一次节点，兼容离线演示原地更新批次。移动标签只对应已登记的变更。 */
-const arrivals = ref<{ id: string; key: string; path: string; label: string }[]>([]);
-// 切换巡览页面时不重放之前的转序。
-watch(
-  () => props.mode,
-  () => {
-    arrivals.value = [];
-  },
-);
-watch(
-  () =>
-    props.batches.map(({ id, stage, nodeName, nodeKey, batchNo, routeCode }) => ({
-      id,
-      stage,
-      nodeName,
-      nodeKey,
-      batchNo,
-      routeCode,
-    })),
-  (next, previous) => {
-    if (props.mode !== "all") return;
-    const { first, lines, last } = positions.value;
-    const stations = [...first, ...lines, ...last];
-    const changes = flowChanges(previous, next);
-    const moves: typeof arrivals.value = [];
-    for (const { from, to, batch } of changes) {
-      const start = stations.find((s) => s.key === from);
-      const end = stations.find((s) => s.key === to);
-      if (!start || !end || moves.some((move) => move.key === to)) continue;
-      // 溶糖→乳化等同一分线内的操作只在本卡片里下移，避免误解为跨线转运。
-      const path =
-        from === to
-          ? "M" + end.x + " " + (end.y - 21) + "v45"
-          : "M" +
-            start.x +
-            " " +
-            start.y +
-            (start.y === end.y ? "" : "V" + (end.y === 160 ? 67 : 251)) +
-            "H" +
-            end.x +
-            "V" +
-            end.y;
-      moves.push({
-        id: batch.id + batch.nodeKey,
-        key: to,
-        path,
-        label: from === to ? batch.batchNo + " · " + batch.nodeName : batch.batchNo,
-      });
-    }
-    arrivals.value = moves;
-  },
-);
-
-/** 使用各批建批时的工序版本；车间页按原路线保留跨车间移交、待检和待放行中的批次。 */
-const workshop = computed(() => {
-  const routes = new Map(props.routes.map((r) => [r.code, r]));
-  return positions.value.lines
-    .filter((line) => line.shop === props.mode)
-    .map((line) => {
-      const batches = props.batches
-        .filter((b) => b.routeCode === line.key && b.stage !== "stored")
-        .map((batch) => {
-          const route = routes.get(batch.executionRoute || batch.routeCode);
-          const steps = route?.nodes || [];
-          const index = steps.findIndex((s) => s.key === batch.nodeKey);
-          return { batch, next: index >= 0 ? steps[index + 1]?.name : "" };
+// 历史工序仍未恢复的报警只标记批次，不能标红转序后的新设备。
+function currentEquipmentAlert(b: ProductionBatch) {
+  return props.byBatch.get(b.id)?.some((a) => isCurrentAlarm(b, a));
+}
+function status(b: ProductionBatch) {
+  const alarm = props.byBatch.get(b.id)?.[0];
+  return [
+    b.openIssues?.length ? "异常待办" : "",
+    alarm ? batchAlarmLabel(b, alarm) : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+const workshops = computed(() => {
+  const affected = new Set(props.byBatch.keys());
+  return ["B33", "B15"]
+    .filter((shop) => props.scene === "all" || shop === props.scene)
+    .map((shop) => {
+      const groups = lines
+        .filter((g) => g.shop === shop)
+        .map((g) => {
+          const items = routeBatches(props.batches, g.code, affected);
+          return {
+            ...g,
+            items,
+            prod: items.filter((b) => b.stage === "prod").length,
+          };
         });
-      return { ...line, batches };
+      return { shop, groups, prod: groups.reduce((n, g) => n + g.prod, 0) };
     });
 });
+/** 岗位数量与下方筛选共用同一规则，分次领用在仓库待交和生产已收同时可见。 */
+function stations(nodes: string[][]) {
+  return nodes.map(([key, label, icon]) => {
+    const items = props.batches.filter((b) => matchesFlowNode(b, key));
+    return {
+      key,
+      label,
+      icon,
+      items,
+      issue: items.some((b) => b.openIssues?.length),
+      alarm: items.some((b) => props.byBatch.has(b.id)),
+    };
+  });
+}
+const upstream = computed(() => stations(front));
+const downstream = computed(() => stations(end));
+const quality = computed(() =>
+  downstream.value.filter((n) =>
+    ["quarantine", "qc", "release"].includes(n.key),
+  ),
+);
+const partials = computed(() => props.batches.filter(partialHandover));
+// 同时存在备料中或已签字的其他批次时，用环节名概括总数，分次状态在交接行单列。
+function stationLabel(n: (typeof upstream.value)[number]) {
+  if (partials.value.length && n.items.length === partials.value.length) {
+    if (n.key === "prepare") return "仓库待交";
+    if (n.key === "pick") return "生产已收";
+  }
+  return n.label;
+}
+const handover = computed(() => {
+  const batch = partials.value[0];
+  if (!batch) return null;
+  // 多项物料分别核对各自数量，不把千克、升和件数合并。
+  const materials = batch.materials || [];
+  return {
+    batch,
+    material: materials.length === 1 ? materials[0] : null,
+    remaining: materials.filter((m) => m.remaining > 0).length,
+    received: materials.filter((m) => m.received > 0).length,
+  };
+});
+const entered = computed(
+  () => new Map(props.insights?.entered.map((e) => [e.batchId, e.at])),
+);
+/** 停留时间含正常工艺耗时，未记录进入时间的批次不参与排序。 */
+const longest = computed(() =>
+  props.batches
+    .filter((b) => b.stage !== "stored" && entered.value.has(b.id))
+    .sort(
+      (a, b) =>
+        Date.parse(entered.value.get(a.id)!) -
+        Date.parse(entered.value.get(b.id)!),
+    )
+    .slice(0, 8),
+);
+const totals = computed(() => {
+  const days = dailyStats(
+    props.batches,
+    props.insights?.days || [],
+    boardDay(props.now),
+    props.range,
+  );
+  return (["started", "stored"] as const).map((key) => ({
+    key: "chart-" + key + "-" + props.range,
+    label: "近 " + props.range + " 天" + (key === "started" ? "投产" : "入库"),
+    count: days.reduce((n, d) => n + d[key].length, 0),
+  }));
+});
+
+/** 仅标出两次全厂快照间同批号的实际转序。离开总览立即清理动画，巡览返回不重播。 */
+const moves = ref<ReturnType<typeof flowChanges>>([]);
+watch(
+  () =>
+    props.scene === "all"
+      ? props.batches.map(
+          ({ id, stage, nodeKey, nodeName, batchNo, routeCode }) => ({
+            id,
+            stage,
+            nodeKey,
+            nodeName,
+            batchNo,
+            routeCode,
+          }),
+        )
+      : [],
+  (next, previous, onCleanup) => {
+    moves.value = flowChanges(previous, next);
+    if (!moves.value.length) return;
+    const clear = setTimeout(() => (moves.value = []), 3500);
+    onCleanup(() => clearTimeout(clear));
+  },
+);
+const movingTo = (key: string) => moves.value.some((m) => m.to === key);
 </script>
 
 <template>
-  <div class="flow-art">
-    <svg v-if="mode === 'all'" class="network" viewBox="0 0 700 340" aria-label="生产主线，按节点查看批次">
-      <defs>
-        <linearGradient id="pf-metal">
-          <stop stop-color="currentColor" stop-opacity=".4" />
-          <stop offset=".25" stop-color="currentColor" stop-opacity=".11" />
-          <stop offset=".68" stop-color="currentColor" stop-opacity=".25" />
-          <stop offset="1" stop-color="currentColor" stop-opacity=".05" />
-        </linearGradient>
-        <linearGradient
-          v-for="tone in ['cyan', 'blue']"
-          :id="'pf-lit-' + tone"
-          :key="tone"
-          :style="{ color: 'var(--f-' + tone + ')' }"
-          x2="0"
-          y2="1"
+  <section class="panel mainflow">
+    <header class="bar">
+      <h2>{{ heading[scene] }}</h2>
+      <div class="segments">
+        <button
+          v-for="s in boardScenes"
+          :key="s.key"
+          @click="emit('scene', s.key)"
+          :aria-pressed="s.key === scene"
         >
-          <stop stop-color="currentColor" stop-opacity=".13" />
-          <stop offset="1" stop-color="currentColor" stop-opacity=".01" />
-        </linearGradient>
-        <!-- 设备轮廓用于识别路线，未接入液位或实际运行状态。 -->
-        <g id="pf-mixer">
-          <path d="M23 63v11h5v-8m27 0v8h5v-11M36 17V5h12v12m-10-3h8m-8-4h8M28 19V9H16v8M55 19v-7h12v-6" />
-          <path fill="url(#pf-metal)" d="M18 24c0-13 48-13 48 0v34c0 13-48 13-48 0z" />
-          <ellipse cx="42" cy="24" rx="24" ry="8" />
-          <path
-            d="M18 28c0 11 48 11 48 0M18 54c0 12 48 12 48 0M23 34v21m36-21v21M42 18v34m-12-4 12 4 12-4M14 34h4m-4 6h4m-4 6h4M66 38h6v17h-6M42 68v4"
-          />
-        </g>
-        <g id="pf-tower">
-          <path
-            fill="url(#pf-metal)"
-            d="M27 14c0-8 30-8 30 0v50c0 8-30 8-30 0zM10 45c0-5 13-5 13 0v19c0 6-13 6-13 0zM61 45c0-5 13-5 13 0v19c0 6-13 6-13 0z"
-          />
-          <path
-            d="M34 10V5h16v5m-23 4c0 8 30 8 30 0M27 29c0 8 30 8 30 0M27 33c0 8 30 8 30 0M27 50c0 8 30 8 30 0M27 54c0 8 30 8 30 0M32 69v5h5v-4m10 0v4h5v-5M16 42V25h11m30 0h10v17M10 45q6 6 13 0m38 0q6 6 13 0M33 21v8m0 9v12m0 8v6"
-          />
-        </g>
-        <g id="pf-vessel">
-          <path fill="url(#pf-metal)" d="M20 30a22 16 0 0 1 44 0v21c0 22-44 22-44 0z" />
-          <path
-            d="M17 30q24 12 50 0v4q-25 12-50 0zM17 48q24 12 50 0v4q-25 12-50 0zM25 62v11h5v-8m24 0v8h5V62M36 15V6h12v9M42 15v36m-9-7 9 4 9-4M42 67v5M20 41H9V13h17v6M64 40h9V18H59M68 13h10"
-          />
-          <circle cx="73" cy="13" r="4" />
-          <path d="M73 13l2-2M25 27q1-6 7-8" />
-        </g>
-        <g id="pf-dryer">
-          <path
-            fill="url(#pf-metal)"
-            d="M12 20c0-10 42-10 42 0v20L36 67h-6L12 40zM61 31c0-6 14-6 14 0v18l-7 11-7-11z"
-          />
-          <path
-            d="M12 20c0 10 42 10 42 0m-42 20c0 10 42 10 42 0M20 28v12m3 7 9 16M18 49v24h5V57m20 0v16h5V49m-18 18v5h6v-5M12 28H6V7h31v6M54 28h6V17h8v11m0 32v10H51V38m10-6q7 5 14 0M26 14V9h14v5"
-          />
-        </g>
-      </defs>
-      <g class="feed">
-        <path
-          d="M198 29H256M444 29H502M596 50V60Q596 67 589 67H100Q92 67 92 75V86M264 67V86M436 67V86M596 67Q608 67 608 79V86"
-        />
-        <path
-          d="M92 232V244Q92 251 99 251H600Q608 251 608 243V232M264 232V251M436 232V251M99 251H82Q74 251 74 259V269"
-        />
-        <path v-for="x in [131, 269, 407, 545]" :key="x" :d="'M' + x + ' 300h24'" />
-        <path class="arrow" v-for="x in [256, 502]" :key="x" :d="'M' + x + ' 29l-8-4v8z'" />
-        <path class="arrow" v-for="x in [92, 264, 436, 608]" :key="x" :d="'M' + x + ' 86l-4-7h8z'" />
-        <path
-          class="arrow"
-          d="M74 269l-4-7h8zM492 67l8-4v8zM339 251l8-4v8zM155 300l-7-4v8zM293 300l-7-4v8zM431 300l-7-4v8zM569 300l-7-4v8z"
-        />
-      </g>
-      <g
-        v-for="station in positions.first"
-        :key="station.key"
-        class="station start"
-        :class="state(station)"
-        :transform="'translate(' + station.x + ' 29)'"
-        role="button"
-        tabindex="0"
-        :aria-label="station.title"
-        :aria-pressed="selected === station.key"
-        @click="pick(station)"
-        @keydown.enter.prevent="pick(station)"
-        @keydown.space.prevent="pick(station)"
-      >
-        <title>{{ station.title }}</title>
-        <rect class="plate" x="-94" y="-21" width="188" height="42" rx="9" />
-        <path class="glyph" transform="translate(-78 -12)" :d="station.icon" />
-        <text x="-44" y="5">{{ station.name }}</text>
-        <text
-          class="amount"
-          :style="{ fontSize: station.count > 999 ? '15px' : '22px' }"
-          x="74"
-          y="7"
-          text-anchor="end"
-        >
-          {{ station.count }}
-        </text>
-        <circle class="lamp" cx="85" cy="-14" r="3" />
-      </g>
-      <g
-        v-for="line in positions.lines"
-        :key="line.key"
-        :transform="'translate(' + line.x + ' 160)'"
-        :class="[state(line), line.shop]"
-        class="station route"
-        role="button"
-        tabindex="0"
-        :aria-label="line.title"
-        :aria-pressed="selected === line.key"
-        @click="pick(line)"
-        @keydown.enter.prevent="pick(line)"
-        @keydown.space.prevent="pick(line)"
-      >
-        <title>{{ line.title }}</title>
-        <rect class="plate" x="-82" y="-72" width="164" height="144" rx="10" />
-        <rect
-          :fill="line.shop === 'B33' ? 'url(#pf-lit-cyan)' : 'url(#pf-lit-blue)'"
-          x="-81"
-          y="-71"
-          width="162"
-          height="142"
-          rx="10"
-        />
-        <path d="M-68-71h30" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" />
-        <text class="shop" x="-68" y="-47">{{ line.shop }}</text>
-        <text x="-27" y="-47">{{ line.label }}</text>
-        <circle v-if="line.alarm || line.issue" class="lamp" cx="70" cy="-59" r="4" />
-        <g class="glyph machine" transform="translate(-78 -40)">
-          <ellipse cx="42" cy="71" rx="38" ry="11" fill="url(#pf-metal)" opacity=".4" />
-          <ellipse cx="42" cy="71" rx="41" ry="14" stroke-dasharray="38 8 4 7" class="halo" />
-          <use :href="'#pf-' + line.art" />
-        </g>
-        <text class="quantity" :style="{ fontSize: line.count > 999 ? '22px' : '32px' }" x="42" y="-4">
-          {{ line.count }}
-        </text>
-        <text class="unit" x="42" y="19">在产批次</text>
-        <text class="summary" text-anchor="middle" y="60">
-          {{ line.caption.length > 10 ? line.caption.slice(0, 9) + "…" : line.caption || "暂无在产" }}
-        </text>
-      </g>
-      <g
-        v-for="station in positions.last"
-        :key="station.key"
-        :transform="'translate(' + station.x + ' 300)'"
-        class="station final"
-        :class="state(station)"
-        :style="{ '--tone': 'var(--f-' + station.tone + ')' }"
-        role="button"
-        tabindex="0"
-        :aria-label="station.title"
-        :aria-pressed="selected === station.key"
-        @click="pick(station)"
-        @keydown.enter.prevent="pick(station)"
-        @keydown.space.prevent="pick(station)"
-      >
-        <title>{{ station.title }}</title>
-        <rect class="plate" x="-57" y="-30" width="114" height="60" rx="9" />
-        <text text-anchor="middle" y="-7">{{ station.name }}</text>
-        <text
-          class="amount"
-          text-anchor="middle"
-          y="18"
-          :style="{ fontSize: station.count > 99999 ? '16px' : '22px' }"
-        >
-          {{ station.count }}
-          <tspan dx="3" class="unit">批</tspan>
-        </text>
-        <circle class="lamp" cx="49" cy="-22" r="3" />
-      </g>
-      <g
-        v-for="move in arrivals"
-        :key="move.id + move.path"
-        class="parcel"
-        :style="{ offsetPath: 'path(&quot;' + move.path + '&quot;)' }"
-        aria-hidden="true"
-      >
-        <rect x="-75" y="-14" width="150" height="28" rx="13" />
-        <text text-anchor="middle" :style="{ fontSize: move.label.length > 11 ? '11px' : '13px' }" y="5">
-          {{ move.label.length > 14 ? move.label.slice(0, 5) + "…" + move.label.slice(-7) : move.label }}
-        </text>
-      </g>
-    </svg>
-    <div v-else class="workshops">
-      <div v-for="line in workshop" :key="line.key" :class="line.shop" class="workshop">
-        <div class="heading">
-          <strong>{{ line.name }}</strong
-          ><span>跟踪中 {{ line.batches.length }} 批</span>
-        </div>
-        <div class="jobs">
+          {{ s.label }}
+        </button>
+      </div>
+    </header>
+    <div
+      class="map"
+      v-if="scene === 'all'"
+      aria-label="生产主线，按节点查看批次"
+    >
+      <div class="ends entry">
+        <template v-for="(n, i) in upstream" :key="n.key">
+          <Icon v-if="i" name="arr" :class="{ passing: movingTo(n.key) }" />
           <button
-            v-for="{ batch: b, next } in line.batches"
-            :key="b.id"
-            class="job"
-            @click="emit('open', b.id)"
+            :class="{ chosen: selected === n.key, moving: movingTo(n.key) }"
+            :aria-pressed="selected === n.key"
+            :title="
+              handover && n.key !== 'instruction'
+                ? n.label + '含分次交接 ' + partials.length + ' 批'
+                : n.label
+            "
+            @click="emit('pick', n.key, n.label)"
           >
-            <span class="row"
-              ><b>{{ b.batchNo }}</b
-              ><span v-if="affected.has(b.id)" class="warn">关联报警</span
-              ><span v-else-if="b.openIssues?.length" class="pending">异常待办</span></span
-            >
-            <span class="row"
-              ><small>{{ b.productName }}</small></span
-            ><span class="row"
-              ><b class="here">{{ b.nodeName }}</b
-              ><small v-if="next">→ {{ next }}</small></span
-            >
-            <span class="row"
-              ><small>{{ b.location }}</small
-              ><span v-if="b.equipment">{{ b.equipment }}</span></span
+            <Icon :name="n.icon" />{{ stationLabel(n) }}
+            <b
+              :class="{
+                red: n.alarm,
+                orange: !n.alarm && (n.issue || (handover && i === 1)),
+              }"
+              >{{ n.items.length }}</b
             >
           </button>
-          <p v-if="!line.batches.length">当前没有跟踪中的批次</p>
+        </template>
+      </div>
+      <div class="rail" :class="{ split: handover }">
+        <svg
+          viewBox="0 0 1000 40"
+          preserveAspectRatio="none"
+          aria-hidden="true"
+        >
+          <path
+            d="M845 0 V7 Q845 12 839 12 H256 Q250 12 250 18 V39 M750 12 V39"
+          />
+          <path d="m245 31 5 7 5-7m490 0 5 7 5-7" />
+        </svg>
+        <button
+          v-if="handover"
+          @click="emit('open', handover.batch.id)"
+          class="handover"
+          :class="{ flash: movingTo('pick') }"
+          :title="
+            handover.batch.batchNo +
+            ' · ' +
+            (handover.material?.name || '查看分项交接')
+          "
+        >
+          <strong>{{ handover.batch.batchNo }}</strong>
+          <template v-if="handover.material">
+            <span
+              >仓库待交 {{ handover.material.remaining }}
+              {{ handover.material.unit }}</span
+            >
+            <i
+              ><i
+                :style="{
+                  transform:
+                    'scaleX(' +
+                    handover.material.received / handover.material.planned +
+                    ')',
+                }"
+              ></i
+            ></i>
+            <span
+              >生产已收 {{ handover.material.received }}
+              {{ handover.material.unit }}</span
+            >
+          </template>
+          <template v-else
+            ><span>仓库待交 {{ handover.remaining }} 项</span
+            ><span>生产已收 {{ handover.received }} 项</span></template
+          >
+        </button>
+        <button
+          v-if="partials.length > 1"
+          class="more"
+          @click="emit('pick', 'partial', '分次领料')"
+        >
+          共 {{ partials.length }} 批 <Icon name="next" />
+        </button>
+      </div>
+      <div class="branches">
+        <div class="branch" v-for="w in workshops" :key="w.shop">
+          <header>
+            <b>{{ w.shop }} 车间</b
+            ><span>{{ w.prod ? "在产 " + w.prod + " 批" : "暂无在产" }}</span>
+          </header>
+          <article
+            v-for="g in w.groups"
+            :key="g.code"
+            :class="{
+              live: g.prod,
+              moving: movingTo(g.code),
+              chosen: selected === g.code || selected === 'route:' + g.code,
+            }"
+          >
+            <button
+              class="art"
+              :title="'筛选' + g.name + '在产批次 · ' + g.prod + ' 批'"
+              :aria-label="g.name + '在产 ' + g.prod + ' 批'"
+              :aria-pressed="selected === g.code"
+              @click="emit('pick', g.code, g.shop + ' ' + g.name + '在产')"
+            >
+              <EquipmentArt :kind="g.kind" />
+            </button>
+            <div class="info">
+              <button class="lineHead" @click="emit('route', g.code, g.name)">
+                <b>{{ g.name }}</b
+                ><span>{{ g.items.length }} 批跟踪中 <Icon name="next" /></span>
+              </button>
+              <button
+                class="batch"
+                v-for="b in g.items.slice(0, 2)"
+                :key="b.id"
+                @click="emit('open', b.id)"
+                :class="{ changed: moves.some((m) => m.batch.id === b.id) }"
+                :title="
+                  [
+                    b.productName,
+                    b.batchNo,
+                    b.nodeName,
+                    b.location,
+                    b.equipment,
+                    status(b),
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')
+                "
+              >
+                <strong :class="{ long: compactNo(b).length >= 9 }">
+                  <i
+                    :class="
+                      b.openIssues?.length
+                        ? 'orange'
+                        : byBatch.has(b.id)
+                          ? 'red'
+                          : b.stage === 'prod'
+                            ? 'accent'
+                            : ''
+                    "
+                  ></i>
+                  <small v-if="b.isSample">试</small>
+                  <!-- 批号过长时仍保留末四位，避免相同前缀的批次被截成同一个编号。 -->
+                  <span class="number"
+                    ><span>{{ compactNo(b).slice(0, -4) }}</span
+                    >{{ compactNo(b).slice(-4) }}</span
+                  >
+                </strong>
+                <span :class="{ accent: b.stage === 'prod' }">{{
+                  stageName(b)
+                }}</span>
+                <em :class="{ red: currentEquipmentAlert(b) }">{{
+                  displayEquipment(b.equipment)
+                }}</em>
+              </button>
+              <span v-if="!g.items.length" class="quiet">暂无跟踪批次</span>
+            </div>
+          </article>
         </div>
       </div>
+      <div class="rail lower">
+        <svg
+          viewBox="0 0 1000 40"
+          preserveAspectRatio="none"
+          aria-hidden="true"
+        >
+          <path d="M250 0v20 M750 0v15q0 5-5 5H95q-5 0-5 5v14m-5-8 5 7 5-7" />
+        </svg>
+        <span v-if="!moves.length" class="mergeNote">统一转入 B15 分装间</span>
+        <button
+          v-else
+          class="flight"
+          :key="moves[0].batch.id + moves[0].batch.nodeKey"
+          @click="emit('open', moves[0].batch.id)"
+        >
+          {{ moves[0].batch.batchNo }} → {{ moves[0].batch.nodeName }}
+          {{ moves.length > 1 ? " · 共 " + moves.length + " 批转序" : "" }}
+        </button>
+      </div>
+      <div class="ends exit">
+        <template v-for="(n, i) in downstream" :key="n.key">
+          <Icon v-if="i" name="arr" :class="{ passing: movingTo(n.key) }" />
+          <button
+            @click="emit('pick', n.key, n.label)"
+            :aria-pressed="selected === n.key"
+            :class="{ chosen: selected === n.key, moving: movingTo(n.key) }"
+          >
+            {{ n.label }}
+            <b :class="{ red: n.alarm, orange: n.issue && !n.alarm }">{{
+              n.items.length
+            }}</b>
+          </button>
+        </template>
+      </div>
     </div>
-  </div>
+    <div
+      class="alt sceneShop scroll"
+      v-else-if="scene === 'B33' || scene === 'B15'"
+    >
+      <div class="linecol" v-for="g in workshops[0].groups" :key="g.code">
+        <button class="lineHead" @click="emit('route', g.code, g.name)">
+          <b>{{ g.name }}</b
+          ><span>跟踪中 {{ g.items.length }} 批 <Icon name="next" /></span>
+        </button>
+        <button
+          v-for="b in g.items"
+          :key="b.id"
+          @click="emit('open', b.id)"
+          class="rec"
+        >
+          <div>
+            <b>{{ b.batchNo }}</b
+            ><span
+              :class="
+                byBatch.has(b.id)
+                  ? 'red'
+                  : b.openIssues?.length
+                    ? 'orange'
+                    : 'quiet'
+              "
+              >{{ status(b) || timeInStep(entered.get(b.id), now) }}</span
+            >
+          </div>
+          <div>{{ b.productName }}</div>
+          <div>
+            <strong>{{ b.nodeName }}</strong
+            ><span>{{ b.equipment || "—" }} · {{ b.location }}</span>
+          </div>
+          <div class="quiet">下一节点　{{ nextStep(b) || "—" }}</div>
+        </button>
+        <p class="quiet" v-if="!g.items.length">当前没有跟踪中的批次</p>
+      </div>
+    </div>
+    <div class="alt quality scroll" v-else-if="scene === 'quality'">
+      <div class="linecol" v-for="n in quality" :key="n.key">
+        <button class="lineHead" @click="emit('pick', n.key, n.label)">
+          <b>{{ n.key === "release" ? "QA 放行登记" : n.label }}</b
+          ><span>{{ n.items.length }} 批 <Icon name="next" /></span>
+        </button>
+        <button
+          class="rec"
+          v-for="b in n.items"
+          :key="b.id"
+          @click="emit('open', b.id)"
+        >
+          <b>{{ b.batchNo }}</b>
+          <div class="quiet">{{ b.productName }}</div>
+          <div :class="{ red: b.qcResult?.includes('不合格') }">
+            {{ b.qcResult || "暂无全检结论" }}
+          </div>
+          <div class="quiet">停留 {{ timeInStep(entered.get(b.id), now) }}</div>
+        </button>
+        <p class="quiet" v-if="!n.items.length">暂无批次</p>
+      </div>
+    </div>
+    <div class="alt analysis scroll" v-else-if="insights">
+      <div class="sums">
+        <button
+          v-for="item in totals"
+          :key="item.key"
+          @click="emit('pick', item.key, item.label)"
+        >
+          {{ item.label }} <b>{{ item.count }} 批</b><Icon name="next" />
+        </button>
+      </div>
+      <h3>
+        当前工序停留较长的批次 <small class="quiet">含正常工艺用时</small>
+      </h3>
+      <button
+        v-for="b in longest"
+        :key="b.id"
+        class="rank"
+        @click="emit('open', b.id)"
+      >
+        <b>{{ b.batchNo }}</b
+        ><span>{{ b.productName }}</span
+        ><span>{{ b.nodeName }} · {{ b.location }}</span
+        ><b>{{ timeInStep(entered.get(b.id), now) }}</b>
+      </button>
+      <p class="quiet" v-if="!longest.length">暂无在途批次的工序时间记录</p>
+    </div>
+    <p v-else class="quiet">生产统计暂不可用</p>
+  </section>
 </template>
-
 <style scoped>
-.flow-art {
-  position: relative;
-  width: 100%;
-  height: 100%;
+.mainflow {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
   min-height: 0;
-  overflow: auto;
-  color: var(--f-ink);
-  background:
-    radial-gradient(color-mix(in srgb, var(--f-muted) 18%, transparent) 0.65px, transparent 0.9px) center / 13px
-      13px,
-    radial-gradient(ellipse at 45% 50%, color-mix(in srgb, var(--f-cyan) 6%, transparent), transparent 70%);
+  padding: 0 var(--p) var(--p);
 }
-.network {
+.bar {
+  height: 3.5rem;
+  flex: none;
+}
+.map {
+  display: grid;
+  flex: 1;
+  min-height: 0;
+  grid-template-rows: 2.6rem 9% minmax(0, 1fr) 8% 2.75rem;
+  position: relative;
+}
+.ends {
+  display: flex;
+  gap: 0.42rem;
+  align-items: center;
+}
+.ends > svg {
+  color: var(--muted);
+  width: 1.1rem;
+}
+.ends button {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.65rem;
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+  font-size: 1.02rem;
+  height: 100%;
+  white-space: nowrap;
+  color: var(--sub);
+}
+.ends button :deep(svg) {
+  color: var(--muted);
+}
+.ends b {
+  font-size: 1.36rem;
+  font-weight: 600;
+  color: var(--text);
+}
+.ends button:hover,
+.ends button.chosen,
+article.chosen {
+  border-color: var(--accent);
+  background: var(--soft);
+}
+.rail {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.rail > svg {
+  height: 100%;
+  width: 100%;
+  position: absolute;
+  top: 0;
+  left: 0;
+  fill: none;
+  stroke: var(--wire);
+  stroke-width: 1.5px;
+}
+.rail > svg path {
+  vector-effect: non-scaling-stroke;
+}
+.rail span.mergeNote {
+  position: relative;
+  padding-inline: 0.75rem;
+  font-size: 0.86rem;
+  color: var(--sub);
+  background: var(--panel);
+}
+.handover,
+.flight {
+  position: relative;
+  display: flex;
+  font-size: 0.92rem;
+  gap: 0.72rem;
+  align-items: center;
+  background: var(--panel);
+  padding: 0 0.75rem;
+  color: var(--orange);
+  font-weight: 500;
+  white-space: nowrap;
+  z-index: 1;
+  line-height: 1.4;
+}
+.handover > i {
+  display: block;
+  width: 5rem;
+  height: 5px;
+  border-radius: 6px;
+  background: var(--line);
+  overflow: hidden;
+}
+.handover > i > i {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+  transform-origin: left;
+  transition: transform 0.6s;
+}
+.handover span:last-child,
+.flight {
+  color: var(--accent);
+}
+.branches {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--p);
+  min-height: 0;
+}
+.branch {
+  display: grid;
+  grid-template-rows: 1.7rem minmax(0, 1fr) minmax(0, 1fr);
+  gap: 0.5rem;
+  min-width: 0;
+}
+.branch > header {
+  display: flex;
+  align-items: center;
+  gap: 0.8rem;
+}
+.branch > header b {
+  font-size: 1.18rem;
+  font-weight: 620;
+}
+.branch > header span {
+  color: var(--sub);
+  font-size: 0.9rem;
+}
+.branch > header::after {
+  content: "";
+  background: var(--line);
+  height: 1px;
+  flex: 1;
+}
+article {
+  display: flex;
+  min-height: 0;
+  background: var(--route);
+  border-radius: 0.65rem;
+  border: 1px solid var(--line);
+  align-items: stretch;
+  padding: 0.35rem 0.7rem 0.35rem 0.35rem;
+  gap: 0.5rem;
+  position: relative;
+  min-width: 0;
+}
+article.live {
+  border-color: var(--borderOn);
+  background: var(--soft);
+}
+.art {
+  width: 21%;
+  max-width: 7.5rem;
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  min-height: 0;
+  min-width: 0;
+  opacity: 0.78;
+}
+.live .art,
+.art:hover {
+  opacity: 1;
+}
+.art :deep(svg) {
+  display: block;
   width: 100%;
   height: 100%;
-  min-width: 540px;
+  max-height: 7.6rem;
+}
+.info {
+  flex: 1;
+  display: grid;
+  grid-template-rows: repeat(3, minmax(0, 1fr));
+  min-width: 0;
+  align-items: stretch;
+}
+.lineHead,
+.lineHead span,
+.batch,
+.batch strong {
+  display: flex;
+  align-items: center;
+}
+.lineHead {
+  width: 100%;
+  gap: 0.3rem;
+  justify-content: space-between;
+}
+.lineHead b {
+  font-size: 1.13rem;
+  font-weight: 610;
+}
+.lineHead span {
+  font-size: 0.89rem;
+  color: var(--sub);
+  gap: 0.15rem;
+}
+.lineHead .ico {
+  height: 0.87rem;
+  width: 0.87rem;
+}
+.batch {
+  gap: 0.35rem;
+  text-align: left;
+  border-top: 1px solid var(--line);
+  font-size: 1rem;
+  white-space: nowrap;
+  min-width: 0;
+}
+.batch:hover,
+.lineHead:hover,
+.rank:hover,
+.rec:hover,
+.sums button:hover {
+  background: var(--hover);
+}
+.batch strong {
+  font-weight: 560;
+  gap: 0.4rem;
+  flex: 1 1 39%;
+  min-width: 0;
+}
+.batch strong.long {
+  flex: 1 0 45%;
+}
+.number {
+  display: flex;
+  min-width: 0;
+}
+.batch i {
+  width: 0.38rem;
+  height: 0.38rem;
+  border-radius: 50%;
+  background: currentColor;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+.batch > span {
+  color: var(--sub);
+  flex: 0 1 30%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.batch em {
+  max-width: 33%;
+  min-width: 25%;
+  flex-shrink: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: right;
+  font-style: normal;
+  font-weight: 550;
+}
+.number span,
+.handover strong,
+.handover span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.batch strong small {
+  font-size: 0.76em;
+  color: var(--muted);
+}
+.batch strong:has(small) {
+  gap: 0.22rem;
+}
+.batch strong:has(small) .number {
+  font-size: 0.96em;
+}
+
+.rec,
+.rank {
+  overflow-wrap: anywhere;
+}
+.art:hover,
+.art[aria-pressed="true"] {
+  border-radius: 0.4rem;
+  background: var(--hover);
+}
+.handover strong {
+  min-width: 0;
+}
+.handover,
+.flight {
+  min-width: 0;
+  max-width: 90%;
+  overflow: hidden;
+}
+.handover span {
+  min-width: 4.5em;
+  flex-shrink: 0;
+  max-width: 32%;
+}
+.handover > i {
+  min-width: 1rem;
+}
+.more {
+  font-size: 0.88rem;
+  white-space: nowrap;
+  color: var(--accent);
+}
+.more svg {
+  width: 0.82rem;
+}
+.flight {
   display: block;
+  text-overflow: ellipsis;
 }
-.feed {
-  color: color-mix(in srgb, var(--f-cyan) 56%, var(--f-edge));
-  stroke: currentColor;
-  stroke-width: 1.6;
-  fill: none;
+.linecol {
+  min-width: 0;
 }
-.arrow {
-  fill: currentColor;
-  stroke: none;
+.linecol .lineHead {
+  position: sticky;
+  top: 0;
+  background: var(--panel);
 }
-.B33,
-.start {
-  --tone: var(--f-cyan);
+.linecol p {
+  padding: 0.8rem 0;
 }
-.B15 {
-  --tone: var(--f-blue);
+
+.exit button {
+  gap: 0.5rem;
+  font-size: 0.98rem;
 }
-.station {
-  color: var(--tone);
-  cursor: pointer;
-  outline: none;
+.exit b {
+  font-size: 1.24rem;
 }
-.station text {
-  font-size: 16px;
-  font-weight: 600;
-  fill: var(--f-ink);
-  user-select: none;
+.exit button:first-child {
+  background: var(--soft);
+  color: var(--accent);
 }
-.plate {
-  fill: color-mix(in srgb, var(--tone) 4%, var(--f-panel));
-  stroke: color-mix(in srgb, var(--tone) 20%, var(--f-edge));
-  transition:
-    fill 0.2s,
-    stroke 0.2s;
+.rail.split > svg {
+  visibility: hidden;
 }
-.running .plate {
-  stroke: color-mix(in srgb, var(--tone) 65%, var(--f-edge));
+.rail.split:before,
+.rail.split:after {
+  content: "";
+  height: 1px;
+  flex: 1;
+  background: var(--line);
 }
-.station:is(.chosen, :hover, :focus-visible) .plate {
-  stroke: var(--tone);
-  stroke-width: 2.5;
-  fill: color-mix(in srgb, var(--tone) 18%, var(--f-panel));
+.flash,
+.flight {
+  animation: travel 1.8s var(--ease) both;
 }
-.glyph {
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.7;
-  stroke-linecap: round;
-  stroke-linejoin: round;
+.passing {
+  color: var(--accent) !important;
+  animation: dash 1s var(--ease) 2;
 }
-.machine {
-  stroke-width: 1.35;
-}
-.route:not(.running) .machine {
-  opacity: 0.67;
-}
-.halo {
-  opacity: 0.5;
-}
-.running .halo {
-  animation: orbit 12s linear infinite;
-}
-.station .shop,
-.station .amount,
-.station .quantity {
-  font-family: "Segoe UI", Arial, sans-serif;
-  fill: currentColor;
-  font-weight: 700;
-}
-.station .shop {
-  font-size: 15px;
-  letter-spacing: 0.35px;
-}
-.station .amount {
-  font-size: 22px;
-}
-.quantity,
-.route .unit {
-  text-anchor: middle;
-}
-.station .unit,
-.station .summary {
-  font-size: 14px;
-  font-weight: 500;
-  fill: var(--f-muted);
-}
-.running .summary {
-  fill: var(--f-ink);
-}
-.lamp {
-  fill: currentColor;
-  opacity: 0;
-}
-.running .lamp {
-  opacity: 1;
-  animation: breath 3.5s ease-in-out infinite;
-}
-.issue .lamp {
-  color: var(--f-gold);
-}
-.alarm .lamp {
-  color: var(--f-red);
-}
-.alarm .lamp,
-.issue .lamp {
-  filter: drop-shadow(0 0 3px currentColor);
-}
-@keyframes orbit {
-  to {
-    stroke-dashoffset: -114;
+@keyframes dash {
+  from {
+    opacity: 0.15;
+    transform: translateX(-6px);
   }
-}
-@keyframes breath {
-  50% {
-    opacity: 0.4;
-  }
-}
-/* 只有刷新后新进入的批号才在连线移动。静止的线路表示工序顺序。 */
-.parcel {
-  offset-rotate: 0deg;
-  pointer-events: none;
-  animation: handoff 2.8s ease-in-out both;
-}
-.parcel rect {
-  fill: var(--f-panel);
-  stroke: var(--f-cyan);
-  stroke-width: 1.4;
-}
-.parcel text {
-  font-size: 13px;
-  fill: var(--f-cyan);
-  font-weight: 700;
-}
-.arrival .plate {
-  animation: glow 1.3s 1.7s ease-out;
-}
-@keyframes handoff {
-  0% {
-    offset-distance: 0%;
-    opacity: 0;
-  }
-  10% {
+  60% {
     opacity: 1;
   }
-  70%,
-  90% {
-    offset-distance: 100%;
+  to {
+    opacity: 0.1;
+    transform: translateX(6px);
+  }
+}
+@media (min-width: 1101px) {
+  .batch {
+    font-size: 1.03rem;
+  }
+  .info {
+    grid-template-rows: 1.15fr 1fr 1fr;
+  }
+  .branch > header span,
+  .lineHead span {
+    font-size: 0.94rem;
+  }
+  .art {
+    max-height: 100%;
+    align-self: center;
+  }
+  .entry button .ico {
+    color: var(--sub);
+  }
+}
+
+@keyframes travel {
+  0% {
+    transform: translateX(-22%);
+    opacity: 0;
+  }
+  25% {
+    opacity: 1;
+  }
+  80% {
     opacity: 1;
   }
   100% {
-    offset-distance: 100%;
-    opacity: 0;
+    transform: translateX(0);
+    opacity: 1;
   }
 }
-@keyframes glow {
-  from {
-    stroke-width: 3px;
-    fill: color-mix(in srgb, var(--tone) 38%, var(--f-panel));
+.moving,
+.changed {
+  animation: arrival 1.8s var(--ease);
+}
+@keyframes arrival {
+  0%,
+  40% {
+    background: var(--borderOn);
+    border-color: var(--accent);
+  }
+}
+.alt {
+  flex: 1;
+  display: grid;
+  gap: var(--p);
+  align-items: start;
+  min-height: 0;
+}
+.sceneShop,
+.sums {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.quality {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.linecol .lineHead {
+  padding: 0.6rem 0;
+  color: var(--accent);
+  border-bottom: 1px solid var(--line);
+}
+.rec {
+  display: grid;
+  gap: 0.36rem;
+  text-align: left;
+  width: 100%;
+  padding: 0.8rem 0.6rem;
+  border-bottom: 1px solid var(--line);
+  font-size: 1rem;
+}
+.rec div,
+.sums button,
+.rank {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.3rem;
+}
+.rec div:last-child,
+.rec div span {
+  font-size: 0.9rem;
+}
+.rec strong {
+  color: var(--accent);
+}
+.analysis {
+  display: block;
+}
+.sums {
+  display: grid;
+  gap: 0.75rem;
+}
+.sums button {
+  padding: 0.9rem 1rem;
+  background: var(--raised);
+  border-radius: 0.5rem;
+  color: var(--sub);
+}
+.sums b {
+  margin-left: auto;
+  margin-right: 0.65rem;
+  font-size: 1.35rem;
+  color: var(--text);
+}
+.analysis h3 {
+  margin: 1rem 0 0.45rem;
+  font-size: 1.05rem;
+}
+.analysis small {
+  margin-left: 1rem;
+  font-weight: 400;
+}
+.rank {
+  display: grid;
+  grid-template-columns: 1.2fr 0.85fr 1.2fr 1fr;
+  width: 100%;
+  text-align: left;
+  padding: 0.78rem 0.4rem;
+  border-top: 1px solid var(--line);
+}
+.rank b:last-child {
+  text-align: right;
+  color: var(--accent);
+}
+@media (max-height: 820px) and (min-width: 1101px) {
+  .bar {
+    height: 3.2rem;
+  }
+  .map {
+    grid-template-rows: 2.4rem 8% minmax(0, 1fr) 8% 2.55rem;
+  }
+  .branch {
+    gap: 0.42rem;
+    grid-template-rows: 1.5rem minmax(0, 1fr) minmax(0, 1fr);
+  }
+  .art {
+    width: 19%;
+  }
+  .batch {
+    font-size: 1.01rem;
+  }
+  .lineHead b {
+    font-size: 1.08rem;
+  }
+  .rail .mergeNote {
+    font-size: 0.82rem;
+  }
+}
+@media (max-width: 680px) {
+  .branches,
+  .sceneShop,
+  .quality {
+    grid-template-columns: 1fr;
+  }
+  .branch {
+    grid-template-rows: 1.75rem repeat(2, 7.2rem);
+  }
+  .map {
+    grid-template-rows: 2.8rem 2.5rem auto 2rem 3.6rem;
+  }
+  .ends,
+  .ends button {
+    gap: 0.24rem;
+  }
+  .ends button {
+    font-size: 0.92rem;
+  }
+  .exit button {
+    flex-direction: column;
+    gap: 0;
+    font-size: 0.86rem;
+  }
+  .ends > svg {
+    width: 0.62rem;
+  }
+  .entry button svg {
+    display: none;
+  }
+  .bar {
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    height: auto;
+    padding: 0.85rem 0;
+  }
+  .mainflow .segments {
+    width: 100%;
+  }
+  .segments button {
+    flex: 1;
+  }
+  .exit b {
+    font-size: 1.1rem;
+  }
+  .rail > svg {
+    display: none;
+  }
+  .handover {
+    font-size: 0.84rem;
+    gap: 0.45rem;
+    padding: 0;
+  }
+  .handover > i {
+    width: 2rem;
+  }
+  .alt {
+    max-height: 60vh;
+  }
+  .branch > header {
+    margin-top: 0.25rem;
+  }
+  .flight {
+    font-size: 0.8rem;
+    text-align: center;
+    animation: none;
+    line-height: 1.1;
+  }
+  .batch {
+    font-size: 0.94rem;
+  }
+  .rank {
+    grid-template-columns: 1fr 0.7fr 0.7fr 0.8fr;
+    font-size: 0.87rem;
+  }
+  .art {
+    width: 18%;
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .running .lamp,
-  .running .halo,
-  .arrival .plate,
-  .parcel {
+  .moving,
+  .flash,
+  .passing,
+  .flight,
+  .changed {
     animation: none;
-  }
-  .parcel {
-    display: none;
-  }
-}
-.workshops {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0.9em;
-  height: 100%;
-  box-sizing: border-box;
-  padding: 0.55em;
-}
-.workshop {
-  display: grid;
-  grid-template-rows: auto minmax(0, 1fr);
-  min-height: 0;
-  gap: 0.5em;
-}
-.heading,
-.row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.45em;
-}
-.heading {
-  padding: 0.5em 0.7em;
-  border-left: 3px solid var(--tone);
-  background: color-mix(in srgb, var(--tone) 10%, var(--f-panel));
-  color: var(--tone);
-}
-.heading strong {
-  font-size: 1.08em;
-}
-.jobs {
-  display: flex;
-  flex-direction: column;
-  gap: 0.45em;
-  overflow: auto;
-  scrollbar-width: thin;
-}
-.jobs p {
-  color: var(--f-muted);
-  text-align: center;
-}
-.jobs .job {
-  display: grid;
-  gap: 0.35em;
-  text-align: left;
-  cursor: pointer;
-  padding: 0.65em 0.75em;
-  width: 100%;
-  height: auto;
-  border: 1px solid var(--f-edge);
-  border-radius: 0.65em;
-  background: var(--f-panel);
-  color: var(--f-ink);
-  white-space: normal;
-  font: inherit;
-  overflow-wrap: anywhere;
-}
-.job:hover,
-.job:focus-visible {
-  border-color: var(--tone);
-}
-.here {
-  color: var(--tone);
-  font-size: 1.15em;
-}
-.job b,
-.job small {
-  min-width: 0;
-}
-.job small,
-.heading span {
-  font-size: 0.95em;
-  color: var(--f-muted);
-}
-.warn,
-.pending {
-  flex: none;
-  font-size: 0.9em;
-}
-.warn {
-  color: var(--f-red);
-}
-.pending {
-  color: var(--f-gold);
-}
-@media (max-width: 600px) {
-  .workshops {
-    grid-template-columns: 1fr;
-    height: auto;
-  }
-  .jobs {
-    max-height: 21em;
   }
 }
 </style>

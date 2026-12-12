@@ -1,6 +1,6 @@
 import type { BoardInsights, ProductionBatch } from "./productionApi";
 import { boardDay, dailyStats } from "./productionBoardStats";
-import { flowKey } from "./productionFlow";
+import { matchesFlowNode, partialHandover } from "./productionFlow";
 
 /** 巡览的展示顺序和停留秒数。切换面板只影响所看批次，报警始终保留全厂范围。 */
 export const boardScenes = [
@@ -15,7 +15,27 @@ export type BoardScene = (typeof boardScenes)[number]["key"];
 /** 试用设备记录还含用途和“示例”字样，列表先显示罐号，详情保留完整快照。 */
 export function displayEquipment(equipment: string | null) {
   if (!equipment) return "—";
-  return equipment.match(/\b(?:B\d+-[A-Z]+-\d+|TK\d+)\b/i)?.[0] ?? equipment;
+  return (
+    equipment.match(/\b(?:B\d+-[A-Z]+-\d+|TK\d+|BL-\d+)\b/i)?.[0] ?? equipment
+  );
+}
+
+/** 路线按建批时的模板归组，转入分装和质量环节后仍可追踪。卡片与展开列表共用同一优先顺序。 */
+export function routeBatches(
+  batches: ProductionBatch[],
+  code: string,
+  affected: Set<string>,
+) {
+  function priority(batch: ProductionBatch) {
+    if (batch.openIssues?.length) return 0;
+    const alarm = affected.has(batch.id);
+    if (batch.stage === "prod") return alarm ? 1 : 2;
+    return alarm ? 3 : 4;
+  }
+  // 同级保留接口返回的最近更新顺序。
+  return batches
+    .filter((b) => b.routeCode === code && b.stage !== "stored")
+    .sort((a, b) => priority(a) - priority(b));
 }
 
 /** 停留时间从节点首次进入算起。没有时间依据时不以更新时刻填补。 */
@@ -36,6 +56,9 @@ export function selectBoardBatches(
   now: number,
 ) {
   if (!key) return batches;
+  if (key === "partial") return batches.filter(partialHandover);
+  if (key.startsWith("route:"))
+    return routeBatches(batches, key.slice(6), affected);
   if (key === "active") return batches.filter((b) => b.stage !== "stored");
   if (key === "B15" || key === "B33")
     return batches.filter((b) => b.workshop === key && b.stage !== "stored");
@@ -76,5 +99,5 @@ export function selectBoardBatches(
   }
   if (key.startsWith("chart-"))
     return batches.filter((b) => b.stage === key.slice(6));
-  return batches.filter((b) => flowKey(b) === key);
+  return batches.filter((b) => matchesFlowNode(b, key));
 }
