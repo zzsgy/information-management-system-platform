@@ -19,6 +19,8 @@ interface Folder {
   parentId: string | null;
   rowVersion: number;
   canManage: boolean;
+  canGrant?: boolean;
+  departmentName?: string;
   /** 目录标识。 */ id: string;
   /** 显示名称。 */ name: string;
   /** 区域。 */ zone: string;
@@ -63,6 +65,13 @@ const error = ref(""),
   uploadLabel = ref("");
 /** 同一组件最多一个上传，文件选择器限制浏览器摘要内存规模。 */
 const picker = ref<HTMLInputElement | null>(null);
+const choosingFolder = ref(false);
+const writableFolders = computed(() => folders.value.filter(folder => folder.canUpload));
+const folderZones: Record<string,string> = {
+  COMPANY_SHARED: "公司共享", DEPARTMENT_SHARED: "部门共享", DEPARTMENT_INTERNAL: "部门内部",
+};
+const dragging = ref(false);
+const uploadTarget = ref("");
 const fileList = ref<HTMLElement>();
 const pendingUploads = ref<InstanceType<typeof DrivePendingUploads>>();
 const detailId = ref(""),
@@ -107,7 +116,7 @@ const folderPage = ref(1),
   moreFolders = ref(false);
 const canManage = computed(
   () =>
-    !!selected.value?.canManage ||
+    !!selected.value?.canManage || !!selected.value?.canGrant ||
     profile.value?.roles.some(
       (role) => ["PLATFORM", "DRIVE"].includes(role.module) && role.code === "IT_ADMIN",
     ),
@@ -139,6 +148,8 @@ function listFolders(parentId?: string, page = 1) {
 /** 先清除原目录内容，失败也不会把旧内容显示在新目录名下。 */
 async function open(folder: Folder | null) {
   const current = ++generation;
+  choosingFolder.value = false;
+  dragging.value = false;
   selected.value = folder;
   showAllFolders.value = false;
   loading.value = true;
@@ -257,13 +268,16 @@ async function load() {
   loading.value = true;
   listError.value = "";
   try {
-    const result = await api<Page<Document> & { folderCanUpload: boolean }>(
+    const result = await api<Page<Document> & { folderCanUpload: boolean; folderCanGrant: boolean }>(
       `/drive/documents?${query({ folderId: selected.value?.id, space: space.value, departmentId: sharedDepartment.value, ...applied.value, page: page.value, pageSize: 20 })}`,
     );
     if (current !== generation || request !== fileRequest || !alive) return;
     documents.value = result.items;
     total.value = result.total;
-    if (selected.value) selected.value.canUpload = result.folderCanUpload;
+    if (selected.value) {
+      selected.value.canUpload = result.folderCanUpload;
+      selected.value.canGrant = result.folderCanGrant;
+    }
   } catch (failure) {
     if (current === generation && request === fileRequest && alive) {
       documents.value = [];
@@ -345,17 +359,31 @@ async function waitJob(id: string, current: number) {
     "阅读预览仍在处理中，请稍后重新打开。文件已发布，无需重新上传。",
   );
 }
-/** 当前选择的目录固定为上传上下文，检测通过后再正式发布。 */
-async function upload(event: Event) {
-  const input = event.target as HTMLInputElement,
-    file = input.files?.[0],
-    folder = selected.value;
+function pickFile(event: Event) {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
   input.value = "";
-  if (!file || !folder) return;
+  if (file) void upload(file);
+}
+function dropFile(event: DragEvent) {
+  dragging.value = false;
+  const files = event.dataTransfer?.files;
+  if (files?.length !== 1) {
+    error.value = "请每次拖入一个文件，文件夹请打开后再选择文件。";
+    return;
+  }
+  void upload(files[0]!);
+}
+/** 发布始终绑定选文件时的目录，切换目录后进度仍显示原位置。 */
+async function upload(file: File) {
+  const folder = selected.value;
+  if (!folder?.canUpload || busy.value || listError.value) return;
+  uploadTarget.value = file.name + " → " + folder.name;
   busy.value = true;
   error.value = "";
   notice.value = "";
   progress.value = 0;
+  uploadLabel.value = "正在准备上传";
   try {
     const uploadId = await uploadDrive(
       file,
@@ -377,10 +405,14 @@ async function upload(event: Event) {
         name: file.name,
       }),
     });
-    notice.value = "文件校验完成并已发布。";
-    await load();
+    notice.value = "已发布「" + file.name + "」到「" + folder.name + "」。";
+    if (selected.value?.id === folder.id) {
+      if (filterSummary.value) notice.value += "当前列表有筛选条件，可重置后查看。";
+      else page.value = 1;
+      await load();
+    }
   } catch (failure) {
-    error.value = (failure as Error).message;
+    error.value = file.name + " · " + (failure as Error).message;
   } finally {
     busy.value = false;
     uploadLabel.value = "";
@@ -479,13 +511,19 @@ onUnmounted(() => {
         </button>
       </nav>
       <button v-if="!recycle && canManage" type="button" class="secondary drive-manage-button"
-        @click="management = true"><Icon name="settings" :size="16" />管理配置</button>
+        @click="management = true"><Icon name="settings" :size="16" />{{ selected?.canGrant ? "员工权限" : "目录与权限" }}</button>
     </div>
   </header>
   <p v-if="error" class="form-error" role="alert">{{ error }}</p>
   <p v-if="notice" class="drive-notice" role="status">{{ notice }}</p>
+  <div v-if="busy" class="drive-progress" role="status">
+    <strong>{{ uploadTarget }}</strong>
+    <span>{{ uploadLabel }} {{ progress === null ? "" : progress + "%" }}</span>
+    <progress :value="progress ?? undefined" max="100" />
+  </div>
   <div>
-    <section class="panel drive-files">
+    <section class="panel drive-files" @dragover.prevent
+      @drop.prevent="!recycle && !busy && (error = selected?.canUpload ? '请将文件拖到「上传文件」区域。' : '请先进入有上传权限的目录。')">
       <DriveRecycle v-if="recycle" @changed="load" />
       <template v-else>
         <section class="drive-spaces" aria-label="资料空间">
@@ -533,16 +571,37 @@ onUnmounted(() => {
             </template>
           </nav>
           <div class="drive-toolbar-actions">
-            <span v-if="selected && !selected.canUpload && !loading && !listError" class="muted">当前目录无上传权限</span>
+            <span v-if="selected && !selected.canUpload && !loading && !listError" class="muted">无上传权限，请联系所属部门负责人</span>
             <button type="button" class="secondary" :disabled="busy || loading" @click="open(selected)">
               <Icon name="history" :size="16" />刷新目录
             </button>
-            <button v-if="selected?.canUpload" class="primary" :disabled="busy" @click="picker?.click()">
-              <Icon name="upload" :size="16" />{{ busy ? uploadLabel : "上传文件" }}
+            <button v-if="!selected && writableFolders.length" type="button" class="primary"
+              :disabled="busy || loading" :aria-expanded="choosingFolder" @click="choosingFolder = !choosingFolder">
+              <Icon name="upload" :size="16" />上传文件
             </button>
           </div>
         </div>
-        <div v-if="folders.length" class="drive-folder-strip" role="group" aria-label="浏览目录">
+        <div v-if="choosingFolder" class="drive-upload-folders">
+          <strong>选一个上传位置，随后选择文件</strong>
+          <button v-for="folder in writableFolders" :key="folder.id" type="button" class="secondary"
+            @click="enter(folder); picker?.click()">
+            <Icon name="folder" :size="16" />{{ folder.name }} · {{ folder.departmentName }} · {{ folderZones[folder.zone] }}
+          </button>
+          <button v-if="moreFolders" type="button" class="text-button" @click="nextFolders">加载更多目录</button>
+          <button type="button" class="text-button" @click="choosingFolder = false">取消</button>
+        </div>
+        <div v-if="selected?.canUpload && !listError && !busy" class="drive-upload-strip"
+          :class="{ dragging }" @dragover.prevent="dragging = true" @dragleave="dragging = false" @drop.prevent.stop="dropFile">
+          <button type="button" class="primary" :disabled="loading" @click="picker?.click()">
+            <Icon name="upload" :size="16" />上传文件
+          </button>
+          <div>
+            <strong>{{ dragging ? '松开上传到' : '上传到' }}「{{ selected.name }}」</strong>
+            <span>{{ selected.zone === 'DEPARTMENT_INTERNAL' ? '默认向' + (selected.departmentName || '所属部门') + '内部开放' : '共享目录，默认全公司可查看' }}</span>
+          </div>
+          <span class="drop-tip">或拖一个文件到这里 · 最大 5 GB</span>
+        </div>
+        <div v-if="folders.length && !choosingFolder" class="drive-folder-strip" role="group" aria-label="浏览目录">
           <button v-for="folder in visibleFolders" :key="folder.id" type="button" class="drive-folder"
             :title="folder.name" @click="enter(folder)">
             <Icon name="folder" :size="18" /><span>{{ folder.name }}</span><Icon name="chevron" :size="14" />
@@ -604,16 +663,8 @@ onUnmounted(() => {
           type="file"
           :accept="driveAccept"
           hidden
-          @change="upload"
+          @change="pickFile"
         />
-        <div v-if="busy" class="drive-progress" role="status">
-          <span
-            >{{ uploadLabel
-            }}<template v-if="progress !== null">
-              {{ progress }}%</template
-            ></span
-          ><progress :value="progress ?? undefined" max="100" />
-        </div>
         <DrivePendingUploads ref="pendingUploads" @published="load()" />
         <div v-if="listError" class="drive-list-error" role="alert">
           <span>{{ listError }}</span>
@@ -1018,6 +1069,29 @@ onUnmounted(() => {
   background: var(--success-soft);
   border-radius: 10px;
 }
+.drive-upload-strip, .drive-upload-folders {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  padding: 12px;
+  margin-bottom: 12px;
+  background: var(--surface-muted);
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.drive-upload-folders {max-height: min(320px,45vh);overflow-y:auto;}
+.drive-upload-strip.dragging { border-color: var(--brand); background: var(--brand-soft); }
+.drive-upload-strip.dragging > * { pointer-events: none; }
+.drive-upload-strip div { flex: 1 1 172px; min-width: 0; }
+.drive-upload-strip span { display: block; font-size: 12px; color: var(--text-secondary); }
+.drive-upload-folders strong { width: 100%; }
+.drive-upload-folders button { white-space: normal; text-align: left; height: auto; max-width: 100%; }
+@media (pointer: coarse) { .drive-upload-strip .drop-tip { display: none; } }
+.drive-notice, .drive-progress { overflow-wrap: anywhere; }
+.drive-progress strong { margin-right: 12px; }
 .drive-progress {
   margin: 12px 0 20px;
   color: var(--ink);

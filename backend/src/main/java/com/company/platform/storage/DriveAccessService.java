@@ -89,15 +89,34 @@ public class DriveAccessService {
         UUID folder=folderOf(type,resource);var path=policy.ancestors(folder);
         boolean manages=List.of("VIEW","DOWNLOAD","UPLOAD","EDIT","DELETE","MOVE","RESTORE").stream().anyMatch(action->policy.managerDelegation(actor,path,action)!=null);
         actor.require("DRIVE.ACCESS");
-        return Sql.map("items",db.rows("SELECT g.*,u.name AS subject_name FROM drive.resource_grant g JOIN iam.user_account u ON u.id=g.subject_id WHERE g.resource_type=? AND g.resource_id=? AND g.state='ACTIVE' AND (? OR g.subject_id=?) ORDER BY g.created_at DESC LIMIT 100",type,resource,manages,actor.userId()).stream().map(r->Sql.view(r,"id,subject_id,subject_name,resource_type,resource_id,action,effect,delegation_id,granted_by,state,version")).toList());
+        return Sql.map("items",db.rows("SELECT g.*,u.name AS subject_name,u.employee_no AS subject_no FROM drive.resource_grant g JOIN iam.user_account u ON u.id=g.subject_id WHERE g.resource_type=? AND g.resource_id=? AND g.state='ACTIVE' AND (? OR g.subject_id=?) ORDER BY g.created_at DESC LIMIT 100",type,resource,manages,actor.userId()).stream().map(r->Sql.view(r,"id,subject_id,subject_name,subject_no,resource_type,resource_id,action,effect,delegation_id,granted_by,state,version")).toList());
     }
     /** 人员选择只返回公开工作标识；当前负责人仅取得其实际有效委托，IT另有基础配置入口。 */
     public Map<String,Object> options(Actor actor,UUID folder,String keyword) {
         actor.require("DRIVE.ACCESS");if(keyword.length()>100)throw ApiFault.invalid("人员检索过长");boolean isIt=actor.systemAdministrator() || actor.roles().stream().anyMatch(r->"DRIVE".equals(r.get("module"))&&"IT_ADMIN".equals(r.get("code")));
         List<Map<String,Object>> delegated=new ArrayList<>();
-        if(folder!=null){var path=policy.ancestors(folder);for(String action:List.of("VIEW","DOWNLOAD","UPLOAD","EDIT","DELETE","MOVE","RESTORE","COLLABORATE","FOLDER_MANAGE")){var row=policy.managerDelegation(actor,path,action);if(row!=null&&delegated.stream().noneMatch(d->d.get("id").equals(row.get("id"))))delegated.add(row);}}
+        if(folder!=null){if(isIt)policy.requireFolder(actor,folder,"VIEW");var path=policy.ancestors(folder);for(String action:List.of("VIEW","DOWNLOAD","UPLOAD","EDIT","DELETE","MOVE","RESTORE","COLLABORATE","FOLDER_MANAGE")){var row=policy.managerDelegation(actor,path,action);if(row!=null&&delegated.stream().noneMatch(d->d.get("id").equals(row.get("id"))))delegated.add(row);}}
         if(!isIt&&delegated.isEmpty())throw ApiFault.denied();
-        return Sql.map("itAdmin",isIt,"delegations",delegated.stream().map(r->Sql.view(r,"id,department_id,folder_id,allowed_actions,version,state")).toList(),
+        // 只有 IT 配置目录时需要核对实际任职人员，个人授权仍由当前负责人办理。
+        var managers=isIt && folder!=null ? db.rows("""
+                SELECT u.name,u.employee_no,
+                       EXISTS(SELECT FROM iam.user_role ur JOIN iam.role r ON r.id=ur.role_id
+                              WHERE ur.user_id=u.id AND ur.department_id=f.department_id AND ur.module='DRIVE'
+                                AND ur.role_code='DEPARTMENT_MANAGER' AND ur.state='ACTIVE' AND r.status='ACTIVE'
+                                AND ur.valid_from<=CURRENT_TIMESTAMP AND (ur.valid_until IS NULL OR ur.valid_until>CURRENT_TIMESTAMP)) AS has_role
+                FROM drive.folder f JOIN iam.department_manager m ON m.department_id=f.department_id
+                JOIN iam.user_account u ON u.id=m.user_id AND u.status='ACTIVE'
+                WHERE f.id=? AND m.duty_type='DEPARTMENT_MANAGER' AND m.valid_from<=CURRENT_TIMESTAMP
+                  AND (m.valid_until IS NULL OR m.valid_until>CURRENT_TIMESTAMP)
+                """,folder).stream().map(r->Sql.view(r,"name,employee_no,has_role")).toList() : List.of();
+        // 当前目录单独读取，避免超出全局委托清单的前 200 项时重复创建。
+        var current=isIt && folder!=null ? db.one("""
+                SELECT d.id,d.folder_id,d.allowed_actions,d.version,f.name AS folder_name,p.name AS department_name
+                FROM drive.delegation d JOIN drive.folder f ON f.id=d.folder_id JOIN iam.department p ON p.id=d.department_id
+                WHERE d.folder_id=? AND d.state='ACTIVE'
+                """,folder) : null;
+        return Sql.map("currentDelegation",current==null?null:Sql.view(current,"id,folder_id,allowed_actions,version,folder_name,department_name"),
+            "managers",managers,"itAdmin",isIt,"delegations",delegated.stream().map(r->Sql.view(r,"id,department_id,folder_id,allowed_actions,version,state")).toList(),
             "people",db.rows("SELECT id,name,employee_no,department_id FROM iam.user_account WHERE status='ACTIVE' AND id<>? AND (position(lower(?) in lower(name))>0 OR position(lower(?) in lower(employee_no))>0) ORDER BY name,id LIMIT 50",actor.userId(),keyword,keyword).stream().map(r->Sql.view(r,"id,name,employee_no,department_id")).toList(),
             "departments",isIt?db.rows("SELECT id,name FROM iam.department WHERE status='ACTIVE' ORDER BY sort_order,name LIMIT 1000"):List.of(),
             "managerRoleId",isIt?db.required("SELECT id FROM iam.role WHERE module='DRIVE' AND code='DEPARTMENT_MANAGER' AND status='ACTIVE'").get("id"):null);

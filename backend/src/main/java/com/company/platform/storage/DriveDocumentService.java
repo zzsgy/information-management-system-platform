@@ -57,6 +57,7 @@ public class DriveDocumentService {
         var version=db.required("SELECT v.id,v.version_no,o.media_type,o.byte_size,o.sha256 FROM drive.document_version v JOIN storage.object o ON o.id=v.object_id WHERE v.id=? AND v.document_id=? AND o.state='READY'",doc.get("current_version_id"),document);
         var result=Sql.view(doc,"id,folder_id,publishing_department_id,uploaded_by,name,current_version_id,status,row_version,collaboration_enabled,created_at,updated_at");
         result.put("uploadedByName",db.required("SELECT name FROM iam.user_account WHERE id=?",doc.get("uploaded_by")).get("name"));
+        result.put("canGrant",canGrant(actor,(UUID)doc.get("folder_id"),true));
         result.put("currentVersion",Sql.view(version,"id,version_no,media_type,byte_size,sha256"));result.put("actions",actions(actor,document));return result;
     }
     /** 当前动作仅帮助电脑端显示按钮，实际写入和下载仍重新授权。 */
@@ -82,6 +83,17 @@ public class DriveDocumentService {
         // 刷新文件列表时重取已打开目录的上传权，避免页面沿用委托变更前的判断。
         boolean folderCanUpload=folder!=null&&Boolean.TRUE.equals(db.required(
                 "SELECT drive.can_folder(?,?,'UPLOAD') AS allowed",actor.userId(),folder).get("allowed"));
-        return Sql.map("items",rows.stream().map(row->{var item=Sql.view(row,"id,folder_id,folder_name,publishing_department_id,uploaded_by,uploaded_by_name,name,current_version_id,status,row_version,collaboration_enabled,created_at,updated_at");item.put("currentVersion",Sql.map("id",row.get("version_id"),"versionNo",row.get("version_no"),"mediaType",row.get("media_type"),"byteSize",row.get("byte_size"),"sha256",row.get("sha256")));return item;}).toList(),"page",page,"pageSize",size,"total",total,"hasNext",(long)page*size<total,"folderCanUpload",folderCanUpload);
+        return Sql.map("items",rows.stream().map(row->{var item=Sql.view(row,"id,folder_id,folder_name,publishing_department_id,uploaded_by,uploaded_by_name,name,current_version_id,status,row_version,collaboration_enabled,created_at,updated_at");item.put("currentVersion",Sql.map("id",row.get("version_id"),"versionNo",row.get("version_no"),"mediaType",row.get("media_type"),"byteSize",row.get("byte_size"),"sha256",row.get("sha256")));return item;}).toList(),"page",page,"pageSize",size,"total",total,"hasNext",(long)page*size<total,"folderCanUpload",folderCanUpload,
+                "folderCanGrant",folder!=null && canGrant(actor,folder,false));
+    }
+    /** 只决定当前目录或文档是否展示个人授权入口。子目录管理、协作管理与个人授权相互独立。 */
+    private boolean canGrant(Actor actor,UUID folder,boolean document) {
+        if(actor.roles().stream().noneMatch(r -> "DRIVE".equals(r.get("module")) && "DEPARTMENT_MANAGER".equals(r.get("code")))) return false;
+        return Boolean.TRUE.equals(db.required("""
+                SELECT EXISTS (
+                    SELECT FROM unnest(ARRAY['VIEW','DOWNLOAD','DELETE','MOVE','RESTORE',?::text]) AS a(act)
+                    WHERE drive.manager_scope(?,?,act)
+                ) AS allowed
+                """,document?"EDIT":"UPLOAD",actor.userId(),folder).get("allowed"));
     }
 }

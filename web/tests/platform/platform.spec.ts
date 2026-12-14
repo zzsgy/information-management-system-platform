@@ -247,7 +247,7 @@ test("工作台优化回归：搜索焦点、待办入口与生产中心入口",
   await expect(newTask).toBeVisible();
 
   await page.goto("/platform.html#/drive");
-  await page.getByRole("button", { name: "管理配置", exact: true }).click();
+  await page.getByRole("button", { name: "目录与权限", exact: true }).click();
   const management = page.getByRole("dialog", { name: "公盘管理配置" });
   const close = management.getByRole("button", { name: "关闭公盘管理配置" });
   await close.focus();
@@ -308,7 +308,7 @@ test("公盘默认可找旧文件，重置保留共享部门，回收站可查�
   await expect(page.getByRole("group", { name: "资料空间分组" }).getByRole("button", { name: "全部可见" })).toHaveAttribute("aria-pressed", "true");
 
   // 管理面板关闭后把键盘焦点交还入口，不让 Tab 选到遮罩后的文件。
-  const manage = page.getByRole("button", { name: "管理配置", exact: true });
+  const manage = page.getByRole("button", { name: "目录与权限", exact: true });
   await manage.click();
   const panel = page.getByRole("dialog", { name: "公盘管理配置" });
   const close = panel.getByRole("button", { name: "关闭公盘管理配置" });
@@ -327,6 +327,46 @@ test("公盘默认可找旧文件，重置保留共享部门，回收站可查�
   await expect(picker).toHaveValue(id!);
   await expect(page.locator(".drive-table-wrap")).toHaveAttribute("aria-busy", "false");
   expect(await page.locator(".drive-table-wrap").evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+});
+
+test("公盘按用途选择负责人权限，取消验证不创建委托", async ({ page }) => {
+  await signIn(page);
+  await page.goto("/platform.html#/drive");
+  await page.getByRole("button", { name: "目录与权限", exact: true }).click();
+  const panel = page.getByRole("dialog", { name: "公盘管理配置" });
+  await panel.getByRole("button", { name: "新建目录", exact: true }).click();
+  const name = "权限验收" + Date.now();
+  await panel.getByLabel("目录名称").fill(name);
+  await panel.getByLabel("所属部门").selectOption({ index: 1 });
+  await panel.getByLabel("分区").selectOption("DEPARTMENT_INTERNAL");
+  await expect(panel.getByText(/默认本部门员工可以查看/)).toBeVisible();
+  const department = panel.getByLabel("所属部门");
+  await expect(department).toBeEnabled();
+  if (await panel.getByRole("button", { name: "创建目录", exact: true }).count()) {
+    await panel.getByRole("button", { name: "创建目录", exact: true }).click();
+    await page.getByLabel("本人登录密码").fill(config.IMS_PLATFORM_ADMIN_PASSWORD);
+    await page.getByRole("button", { name: "确认并继续" }).click();
+    await expect(panel.getByRole("status")).toContainText(name);
+  }
+  await panel.getByRole("button", { name: "设置权限", exact: true }).click();
+  const target = await panel.getByLabel("顶层目录").locator("option:checked").innerText();
+  expect(target).toContain("部门内部");
+  const save = panel.getByRole("button", { name: "保存负责人权限" });
+  await expect(save).toBeDisabled();
+  await panel.getByRole("button", { name: "收集部门资料" }).click();
+  await panel.getByText("逐项调整权限").click();
+  await expect(panel.getByLabel("上传文件")).toBeChecked();
+  await expect(panel.getByLabel("永久清理")).not.toBeChecked();
+  await panel.getByRole("button", { name: "组织在线协作" }).click();
+  await expect(panel.getByLabel("上传文件")).not.toBeChecked();
+  await expect(panel.getByLabel("管理在线协作")).toBeChecked();
+  await panel.getByLabel("委托原因").fill("测试取消授权");
+  await save.click();
+  await expect(page.getByLabel("本人登录密码")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(panel.getByLabel("委托原因")).toHaveValue("测试取消授权");
+  await panel.getByRole("button", { name: "已分配目录" }).click();
+  await expect(panel.getByRole("table")).not.toContainText(target.split(" · ")[0]!);
 });
 
 test("管理员查找设置、人员和权限时保留当前授权，运维页支持直接定位", async ({ page }) => {
@@ -641,7 +681,7 @@ test("人员与部门真实创建、角色分配、权限查看及审计查询",
   await expect(employee.getByRole("link", { name: "技术文库管理", exact: true })).toHaveCount(0);
   await employee.goto("/platform.html#/drive");
   await expect(employee.getByRole("group", { name: "资料空间分组" })).toBeVisible();
-  await expect(employee.getByRole("button", { name: "管理配置", exact: true })).toHaveCount(0);
+  await expect(employee.getByRole("button", { name: "目录与权限", exact: true })).toHaveCount(0);
   await employee.goto("/platform.html#/library-admin");
   await expect(employee.getByRole("navigation", { name: "我的应用" })).toBeVisible();
   await page.getByLabel("搜索姓名或工号").fill("WEB" + suffix);

@@ -134,6 +134,23 @@ class DriveLifecycleIntegrationTest {
     private UUID preview(Actor actor,UUID document) {UUID job=(UUID)reading.create(actor,document,Map.of(),UUID.randomUUID(),UUID.randomUUID()).get("jobId");reading.prepare(actor,job,UUID.randomUUID());return Inputs.uuid(db.required("SELECT business_ref FROM ops.job WHERE id=?",job).get("business_ref"));}
 
     /** 员工不能因共享可读和本人上传自动获得编辑/删除；IT也不默认拥有内容写权。 */
+    @Test void grantEntryFollowsDelegationWithoutFolderManagement() throws Exception {
+        UUID doc=published();
+        db.update("UPDATE drive.delegation SET allowed_actions='{UPLOAD}' WHERE id=?",delegation);
+        var query=Map.of("folderId",folder.toString());
+        assertEquals(true,documents.documents(leader,query).get("folderCanGrant"));
+        assertEquals(false,documents.documents(staff,query).get("folderCanGrant"));
+        assertEquals(false,documents.detail(leader,doc).get("canGrant"));
+        assertEquals(403,assertThrows(ApiFault.class,()->access.options(staff,folder,"")).status);
+        var options=access.options(admin,folder,"");
+        assertEquals(delegation,((Map<?,?>)options.get("currentDelegation")).get("id"));
+        var managers=(List<?>)options.get("managers");
+        assertEquals(leaderNo,((Map<?,?>)managers.getFirst()).get("employeeNo"));
+        assertEquals(true,((Map<?,?>)managers.getFirst()).get("hasRole"));
+        db.update("UPDATE drive.delegation SET allowed_actions='{VIEW}' WHERE id=?",delegation);
+        assertEquals(true,documents.detail(leader,doc).get("canGrant"));
+        assertEquals(false,documents.detail(staff,doc).get("canGrant"));
+    }
     @Test void currentRightsKeepReadAndContentWriteSeparate() throws Exception {
         UUID doc=published();assertNotNull(policy.requireDocument(staff,doc,"VIEW"));assertNotNull(policy.requireDocument(admin,doc,"DOWNLOAD"));
         for(String action:List.of("EDIT","DELETE","MOVE","RESTORE","PURGE"))assertThrows(ApiFault.class,()->policy.requireDocument(staff,doc,action));

@@ -17,6 +17,7 @@ interface Doc {
   rowVersion: number;
   folderId: string;
   collaborationEnabled: boolean;
+  canGrant: boolean;
   actions: string[];
   currentVersion: {
     id: string;
@@ -325,7 +326,7 @@ onUnmounted(() => {
               <Icon name="eye" :size="17" />阅读文档
             </button>
             <button
-              v-if="doc.actions.includes('COLLABORATE')"
+              v-if="doc.canGrant"
               class="secondary"
               @click="management = true"
             >
@@ -629,6 +630,7 @@ onUnmounted(() => {
     v-if="management && doc"
     :document-id="doc.id"
     :document-name="doc.name"
+    :collaboration-enabled="doc.collaborationEnabled"
     :document-folder-id="doc.folderId"
     @close="management = false"
     @changed="load"
