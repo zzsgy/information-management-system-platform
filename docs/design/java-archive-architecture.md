@@ -1,5 +1,7 @@
 # Java 档案模块架构与边界
 
+> **适用范围**　本文保留早期独立档案工作台的设计、当时业务范围及后续计划。对应默认构建的 `com.company.ims.ArchiveApplication` 和 `backend/target`。统一平台使用 `com.company.platform.PlatformApplication` 和 `backend/target-platform`。现行业务请查阅[平台档案架构](platform-archive.md)及[系统文档索引](../README.md)。
+
 ## 已确认的范围
 
 - 信息管理系统未来包含首页、公盘和档案；本轮只重构档案及其必要支撑能力。

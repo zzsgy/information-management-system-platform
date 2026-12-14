@@ -10,14 +10,24 @@
 
 预期的输入错误与权限拒绝保留原有业务提示；未知程序异常使用 `INTERNAL_ERROR`，不再误报成存储保护故障。未知异常的具体业务原因不能凭空推断，应根据请求编号查后台异常链。
 
+## 从公盘上传定位到出错环节
+
+1. **提交失败**。记下操作时间、目标目录、操作类型、错误码和请求编号。检查该账号在目标位置的上传权限、公盘文件处理服务的部门范围及有效期。
+2. **提交后等待**。已有任务编号就按该编号跟踪进度，核对后台文件处理、病毒检测及运行账号。扫描设备接入和上传文件处理由不同开关控制，详见[服务配置](service-configuration.md)。
+3. **文件已发布，打开时失败**。查当前阅读权限，再查受控阅读、Office 转换和 PDF 渲染。保留原上传任务及后续阅读请求编号，便于区分两个阶段。
+4. **同一时间多人异常**。检查运维页面的保护状态、已登记备份和近期切换记录。蓝绿切换期间可能有两个实例处理请求，按请求时间查询对应槽日志。应用诊断日志默认写入相对运行目录的 `./logs/platform.log`，可由 `IMS_PLATFORM_LOG_FILE` 覆盖。
+
 ## 主要故障分类
 
-技术错误的完整代码和中文提示以 `backend/src/main/java/com/company/platform/SystemFailure.java` 为准。
+通用技术错误见 `backend/src/main/java/com/company/platform/SystemFailure.java`。具体业务还会单独返回错误码，例如单机保护检查见 `operations/ManagedProtection.java`。
 
 | 故障 | 主要错误码 | 处理方向 |
 | --- | --- | --- |
 | 文件目录未配置、路径冲突、数据库实例不匹配 | `STORAGE_NOT_CONFIGURED`、`STORAGE_PATH_INVALID`、`STORAGE_INSTANCE_MISMATCH` | 核对部署配置及迁移的存储实例标识，不要重建或覆盖旧目录 |
 | 磁盘不可访问、写入失败、文件副本校验失败 | `STORAGE_UNAVAILABLE`、`STORAGE_WRITE_FAILED`、`STORAGE_INTEGRITY_FAILED` | 检查磁盘、空间、服务账号权限与副本，不要把校验失败直接改为通过 |
+| 后台文件处理已停用 | `FILE_WORKER_DISABLED` | 在文件检测页核对后台文件处理是否开启，检查已生效的服务配置 |
+| 单机保护缺少有效备份 | `LOCAL_BACKUP_REQUIRED` | 核对已登记的完整备份、验证时间及保留期限，必要时申请新的完整备份 |
+| 已登记备份无法读取 | `LOCAL_BACKUP_UNAVAILABLE` | 用部署服务账号核对独立备份盘、目录与清单的可用性 |
 | 保护服务未启用、状态文件不可读、签名或格式无效 | `PROTECTION_PROVIDER_UNAVAILABLE`、`PROTECTION_EVIDENCE_UNAVAILABLE`、`PROTECTION_EVIDENCE_INVALID` | 检查保护代理及其状态文件、密钥配置 |
 | 保护状态过期、绑定错误、接管代次无效 | `PROTECTION_EVIDENCE_EXPIRED`、`PROTECTION_INSTANCE_MISMATCH`、`PROTECTION_EPOCH_INVALID` | 检查时钟、迁移绑定、主备接管状态 |
 | 只读或隔离、模块未获准、副本核验或备份状态过期 | `PROTECTION_WRITE_BLOCKED`、`PROTECTION_MODULE_BLOCKED`、`REPLICA_VERIFICATION_EXPIRED`、`BACKUP_PROTECTION_EXPIRED` | 恢复实际保护服务，不关闭校验绕过 |

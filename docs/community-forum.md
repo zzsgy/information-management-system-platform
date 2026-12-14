@@ -1,6 +1,6 @@
 # 百林社区
 
-工作台的「百林社区」提供同事圈和投票。「技术文库」是独立的一级应用。管理员从「管理中心 → 业务管理 → 社区管理」访问 `#/community-admin`。
+工作台的「百林社区」提供同事圈和投票。「技术文库」是独立的一级应用。管理员从「系统设置 → 业务管理」按职责进入「社区管理」或「技术文库管理」。两个审核台各自显示主帖、评论和送审图片。员工使用场景及验收见[平台业务需求](design/platform-requirements.md)。
 
 ## 技术文章的阅读和导入
 
@@ -86,25 +86,26 @@
 
 | 管理操作 | 路径与方法 |
 | --- | --- |
+| 文章及其评论审核、读取送审图片 | `GET /admin/technical-library/content`、`POST /admin/technical-library/content/{id}/review`、`GET /admin/technical-library/content/{id}/image` |
 | 分页查看内容或建议、读取送审图片 | `GET /admin/community/content`、`GET /admin/community/content/{id}/image` |
 | 审核或下架、办结建议 | `POST /admin/community/content/{id}/review`、`POST /admin/community/content/{id}/resolve` |
 | 分页搜索、添加、启停敏感词 | `GET` 或 `POST /admin/community/terms`、`PUT /admin/community/terms/{id}` |
 | 分页查找分类标签，含未公开帖子所用的词 | `GET /admin/community/tags`，参数和返回结构同员工标签目录，`count` 统计全部关联主帖 |
 | 将同分类的源标签并入保留标签 | `POST /admin/community/tags/{sourceId}/merge`，请求体为 `{"targetId":"保留标签的 UUID"}` |
 
-管理接口要求 `PLATFORM.COMMUNITY_MANAGE`。平台 IT 默认具备该权限，也可通过平台角色显式授予。管理写操作沿用平台的本人再验证与操作号，更新已有记录时还须提供记录版本。
+社区管理接口要求 `PLATFORM.COMMUNITY_MANAGE`，技术文章及文章评论审核要求 `PLATFORM.LIBRARY_MANAGE`。业务管理员按具体任职获得职责。分类标签、敏感词、回音壁办理仍在社区管理台。管理写操作沿用平台的本人再验证与操作号，更新已有记录时还须提供记录版本。
 
 在「分类标签」中，选择分类，在待合并词旁点「合并到…」，再选保留标签并确认。合并调用携带 `X-Operation-Id`、`X-Reauth-Token` 和源标签的 `X-Expected-Version`。再验证范围绑定源标识、对象类型 `COMMUNITY_TAG` 和动作 `MERGE_COMMUNITY_TAG`。同一帖子上的重复关联会合为一项。原名称作为别名继续指向保留标签，已有页面持旧标签标识仍可筛选对应帖子。
 
 工作台「百林社区」按发布时间展示同事圈和投票最近的十条公开内容，历史投票去重，点击标题直达详情。已公开博客的评论使用同事圈的评论接口、马甲、表情收藏与审核规则。
 
-博客支持 Markdown 工具栏、主题文字颜色、动态表情及上传或粘贴 PNG/JPEG 图片。每篇最多一百张，每张最大 2 MiB，合计最大 12 MiB。保存工作稿时随正文提交 `imageKeys` 和本次新增的 `images`（每项为 `id` 和 Base64 `data`）。V100 按文章独立存储图片，工作稿和送审版本分别保留引用。作者从 `/community/blogs/{id}/draft/images/{key}` 读取工作稿图片，读者从 `/community/blogs/{id}/images/{key}` 读取已公开图片，审核人员从 `/admin/community/blogs/{id}/images/{key}` 读取送审图片。
+博客支持 Markdown 工具栏、主题文字颜色、动态表情及上传或粘贴 PNG/JPEG 图片。每篇最多一百张，每张最大 2 MiB，合计最大 12 MiB。保存工作稿时随正文提交 `imageKeys` 和本次新增的 `images`（每项为 `id` 和 Base64 `data`）。V100 按文章独立存储图片，工作稿和送审版本分别保留引用。作者从 `/community/blogs/{id}/draft/images/{key}` 读取工作稿图片，读者从 `/community/blogs/{id}/images/{key}` 读取已公开图片，文库审核人员从 `/admin/technical-library/articles/{id}/images/{key}` 读取送审图片。旧图片路径仍兼容，权限按所属内容检查。
 
 热议吃瓜榜取最近 30 天热度最高的五篇公开同事圈主帖。每条公开评论 3 分，每个当前有效表态、每人一张选票各 2 分；员工显式打开详情时调用 `PUT /community/posts/{id}/view`，同一账号对同一帖按北京时间每天计 1 分。新发布的主帖可以零分入榜，同分按发帖时间从新到旧排列。V101 启用浏览统计，既有评论、表态和投票按原时间参与排名。
 
 ## 数据库与验收
 
-V99 建立投票规则和本人博客草稿表。历史投票在独立版面沿用同一主帖、选项和选票；旧客户端仍可用原单选接口。独立投票和博客进入既有社区管理权限范围，管理员可按内容类型和审核状态筛选。
+V99 建立投票规则和本人博客草稿表。历史投票在独立版面沿用同一主帖、选项和选票；旧客户端仍可用原单选接口。V105 增加文库专题，V106 分开社区与文库管理职责。升级时原有审核职责的允许和拒绝同步迁移，后续授权可分别调整。
 
 Flyway V95 建立社区内容与权限，V96 将附图绑定到帖子。V97 增加四个话题（工作日常、经验分享、兴趣搭子、活动约伴）、可取消的「👀 观望」表态和个人表情收藏，并允许评论附图。迁移位于 `db/platform`，公开附图和个人收藏均随现有 PostgreSQL 整库备份保存。
 

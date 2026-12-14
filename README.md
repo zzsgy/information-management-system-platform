@@ -1,52 +1,77 @@
-# 信息管理系统
+# 信息管理系统平台
 
-当前平台包括员工工作台、企业公盘、档案管理、会议预约和管理中心。主前端位于 `web/src/platform/`，主后端位于 `backend/src/main/java/com/company/platform/`。
+员工从工作台进入企业公盘、档案管理、生产中心、会议预约、技术文库、百林社区和审批中心。待办、消息、通知公告和意见反馈集中在工作台。获授权人员从「系统设置」维护组织与角色、业务配置、运维和审计。
 
-## 平台本机启动
+本仓库保留两套可独立构建的 Java 应用。开发、测试和发布统一平台时使用 `scripts/platform/`。根目录下的文档入口见[系统文档总索引](docs/README.md)。
 
-使用 Java 21、Node.js、Maven、PowerShell 7 和 PostgreSQL。先构建，再初始化独立空库并启动。路径按本机安装位置调整。
+## 先找对应资料
+
+| 要做的事 | 阅读入口 |
+| --- | --- |
+| 核对功能、岗位和验收要求 | [业务需求说明书](docs/design/platform-requirements.md) |
+| 了解系统组成和数据流 | [总体架构](docs/design/platform-architecture.md) · [数据库设计](docs/design/platform-database.md) · [结构清单](docs/design/platform-schema.md) |
+| 查阅模块设计和现行规则 | [企业公盘](docs/design/platform-drive.md) · [档案管理](docs/design/platform-archive.md) · [生产设备配置](docs/production-equipment.md) · [社区与文库](docs/community-forum.md) |
+| 查阅可交付版本 | [规格说明和设计文档](docs/specifications/README.md) |
+| 构建和上线 | [平台构建与发布](docs/web-deployment.md) · [部署与运维架构](docs/design/platform-operations.md) · [日常预览](docs/platform-local-background-start.md) |
+| 配置服务或处理故障 | [服务配置](docs/service-configuration.md) · [故障诊断](docs/error-diagnostics.md) · [备份与恢复](docs/deployment-backup-restore/备份恢复操作说明.md) |
+
+## 统一平台的源码和产物
+
+| 内容 | 路径与用途 |
+| --- | --- |
+| 网页 | [web/src/platform](web/src/platform) 使用 Vue 3 和 TypeScript。平台构建生成 `web/dist-platform/platform.html` |
+| 后端 | [com.company.platform](backend/src/main/java/com/company/platform) 使用 Java 21、Spring Boot 和 JDBC。入口为 `PlatformApplication` |
+| 数据库 | [db/platform](backend/src/main/resources/db/platform) 保存 PostgreSQL 的 Flyway 迁移。当前源码至 V110，实际部署版本以目标环境记录为准 |
+| 运行参数 | [platform.yml](backend/src/main/resources/platform.yml) 给出缺省值。数据库、私钥、证书和实例目录按环境独立维护 |
+| 应用包 | [backend/pom.xml](backend/pom.xml) 的 `platform` 配置将平台网页和服务打入 `backend/target-platform/archive-service-0.1.0.jar` |
+| 文件阅读 | [PDF 工作器](processing/pdf-renderer) 独立构建为 `processing/pdf-renderer/target/pdf-page-worker-0.1.0.jar`。实际阅读能力还取决于服务配置 |
+
+## 在 Windows 上首次运行独立开发环境
+
+以下命令仅用于全新的本机隔离环境。已有实例按下节启动。正式平台使用[专用发布流程](docs/web-deployment.md)。
+
+1. 准备 PowerShell 7、JDK 21、Maven、Node.js、npm、Windows .NET Framework 4.8 编译器和 PostgreSQL 工具。将 `JAVA_HOME` 指向 JDK。请从仓库根目录打开 PowerShell 7。
+2. [构建脚本](scripts/platform/build.ps1)按锁文件安装网页依赖，运行前端测试和平台构建，编译 Windows 待办助手，执行 Maven 平台验证，再单独构建 PDF 工作器。检查测试日志中的跳过项，构建成功只说明本次构建所覆盖的检查通过。
 
 ```powershell
-./scripts/platform/build.ps1
-./scripts/platform/create-local-environment.ps1 -Root D:/ims-local -PostgresBin D:/PostgreSQL/pgsql16/bin
-./scripts/platform/start.ps1 -ConfigPath D:/ims-local/platform.private.json
+.\scripts\platform\build.ps1
 ```
 
-打开 `https://127.0.0.1:18443/platform.html`。全新本机环境的默认工号是 `admin`，初始密码是 `123456`。该默认密码仅用于回环地址上的首次初始化。初始化后如需开放内网访问，先在系统内修改密码。已有数据库沿用原账号和密码。
+3. 将示例中的 PostgreSQL 工具目录替换为本机实际位置。`-Root` 选择一个尚不存在、路径仅含英文等 ASCII 字符的绝对目录。脚本创建并启动本机 PostgreSQL 集群，生成独立数据库、开发证书和私有启动文件。端口占用时，通过 `-DatabasePort` 和 `-ApplicationPort` 指定空闲端口。
 
-源码附带数据库结构迁移和验证代码。测试数据库、业务记录、上传附件、测试结果和本机连接凭据均由环境单独维护。
+```powershell
+.\scripts\platform\create-local-environment.ps1 -Root D:\ims-local -PostgresBin D:\PostgreSQL\pgsql16\bin
+.\scripts\platform\start.ps1 -ConfigPath D:\ims-local\platform.private.json
+```
 
-现行需求规格、总体架构、接口设计、数据库设计和两份子系统架构见 [设计文档](docs/specifications/README.md)。
+4. 按默认配置访问 `https://127.0.0.1:18443/platform.html`，数据库监听本机 55437。首次启动执行迁移并初始化账号。全新环境管理员工号为 `admin`，初始凭据见本人受限目录中的 `platform.private.json` 的 `IMS_PLATFORM_ADMIN_PASSWORD`。本机初始化凭据仅限回环访问。首次登录后及时修改密码，已有账号仍沿用数据库中的凭据。
+5. 确认网页能登录并打开工作台。检查授予的入口和数据来源。V108 引入十批生产试用数据及模拟报警，试用记录应与实际生产记录区分。涉及真实文件的上传、转换、阅读和备份还需核对[运行服务配置](docs/service-configuration.md)。
 
-## 档案兼容模块
+## 再次启动、测试与部署
 
-当前实现是信息管理系统中的档案模块：**Vue 3 + TypeScript + Element Plus 网页前端，Java 21 + Spring Boot 4.1.1 后端，PostgreSQL 数据库**。用户直接用浏览器访问，不需要安装桌面客户端。网页随 Java 服务打入同一个 JAR，先在 Windows 内网验证，后续可使用相同产物部署到 Linux。
+- **已有本机实例**。先确认原数据库实例已经启动，沿用原运行目录和 `platform.private.json` 执行 [start.ps1](scripts/platform/start.ps1)。Ctrl+C 停止该终端启动的 Java 应用，数据库由独立进程运行。需要测试新代码时先重新构建。
+- **日常预览**。已由 Windows 计划任务托管的预览使用专用运行目录及批准的数据库目标版本。按[预览说明](docs/platform-local-background-start.md)核对，避免重复初始化。
+- **自动化验收**。浏览器用例和多项数据库回归会写入测试数据。按[验收入口](docs/design/platform-operations.md)准备专用测试库及目录。测试配置、证书、业务库、上传附件、备份和测试产物保存在仓库之外。
+- **现有部署机**。发布脚本从 `zzsgy/information-management-system-platform` 的 `main` 获取代码。发布前核对当前生效版本、目标迁移、验收回执和恢复能力。构建通过与业务已经切换是两个独立结果。新增迁移不满足滚动条件时另行安排维护窗口。
 
-本轮从空数据库开始，不迁移旧 Python 服务的数据。`server/` 保留旧实现供对照；新部署入口为 `backend/`。当前不建设首页、公盘或统一平台门户，也不将规划中的全部档案流程提前纳入本轮。
+## 独立档案工作台与历史实现
 
-| 目录 | 作用 |
-|---|---|
-| `backend/` | Java 服务、版本化数据库迁移、权限、档案、审批及运维 |
-| `web/` | 当前主前端：登录、台账、附件、借阅、销毁、异常、审批与管理页面 |
-| `client/` | 保留原 PySide6 客户端作迁移对照，不是当前主入口 |
-| `scripts/java/` | Windows / Linux 构建、启动与恢复入口 |
-| `docs/design/java-archive-architecture.md` | 架构、数据边界、接口兼容及后续集成说明 |
-| `docs/java-deployment.md` | 空库初始化、配置、备份恢复和验证方法 |
-| `docs/web-deployment.md` | Web构建、访问、开发代理与浏览器验收 |
-| `docs/web-validation.md` | Web改造的实际测试结果与未验收边界 |
-| `docs/java-refactor-validation.md` | 本次测试、真实联调、恢复演练结果和未验收范围 |
-| `server/`、`installer/` | 历史 Python 服务和旧安装器；不用于 Java 服务部署 |
+以下资料供维护独立档案程序或追溯早期设计使用。统一平台中的档案业务见[现行档案架构](docs/design/platform-archive.md)。两套 Java 应用使用不同的网页入口、启动类、数据目录和配置项，构建产物文件名相同，取包时先核对所在目录。
 
-开始使用请阅读[Web部署说明](docs/web-deployment.md)。Windows执行 `./scripts/java/build.ps1`，Linux执行 `bash scripts/java/build.sh`；配置数据库后启动 JAR，浏览器访问 `http://服务器地址:8000/`。开发前端可在 `web` 目录运行 `npm run dev`。首次管理员密码必须显式提供，不提供内置默认密码。
+| 独立档案工作台 | 对应实现 |
+| --- | --- |
+| 网页与后端 | Vue 3、TypeScript、Element Plus，Java 21 和 Spring Boot，默认启动类 `com.company.ims.ArchiveApplication` |
+| 构建 | Windows 使用 `./scripts/java/build.ps1`，Linux 使用 `bash scripts/java/build.sh`。默认网页目录为 `web/dist`，应用包为 `backend/target/archive-service-0.1.0.jar` |
+| 初始化与访问 | 按[独立档案部署与恢复](docs/java-deployment.md)准备独立库、附件目录及显式提供的初始密码。默认访问 `http://服务器地址:8000/`。单独开发该网页可在 `web` 目录运行 `npm run dev` |
+| 初期建设范围 | 从空库起步，未迁移旧 Python 数据。当时的设计边界、兼容接口和后续计划见[独立档案架构](docs/design/java-archive-architecture.md) |
+| 验收记录 | [Java 重构](docs/java-refactor-validation.md) · [独立 Web 改造](docs/web-validation.md) · [旧客户端适配](docs/client-java-adaptation.md) |
 
-新增或重构的前后端接口、方法、变量、配置和迁移结构使用中文注释；维护时同步更新注释、行为与验证说明。JSON依赖清单的用途见部署文档，实际版本以锁文件为准。
+`client/`、`server/` 和 `installer/` 保留早期 PySide6 客户端、Python 服务和安装器作历史对照。维护前后端代码时，沿用仓库的中文注释和验证说明约定，依赖版本以构建清单及锁文件为准。
 
-独立平台的后续开发位于 `backend/src/main/java/com/company/platform` 与 `web/src/platform`，采用独立库及 `platform` 构建配置，和上文保留的档案兼容入口分别构建。本批已接通明确动作审批、版本绑定、水印下载、受控打印和交付记录，见[受批下载和打印验收说明](docs/platform-approved-exports.md)；前一批见[管理配置与电子借阅生命周期](docs/platform-borrow-lifecycle.md)。电脑端为当前开发范围。
+### 平台档案能力的历次交付
 
-后续纸质借还批次接入真实纸质/混合原件台账、独立纸质审批、实际交付占用、续借及分管领导补批、实收归还与催还，见[纸质档案借还说明](docs/platform-physical-loans.md)。本地固定预览和本批测试库独立运行，浏览地址及角色说明也在该文档中。
+以下文档保留不同阶段的功能和验证范围。借阅、归档、实物占用与交接按当前版本及原单据保存的流程核对。
 
-部署验收批次新增本人业务通知、限次投递重试与人工队列，以及本机隔离备份/恢复维护工具，见[通知投递与恢复演练](docs/platform-operations-rehearsal.md)。用户纸质预览保持独立运行，正式通道和真实高可用资源继续按部署条件验收。
-
-目录维护批次新增关键字段更正、完整PDF版本更正、撤下复核、保管到期提醒及分类字段模板，见[目录更正与保管验收说明](docs/platform-catalog-maintenance.md)。仍保留旧版本、在途借还和独立预览；不自动销毁档案。
-
-后续批次接通审批凭据补录与人员交接，见[凭据与交接说明](docs/platform-evidence-personnel.md)。本批新增员工、部门及档案台账预检与整批导入，以及扫描清单、原件交接、专用签名接收、人工质检和返工，见[批量导入与扫描作业](docs/platform-imports-scanning.md)及[本机验收记录](docs/platform-imports-scanning-validation.md)。
+- [管理配置与电子借阅](docs/platform-borrow-lifecycle.md)、[受批下载和打印](docs/platform-approved-exports.md)、[纸质档案借还](docs/platform-physical-loans.md)。
+- [通知投递与恢复演练](docs/platform-operations-rehearsal.md)、[目录更正与保管](docs/platform-catalog-maintenance.md)、[凭据与人员交接](docs/platform-evidence-personnel.md)。
+- [批量导入与扫描作业](docs/platform-imports-scanning.md)和[专项验收记录](docs/platform-imports-scanning-validation.md)。
