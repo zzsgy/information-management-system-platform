@@ -601,7 +601,7 @@ class DriveLifecycleIntegrationTest {
         UUID document=published();lifecycle.recycle(context(leader,"DRIVE_DOCUMENT",document,"DELETE",1),document,Sql.map("reason","筛选回收项目"));
         db.update("UPDATE drive.document SET deleted_at='2026-09-01T16:00:00Z' WHERE id=?",document);
         copies(document,leader,"回收验收文件",25,"2026-08-01T00:00:00Z","2026-09-02T15:59:59.999Z");
-        copies(document,leader,"保留验收文件",1,"2026-08-01T00:00:00Z","2026-11-02T01:00:00Z");
+        copies(document,leader,"保留验收文件",1,"2026-08-01T00:00:00Z",Instant.now().minus(Duration.ofDays(1)).toString());
         Map<String,String> filter=new HashMap<>(Map.of("keyword","验收","deletedFrom","2026-09-02","deletedTo","2026-09-02","retention","ELAPSED","pageSize","20"));
         var first=lifecycle.recycleList(leader,filter);assertEquals(26L,first.get("total"));assertEquals(20,((List<?>)first.get("items")).size());filter.put("page","2");assertEquals(6,((List<?>)lifecycle.recycleList(leader,filter).get("items")).size());
         assertEquals(0L,lifecycle.recycleList(staff,filter).get("total"));assertEquals(1L,lifecycle.recycleList(leader,Map.of("retention","RETAINED")).get("total"));

@@ -1,88 +1,26 @@
 <script setup lang="ts">
 import Icon from "../preview/PlatformIcon.vue";
 import { computed, inject, onMounted, ref } from "vue";
-import { ElOption, ElSelect } from "element-plus";
-import "element-plus/es/components/select/style/css";
+import RoleAssignment from "./RoleAssignment.vue";
+import { availableModules, systemAdministrator } from "./roleAccess";
 import {
   api,
   mutate,
   profile,
   query,
   can,
-  setProfile,
   type Page,
   type Role,
-  type User,
-  type Profile,
 } from "./api";
-/** IT 可管理全部模块角色，其他账号的可见范围仍由后端判定。 */
-const modules = [
-  { code: "PLATFORM", name: "平台" },
-  { code: "DRIVE", name: "公盘" },
-  { code: "ARCHIVE", name: "档案" },
-];
 const selectedModule = ref("PLATFORM"),
   roles = ref<Role[]>([]),
   error = ref(""),
   loading = ref(false);
-/** 平台 IT 可配置各模块角色。 */
-const systemAdministrator = computed(() =>
-  profile.value?.roles.some(
-    (role) => role.module === "PLATFORM" && role.code === "IT_ADMIN",
-  ),
-);
 const askPassword =
     inject<(title: string) => Promise<string | null>>("askPassword")!,
   inform = inject<(message: string) => void>("inform")!;
-/** 分配表单只显示已授权人员视图，列表不加载无关邮箱信息。 */
-const dialog = ref<HTMLDialogElement | null>(null),
-  selectedUserId = ref(""),
-  users = ref<Pick<User, "id" | "name" | "employeeNo" | "departmentId">[]>([]),
-  target = ref<(typeof users.value)[number] | null>(null),
-  selectedRoles = ref<string[]>([]),
-  allRoles = ref<Role[]>([]),
-  saving = ref(false),
-  formError = ref("");
-const businessRole = computed(() => allRoles.value.find(role => role.module === "PLATFORM" && role.code === "BUSINESS_ADMIN"));
-const duties = computed(() => allRoles.value.filter(role => role.dutyPermissions));
-const businessSelected = computed({
-  get: () => !!businessRole.value && selectedRoles.value.includes(businessRole.value.id),
-  set(checked: boolean) {
-    if (!businessRole.value) return;
-    if (checked) selectedRoles.value.push(businessRole.value.id);
-    else selectedRoles.value = selectedRoles.value.filter(id => id !== businessRole.value?.id && !duties.value.some(role => role.id === id));
-  },
-});
-const missingDuty = computed(() => businessSelected.value && !duties.value.some(role => selectedRoles.value.includes(role.id)));
-const usersLoading = ref(false),
-  usersPage = ref(1),
-  moreUsers = ref(false);
-let usersKeyword = "", usersRequest = 0;
-/** 任职版本来自 UserRoles，选择视图不需要暴露完整账号管理字段。 */
-const authVersion = ref(0);
-/** 公盘只允许一个有效角色，选择新角色时替换旧值，不生成后端必然拒绝的组合。 */
-const selectedDriveRole = computed({
-  get: () =>
-    selectedRoles.value.find((id) =>
-      allRoles.value.some((role) => role.id === id && role.module === "DRIVE"),
-    ) ?? "",
-  set: (id: string) => {
-    selectedRoles.value = selectedRoles.value.filter(
-      (value) =>
-        !allRoles.value.some(
-          (role) => role.id === value && role.module === "DRIVE",
-        ),
-    );
-    if (id) selectedRoles.value.push(id);
-  },
-});
-const availableModules = computed(() =>
-  modules.filter(
-    (module) =>
-      can(`${module.code}.ROLES_MANAGE`) ||
-      (module.code === "ARCHIVE" && can("ARCHIVE.INITIAL_ADMIN_ASSIGN")),
-  ),
-);
+const saving = ref(false);
+const assigning = ref(false);
 /** 权限定义及允许/拒绝配置分别存放，避免把现有拒绝误读成允许。 */
 interface Permission {
   id: string;
@@ -100,6 +38,14 @@ const permissionDialog = ref<HTMLDialogElement | null>(null),
   effects = ref<Record<string, string>>({}),
   permissionError = ref("");
 const inheritedActions = ref<Permission[]>([]);
+const roleQuery = ref("");
+const permissionQuery = ref("");
+/** 列表只过滤显示内容，保存时仍使用本次打开的完整权限清单。 */
+function matches(item: { name: string; code: string }, text: string) {
+  return `${item.name} ${item.code}`.toLowerCase().includes(text.trim().toLowerCase());
+}
+const visibleRoles = computed(() => roles.value.filter(role => matches(role, roleQuery.value)));
+const visiblePermissions = computed(() => permissions.value.filter(item => matches(item, permissionQuery.value)));
 const canEditRole = computed(
   () =>
     editingRole.value &&
@@ -115,6 +61,7 @@ const canEditRole = computed(
 async function inspectRole(role: Role) {
   permissionError.value = "";
   editingRole.value = role;
+  permissionQuery.value = "";
   effects.value = {};
   try {
     const detail = await api<RoleDetail>(`/admin/roles/${role.id}`);
@@ -181,6 +128,7 @@ async function savePermissions() {
 }
 /** 分模块读取固定角色，不把三个业务域合成一个超级角色列表。 */
 async function load(module: string) {
+  if (selectedModule.value !== module) roleQuery.value = "";
   selectedModule.value = module;
   loading.value = true;
   error.value = "";
@@ -195,137 +143,9 @@ async function load(module: string) {
     loading.value = false;
   }
 }
-/** 打开分配框时从服务端读取当前可管理模块，首位档案管理员建立后该例外自动消失。 */
-async function openAssignment() {
-  formError.value = "";
-  target.value = null;
-  selectedUserId.value = "";
-  usersPage.value = 1;
-  usersKeyword = "";
-  moreUsers.value = false;
-  users.value = [];
-  selectedRoles.value = [];
-  allRoles.value = [];
-  for (const module of availableModules.value) {
-    try {
-      allRoles.value.push(
-        ...(
-          await api<Page<Role>>(
-            `/admin/roles?${query({ module: module.code, pageSize: 100 })}`,
-          )
-        ).items,
-      );
-    } catch {
-      /* 被撤销的初始化例外不会进入选择列表。 */
-    }
-  }
-  dialog.value?.showModal();
-  await loadUsers();
-}
-/** 打开即加载人员下拉选项；继续使用最小选择视图和服务端分页。 */
-async function loadUsers(keyword = "", append = false) {
-  const request = ++usersRequest;
-  usersKeyword = keyword.trim();
-  usersLoading.value = true;
-  formError.value = "";
-  try {
-    const full = can("PLATFORM.USERS_MANAGE");
-    const purpose = full
-      ? "ACCOUNT_ADMIN"
-      : can("DRIVE.ROLES_MANAGE")
-        ? "DRIVE_GRANT"
-        : "ARCHIVE_GRANT";
-    const result = await api<Page<{ selector: (typeof users.value)[number] }>>(
-      `/admin/users?${query({ keyword: usersKeyword || undefined, page: append ? usersPage.value + 1 : 1, pageSize: 100, status: "ACTIVE", purpose, projection: "SELECTOR" })}`,
-    );
-    if (request !== usersRequest) return;
-    const options = result.items
-      .map((item) => item.selector)
-      .filter(
-        (user) =>
-          systemAdministrator.value || user.id !== profile.value?.user.id,
-      );
-    users.value = [...(append ? users.value : []), ...options].sort(
-      (a, b) =>
-        a.name.localeCompare(b.name, "zh-CN") ||
-        a.employeeNo.localeCompare(b.employeeNo),
-    );
-    usersPage.value = result.page;
-    moreUsers.value = result.hasNext;
-  } catch (failure) {
-    if (request === usersRequest) formError.value = (failure as Error).message;
-  } finally {
-    if (request === usersRequest) usersLoading.value = false;
-  }
-}
-/** 选择员工后读取真实任职和授权版本，不沿用上一次表单内容。 */
-async function chooseUser() {
-  const user = users.value.find((item) => item.id === selectedUserId.value);
-  target.value = null;
-  selectedRoles.value = [];
-  formError.value = "";
-  if (!user) return;
-  try {
-    const result = await api<{ roles: Role[]; authVersion: number }>(
-      `/admin/users/${user.id}/roles`,
-    );
-    if (selectedUserId.value !== user.id) return;
-    target.value = user;
-    selectedRoles.value = result.roles.map((role) => role.id);
-    authVersion.value = result.authVersion;
-  } catch (failure) {
-    if (selectedUserId.value !== user.id) return;
-    formError.value = (failure as Error).message;
-    target.value = null;
-  }
-}
-/** 直接提交角色选择；任职差异及交接要求由后端核对。 */
-async function save() {
-  const user = target.value;
-  if (!user || missingDuty.value) return;
-  saving.value = true;
-  formError.value = "";
-  try {
-    const password = await askPassword(
-      `确认调整 ${user.name} 的模块角色，原登录将立即失效。`,
-    );
-    if (password === null) return;
-    const body = {
-      roles: selectedRoles.value.map((id) => {
-        const role = allRoles.value.find((item) => item.id === id)!;
-        return {
-          roleId: id,
-          ...(["DEPARTMENT_ARCHIVIST", "DEPARTMENT_MANAGER"].includes(role.code)
-            ? { departmentId: user.departmentId }
-            : {}),
-        };
-      }),
-    };
-    await mutate(
-      `/admin/users/${user.id}/roles`,
-      "PUT",
-      body,
-      user.id,
-      "USER",
-      "ASSIGN_ROLES",
-      password,
-      authVersion.value,
-    );
-    dialog.value?.close();
-    inform("角色配置已保存");
-    setProfile(await api<Profile>("/auth/me", {}, false));
-    await load(
-      availableModules.value.some(
-        (module) => module.code === selectedModule.value,
-      )
-        ? selectedModule.value
-        : (availableModules.value[0]?.code ?? "PLATFORM"),
-    );
-  } catch (failure) {
-    formError.value = (failure as Error).message;
-  } finally {
-    saving.value = false;
-  }
+function reloadAfterAssignment() {
+  void load(availableModules.value.some(module => module.code === selectedModule.value)
+    ? selectedModule.value : availableModules.value[0]?.code ?? "PLATFORM");
 }
 /** 从档案开通指引进入时定位档案域；参数不能打开本人无权管理的模块。 */
 onMounted(() => {
@@ -342,11 +162,10 @@ onMounted(() => {
 <template>
   <section class="page-heading">
     <div>
-      <span class="eyebrow">访问管理</span>
       <h1>角色与权限</h1>
-      <p>由平台 IT 管理员配置平台、公盘和档案的角色与权限。</p>
+      <p>平台、公盘、档案分别授权。查角色可查看具体权限，给员工授权请用「分配人员角色」。</p>
     </div>
-    <button class="primary" @click="openAssignment">分配人员角色</button>
+    <button class="primary" @click="assigning = true">分配人员角色</button>
   </section>
   <section class="panel management-panel">
     <div class="section-tabs">
@@ -354,31 +173,36 @@ onMounted(() => {
         v-for="module in availableModules"
         :key="module.code"
         :class="{ active: selectedModule === module.code }"
+        :aria-pressed="selectedModule === module.code"
         @click="load(module.code)"
       >
         {{ module.name }}角色
       </button>
     </div>
-    <div class="inset">
-      <p class="info-note">
-        平台 IT 负责系统管理，公盘和档案业务按各自角色和授权办理。
-      </p>
+    <div class="role-directory">
+      <div class="role-search">
+        <label class="role-lookup">
+          <Icon name="search" :size="16" />
+          <input v-model="roleQuery" type="search" aria-label="搜索角色" placeholder="搜索当前模块下的角色名称或编码" />
+        </label>
+        <button v-if="roleQuery" type="button" class="text-button" @click="roleQuery = ''">清除</button>
+        <span v-if="!loading && !error" class="muted" role="status">显示 {{ visibleRoles.length }} / {{ roles.length }} 个角色</span>
+      </div>
       <p v-if="error" class="form-error" role="alert">{{ error }}</p>
-      <p v-if="loading" class="muted" role="status">正在读取角色…</p>
-      <div class="roles-grid">
-        <article v-for="role in roles" :key="role.id" class="role-card">
-          <span class="role-dot" :class="role.module.toLowerCase()" />
+      <p v-else-if="loading" class="muted" role="status">正在读取角色…</p>
+      <div v-else-if="visibleRoles.length" class="roles-grid">
+        <article v-for="role in visibleRoles" :key="role.id" class="role-card">
           <h2>{{ role.name }}</h2>
-          <span class="chip">{{
-            modules.find((module) => module.code === role.module)?.name
-          }}</span>
-          <p>权限版本 {{ role.permissionVersion }}</p>
-          <small class="muted">{{ role.code }}</small
-          ><button class="text-button role-inspect" @click="inspectRole(role)">
-            查看权限 →
-          </button>
+          <small class="muted">{{ role.code }}</small>
+          <span class="muted">权限版本 {{ role.permissionVersion }}</span>
+          <button class="text-button role-inspect" type="button" :aria-label="'查看权限 · ' + role.name"
+            @click="inspectRole(role)">查看权限 <Icon name="chevron" :size="14" /></button>
         </article>
       </div>
+      <p v-else class="empty-state" role="status">
+        {{ roleQuery ? "当前模块没有匹配的角色" : "当前模块暂无角色" }}
+        <button v-if="roleQuery" type="button" class="text-button" @click="roleQuery = ''">查看全部角色</button>
+      </p>
     </div>
     <footer class="list-footer">
       <button
@@ -390,140 +214,11 @@ onMounted(() => {
         刷新列表
       </button>
       <div class="list-pagination">
-        <span class="list-total">显示 {{ roles.length }} 个角色</span>
+        <span class="list-total">共 {{ roles.length }} 个角色</span>
       </div>
     </footer>
   </section>
-  <dialog
-    ref="dialog"
-    aria-labelledby="role-assignment-title"
-    class="form-dialog flow-dialog"
-  >
-    <form class="flow-dialog-shell" @submit.prevent="save">
-      <header class="flow-dialog-header">
-        <span class="flow-dialog-icon"><Icon name="people" :size="22" /></span>
-        <h2 id="role-assignment-title">分配人员角色</h2>
-        <button
-          class="icon-button"
-          type="button"
-          aria-label="关闭角色分配"
-          @click="dialog?.close()"
-        >
-          ×
-        </button>
-      </header>
-      <div class="flow-dialog-body">
-        <section class="flow-dialog-section">
-          <h3>选择员工</h3>
-          <label class="flow-inline-field"
-            >选择人员
-            <ElSelect
-              v-model="selectedUserId"
-              aria-label="选择人员"
-              filterable
-              remote
-              :teleported="false"
-              :remote-method="loadUsers"
-              :loading="usersLoading"
-              :disabled="saving"
-              placeholder="输入姓名或工号搜索"
-              loading-text="正在查找员工…"
-              no-data-text="没有匹配的在职人员"
-              @change="chooseUser"
-            >
-              <ElOption
-                v-for="user in users"
-                :key="user.id"
-                :value="user.id"
-                :label="`${user.name}（${user.employeeNo}）`"
-              />
-            </ElSelect>
-          </label>
-          <button
-            v-if="moreUsers"
-            type="button"
-            class="text-button"
-            :disabled="usersLoading"
-            @click="loadUsers(usersKeyword, true)"
-          >
-            加载更多人员
-          </button>
-          <p
-            v-if="selectedUserId && !target && !formError"
-            class="muted"
-            role="status"
-          >
-            正在读取该员工的角色…
-          </p>
-          <div v-if="target" class="selected-person">
-            正在配置：<strong>{{ target.name }}</strong
-            ><span>{{ target.employeeNo }}</span>
-          </div>
-        </section>
-        <section class="flow-dialog-section">
-          <h3>角色配置</h3>
-          <fieldset
-            v-for="module in modules.filter((item) =>
-              allRoles.some((role) => role.module === item.code),
-            )"
-            :key="module.code"
-            class="role-options"
-            :disabled="!target || saving"
-          >
-            <legend>
-              {{ module.name }}角色{{
-                module.code === "DRIVE" ? "（单选）" : ""
-              }}
-            </legend>
-            <label v-if="module.code === 'DRIVE'" class="checkbox-label"
-              ><input
-                v-model="selectedDriveRole"
-                type="radio"
-                name="drive-role"
-                value=""
-              />未分配公盘角色</label
-            >
-            <label
-              v-for="role in allRoles.filter(
-                (item) => item.module === module.code && !item.dutyPermissions && item.code !== 'BUSINESS_ADMIN',
-              )"
-              :key="role.id"
-              class="checkbox-label"
-              ><input
-                v-if="module.code === 'DRIVE'"
-                v-model="selectedDriveRole"
-                type="radio"
-                name="drive-role"
-                :value="role.id"
-              /><input
-                v-else
-                v-model="selectedRoles"
-                type="checkbox"
-                :value="role.id"
-              />{{ role.name }}</label
-            >
-            <template v-if="module.code === 'PLATFORM' && businessRole">
-              <label class="checkbox-label"><input type="checkbox" v-model="businessSelected" />业务管理员</label>
-              <fieldset v-if="businessSelected" class="role-options duty-options">
-                <legend>负责的业务（可多选）</legend>
-                <label v-for="role in duties" :key="role.id" class="checkbox-label">
-                  <input v-model="selectedRoles" type="checkbox" :value="role.id" />
-                  {{ role.code === 'PRODUCTION_MANAGER' ? '生产中心管理' : role.name }}
-                </label>
-                <small v-if="missingDuty">请选择至少一项管理职责。</small>
-              </fieldset>
-            </template>
-          </fieldset>
-        </section>
-        <p v-if="formError" class="form-error" role="alert">{{ formError }}</p>
-      </div>
-      <footer class="flow-dialog-footer">
-        <button type="button" class="secondary" @click="dialog?.close()">
-          取消</button
-        ><button class="primary" :disabled="saving || !target || missingDuty">保存角色</button>
-      </footer>
-    </form>
-  </dialog>
+  <RoleAssignment v-if="assigning" @close="assigning = false" @saved="reloadAfterAssignment" />
   <dialog
     ref="permissionDialog"
     aria-labelledby="role-permission-title"
@@ -559,8 +254,18 @@ onMounted(() => {
         </p>
         <section class="flow-dialog-section">
           <h3>权限清单</h3>
+          <div v-if="permissions.length" class="role-search">
+            <label class="role-lookup">
+              <Icon name="search" :size="16" />
+              <input v-model="permissionQuery" type="search" aria-label="搜索权限"
+                placeholder="按权限名称或编码查找" @keydown.enter.prevent />
+            </label>
+            <button v-if="permissionQuery" type="button" class="text-button" @click="permissionQuery = ''">清除</button>
+            <span class="muted" role="status">显示 {{ visiblePermissions.length }} / {{ permissions.length }} 项</span>
+          </div>
+          <p v-if="!visiblePermissions.length" class="muted">{{ permissionQuery ? "没有匹配的权限" : "此角色没有单列的权限项" }}</p>
           <div class="permission-list">
-            <label v-for="permission in permissions" :key="permission.id"
+            <label v-for="permission in visiblePermissions" :key="permission.id"
               ><span
                 >{{ permission.name }}<small>{{ permission.code }}</small></span
               ><select
@@ -597,3 +302,47 @@ onMounted(() => {
     </form>
   </dialog>
 </template>
+
+<style scoped>
+.role-directory { padding: 16px 20px; }
+.role-search { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin-bottom: 14px; }
+.role-search .muted { font-size: 12px; }
+.role-lookup { position: relative; display: block; margin: 0; flex: 0 1 345px; min-width: 0; }
+.role-lookup svg { position: absolute; left: 10px; top: calc(50% - 8px); color: var(--text-secondary); pointer-events: none; }
+.role-lookup input { padding-left: 34px; width: 100%; min-width: 0; font-size: 13px; }
+.roles-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr)); gap: 10px 14px; }
+.role-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas: "name version" "code action";
+  gap: 4px 12px;
+  padding: 13px 16px;
+  align-items: center;
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+}
+.role-card:hover, .role-card:focus-within {
+  border-color: color-mix(in srgb, var(--brand) 40%, var(--line));
+  background: var(--surface-muted);
+}
+.role-card h2 { grid-area: name; font-size: 15px; line-height: 1.5; font-weight: 650; margin: 0; }
+.role-card small { grid-area: code; font-size: 12px; }
+.role-card span { grid-area: version; justify-self: end; font-size: 12px; }
+.role-card .role-inspect {
+  grid-area: action;
+  justify-self: end;
+  display: inline-flex;
+  gap: 2px;
+  align-items: center;
+  font-size: 13px;
+  padding: 6px 0 6px 8px;
+  margin: 0;
+}
+.permission-list > label > span { min-width: 0; overflow-wrap: anywhere; }
+.permission-list select { flex: none; }
+@media (max-width: 560px) {
+  .role-directory { padding: 14px; }
+  .role-card { padding: 12px; }
+  .role-lookup { flex: 1 1 100%; }
+}
+</style>

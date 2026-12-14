@@ -1,0 +1,396 @@
+<script setup lang="ts">
+import { computed, inject, onMounted, ref } from "vue";
+import { ElOption, ElSelect } from "element-plus";
+import "element-plus/es/components/select/style/css";
+import Icon from "../preview/PlatformIcon.vue";
+import { api, mutate, query, can, profile, setProfile, type Page, type Role, type User, type Profile } from "./api";
+import { availableModules, systemAdministrator } from "./roleAccess";
+
+type Recipient = Pick<User, "id" | "name" | "employeeNo" | "departmentId">;
+const props = defineProps<{ employee?: Recipient }>();
+const emit = defineEmits<{ close: []; saved: [] }>();
+const askPassword = inject<(title: string) => Promise<string | null>>("askPassword")!;
+const inform = inject<(message: string) => void>("inform")!;
+const loading = ref(true);
+/** 分配表单只显示已授权人员视图，列表不加载无关邮箱信息。 */
+const dialog = ref<HTMLDialogElement | null>(null),
+  selectedUserId = ref(""),
+  users = ref<Recipient[]>([]),
+  target = ref<Recipient | null>(null),
+  selectedRoles = ref<string[]>([]),
+  allRoles = ref<Role[]>([]),
+  saving = ref(false),
+  formError = ref("");
+const businessRole = computed(() => allRoles.value.find(role => role.module === "PLATFORM" && role.code === "BUSINESS_ADMIN"));
+const duties = computed(() => allRoles.value.filter(role => role.dutyPermissions));
+const businessSelected = computed({
+  get: () => !!businessRole.value && selectedRoles.value.includes(businessRole.value.id),
+  set(checked: boolean) {
+    if (!businessRole.value) return;
+    if (checked) selectedRoles.value.push(businessRole.value.id);
+    else selectedRoles.value = selectedRoles.value.filter(id => id !== businessRole.value?.id && !duties.value.some(role => role.id === id));
+  },
+});
+const missingDuty = computed(() => businessSelected.value && !duties.value.some(role => selectedRoles.value.includes(role.id)));
+const usersLoading = ref(false),
+  usersPage = ref(1),
+  moreUsers = ref(false);
+let usersKeyword = "", usersRequest = 0;
+/** 任职版本来自 UserRoles，选择视图不需要暴露完整账号管理字段。 */
+const authVersion = ref(0);
+/** 公盘只允许一个有效角色，选择新角色时替换旧值，不生成后端必然拒绝的组合。 */
+const selectedDriveRole = computed({
+  get: () =>
+    selectedRoles.value.find((id) =>
+      allRoles.value.some((role) => role.id === id && role.module === "DRIVE"),
+    ) ?? "",
+  set: (id: string) => {
+    selectedRoles.value = selectedRoles.value.filter(
+      (value) =>
+        !allRoles.value.some(
+          (role) => role.id === value && role.module === "DRIVE",
+        ),
+    );
+    if (id) selectedRoles.value.push(id);
+  },
+});
+
+const originalRoles = ref<string[]>([]);
+function roleCaption(role: Role) {
+  return role.code === "PRODUCTION_MANAGER" ? "生产中心管理" : role.name;
+}
+const changes = computed(() => {
+  const added: string[] = [], removed: string[] = [];
+  for (const role of allRoles.value) {
+    const before = originalRoles.value.includes(role.id);
+    const after = selectedRoles.value.includes(role.id);
+    if (before === after) continue;
+    const domain = availableModules.value.find(item => item.code === role.module)!.name;
+    (after ? added : removed).push(domain + " · " + roleCaption(role));
+  }
+  return { added, removed, changed: !!(added.length || removed.length) };
+});
+
+onMounted(async () => {
+  dialog.value?.showModal();
+  try {
+    for (const module of availableModules.value) {
+      const result = await api<Page<Role>>(`/admin/roles?${query({ module: module.code, pageSize: 100 })}`);
+      allRoles.value.push(...result.items);
+    }
+    loading.value = false;
+    if (props.employee) {
+      selectedUserId.value = props.employee.id;
+      await chooseUser();
+    } else {
+      await loadUsers();
+    }
+  } catch (failure) {
+    formError.value = (failure as Error).message;
+  }
+});
+/** 打开即加载人员下拉选项；继续使用最小选择视图和服务端分页。 */
+async function loadUsers(keyword = "", append = false) {
+  const request = ++usersRequest;
+  usersKeyword = keyword.trim();
+  usersLoading.value = true;
+  formError.value = "";
+  try {
+    const full = can("PLATFORM.USERS_MANAGE");
+    const purpose = full
+      ? "ACCOUNT_ADMIN"
+      : can("DRIVE.ROLES_MANAGE")
+        ? "DRIVE_GRANT"
+        : "ARCHIVE_GRANT";
+    const result = await api<Page<{ selector: Recipient }>>(
+      `/admin/users?${query({ keyword: usersKeyword || undefined, page: append ? usersPage.value + 1 : 1, pageSize: 100, status: "ACTIVE", purpose, projection: "SELECTOR" })}`,
+    );
+    if (request !== usersRequest) return;
+    const options = result.items
+      .map((item) => item.selector)
+      .filter(
+        (user) =>
+          systemAdministrator.value || user.id !== profile.value?.user.id,
+      );
+    users.value = [...(append ? users.value : []), ...options].sort(
+      (a, b) =>
+        a.name.localeCompare(b.name, "zh-CN") ||
+        a.employeeNo.localeCompare(b.employeeNo),
+    );
+    usersPage.value = result.page;
+    moreUsers.value = result.hasNext;
+  } catch (failure) {
+    if (request === usersRequest) formError.value = (failure as Error).message;
+  } finally {
+    if (request === usersRequest) usersLoading.value = false;
+  }
+}
+/** 选择员工后读取真实任职和授权版本，不沿用上一次表单内容。 */
+async function chooseUser() {
+  const user = props.employee ?? users.value.find((item) => item.id === selectedUserId.value);
+  target.value = null;
+  selectedRoles.value = [];
+  formError.value = "";
+  if (!user) return;
+  try {
+    const result = await api<{ roles: Role[]; authVersion: number }>(
+      `/admin/users/${user.id}/roles`,
+    );
+    if (selectedUserId.value !== user.id) return;
+    target.value = user;
+    originalRoles.value = result.roles.map((role) => role.id);
+    selectedRoles.value = [...originalRoles.value];
+    authVersion.value = result.authVersion;
+  } catch (failure) {
+    if (selectedUserId.value !== user.id) return;
+    formError.value = (failure as Error).message;
+    target.value = null;
+  }
+}
+/** 直接提交角色选择；任职差异及交接要求由后端核对。 */
+async function save() {
+  const user = target.value;
+  if (!user || missingDuty.value) return;
+  saving.value = true;
+  formError.value = "";
+  try {
+    const password = await askPassword(
+      `确认调整 ${user.name} 的模块角色，原登录将立即失效。`,
+    );
+    if (password === null) return;
+    const body = {
+      roles: selectedRoles.value.map((id) => {
+        const role = allRoles.value.find((item) => item.id === id)!;
+        return {
+          roleId: id,
+          ...(["DEPARTMENT_ARCHIVIST", "DEPARTMENT_MANAGER"].includes(role.code)
+            ? { departmentId: user.departmentId }
+            : {}),
+        };
+      }),
+    };
+    await mutate(
+      `/admin/users/${user.id}/roles`,
+      "PUT",
+      body,
+      user.id,
+      "USER",
+      "ASSIGN_ROLES",
+      password,
+      authVersion.value,
+    );
+    inform("角色配置已保存");
+    try {
+      setProfile(await api<Profile>("/auth/me", {}, false));
+    } finally {
+      emit("saved");
+      dialog.value?.close();
+    }
+  } catch (failure) {
+    formError.value = (failure as Error).message;
+  } finally {
+    saving.value = false;
+  }
+}
+</script>
+
+<template>
+  <dialog
+    ref="dialog"
+    @close="emit('close')"
+    aria-labelledby="role-assignment-title"
+    class="form-dialog flow-dialog"
+  >
+    <form class="flow-dialog-shell" @submit.prevent="save">
+      <header class="flow-dialog-header">
+        <span class="flow-dialog-icon"><Icon name="people" :size="22" /></span>
+        <h2 id="role-assignment-title">分配人员角色</h2>
+        <button
+          class="icon-button"
+          type="button"
+          aria-label="关闭角色分配"
+          @click="dialog?.close()"
+        >
+          ×
+        </button>
+      </header>
+      <div v-if="loading" class="flow-dialog-body">
+        <p v-if="formError" class="form-error" role="alert">{{ formError }}</p>
+        <p v-else role="status">正在读取可分配的角色…</p>
+      </div>
+      <div v-else class="flow-dialog-body">
+        <section class="flow-dialog-section">
+          <h3 v-if="!employee">选择员工</h3>
+          <template v-if="!employee">
+            <label class="flow-inline-field"
+              >选择人员
+              <ElSelect
+                v-model="selectedUserId"
+                aria-label="选择人员"
+                filterable
+                remote
+                :teleported="false"
+                :remote-method="loadUsers"
+                :loading="usersLoading"
+                :disabled="saving"
+                placeholder="输入姓名或工号搜索"
+                loading-text="正在查找员工…"
+                no-data-text="没有匹配的在职人员"
+                @change="chooseUser"
+              >
+                <ElOption
+                  v-for="user in users"
+                  :key="user.id"
+                  :value="user.id"
+                  :label="`${user.name}（${user.employeeNo}）`"
+                />
+              </ElSelect>
+            </label>
+            <button
+              v-if="moreUsers"
+              type="button"
+              class="text-button"
+              :disabled="usersLoading"
+              @click="loadUsers(usersKeyword, true)"
+            >
+              加载更多人员
+            </button>
+          </template>
+          <p
+            v-if="selectedUserId && !target && !formError"
+            class="muted"
+            role="status"
+          >
+            正在读取该员工的角色…
+          </p>
+          <div v-if="target" class="selected-person">
+            <span>当前员工</span>
+            <strong>{{ target.name }}</strong>
+            <span>{{ target.employeeNo }}</span>
+          </div>
+        </section>
+        <section class="flow-dialog-section">
+          <h3>角色配置</h3>
+          <fieldset
+            v-for="module in availableModules.filter((item) =>
+              allRoles.some((role) => role.module === item.code),
+            )"
+            :key="module.code"
+            class="role-options"
+            :disabled="!target || saving"
+          >
+            <legend>
+              {{ module.name }}角色{{
+                module.code === "DRIVE" ? "（单选）" : ""
+              }}
+            </legend>
+            <label v-if="module.code === 'DRIVE'" class="checkbox-label"
+              ><input
+                v-model="selectedDriveRole"
+                type="radio"
+                name="drive-role"
+                value=""
+              />未分配公盘角色</label
+            >
+            <label
+              v-for="role in allRoles.filter(
+                (item) => item.module === module.code && !item.dutyPermissions && item.code !== 'BUSINESS_ADMIN',
+              )"
+              :key="role.id"
+              class="checkbox-label"
+              ><input
+                v-if="module.code === 'DRIVE'"
+                v-model="selectedDriveRole"
+                type="radio"
+                name="drive-role"
+                :value="role.id"
+              /><input
+                v-else
+                v-model="selectedRoles"
+                type="checkbox"
+                :value="role.id"
+              />{{ role.name }}</label
+            >
+            <template v-if="module.code === 'PLATFORM' && businessRole">
+              <label class="checkbox-label"><input type="checkbox" v-model="businessSelected" />业务管理员</label>
+              <fieldset v-if="businessSelected" class="role-options duty-options">
+                <legend>负责的业务（可多选）</legend>
+                <label v-for="role in duties" :key="role.id" class="checkbox-label">
+                  <input v-model="selectedRoles" type="checkbox" :value="role.id" />
+                  {{ roleCaption(role) }}
+                </label>
+                <small v-if="missingDuty">请选择至少一项管理职责。</small>
+              </fieldset>
+            </template>
+          </fieldset>
+        </section>
+        <p v-if="formError" class="form-error" role="alert">{{ formError }}</p>
+      </div>
+      <footer class="flow-dialog-footer">
+        <div v-if="target" class="assignment-summary" role="status">
+          <span v-if="!changes.changed" class="muted">角色未变更</span>
+          <span v-if="changes.added.length">将新增 {{ changes.added.join("、") }}</span>
+          <span v-if="changes.removed.length" class="removing">将移除 {{ changes.removed.join("、") }}</span>
+        </div>
+        <button type="button" class="secondary" @click="dialog?.close()">
+          取消</button
+        ><button class="primary" :disabled="saving || !target || missingDuty || !changes.changed">保存角色</button>
+      </footer>
+    </form>
+  </dialog>
+</template>
+
+<style scoped>
+.flow-dialog { --flow-dialog-width: 796px; }
+.flow-dialog-body { gap: 14px; padding-block: 16px; }
+.flow-dialog-section { gap: 8px; }
+.flow-dialog-section + .flow-dialog-section { padding-top: 12px; }
+.selected-person {
+  display: flex;
+  align-items: baseline;
+  gap: 4px 12px;
+  flex-wrap: wrap;
+  margin: 0;
+  padding: 10px 12px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.selected-person span { margin: 0; }
+.selected-person strong { font-size: 15px; }
+.role-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 166px), 1fr));
+  gap: 3px 6px;
+  min-width: 0;
+  padding: 6px 10px 10px;
+  margin: 0;
+}
+.role-options legend { font-size: 13px; font-weight: 600; color: var(--ink); }
+.role-options .checkbox-label {
+  border-radius: var(--radius-control);
+  padding: 5px 6px;
+  min-height: 32px;
+  font-size: 13px;
+  text-wrap: balance;
+  cursor: pointer;
+}
+.role-options .checkbox-label:hover { background: var(--surface-muted); }
+.role-options .checkbox-label:has(:checked) { background: var(--brand-soft); color: var(--brand); }
+.role-options .checkbox-label input { flex-shrink: 0; margin: 0; accent-color: var(--brand); }
+.duty-options { grid-column: 1 / -1; margin-block: 6px 0; }
+.duty-options small { grid-column: 1 / -1; color: var(--danger); }
+.assignment-summary {
+  flex: 1 1 180px;
+  overflow-y: auto;
+  max-height: 14dvh;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.assignment-summary span { display: block; }
+.removing { color: var(--danger); }
+@media (max-width: 560px) {
+  .assignment-summary { flex-basis: 100%; }
+  .role-options { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .role-options .checkbox-label { min-height: 40px; padding-inline: 2px; }
+}
+</style>

@@ -11,6 +11,7 @@ import {
 } from "vue";
 import Icon from "../preview/PlatformIcon.vue";
 import { useCompanyEmail } from "./companyEmail";
+import { canAssignRoles, systemAdministrator as canEditIdentity } from "./roleAccess";
 import {
   api,
   COLLECTION,
@@ -23,6 +24,8 @@ import {
   type User,
 } from "./api";
 const Imports = defineAsyncComponent(() => import("./Imports.vue"));
+const RoleAssignment = defineAsyncComponent(() => import("./RoleAssignment.vue"));
+const roleTarget = ref<User>();
 /** 复用全局验证和提示；取消验证直接中止提交。 */
 const askPassword =
   inject<(title: string, options?: PasswordPromptOptions) => Promise<string | null>>("askPassword")!;
@@ -59,6 +62,15 @@ let queryVersion = 0;
 /** 批量重置使用屏幕上已经应用的筛选，未提交的输入不改变作用范围。 */
 const appliedUserFilters = ref<Record<string, string> | null>(null);
 const resettingPending = ref(false);
+const userCriteria = computed(() => ({
+  keyword: keyword.value, status: status.value,
+  departmentId: departmentFilter.value, email: emailFilter.value,
+}));
+/** 批量操作针对上次成功查询的所有页，不能把还没搜索的输入当成生效范围。 */
+const filtersChanged = computed(() => {
+  const applied = appliedUserFilters.value;
+  return applied && Object.entries(userCriteria.value).some(([name, value]) => applied[name] !== value);
+});
 /** 编辑只复制当前记录；保存之前不修改表格中的服务端结果。 */
 const dialog = ref<HTMLDialogElement | null>(null),
   editUser = ref<DirectoryUser | null>(null),
@@ -125,13 +137,6 @@ async function submitWithCompanyEmail(event: KeyboardEvent) {
   await nextTick();
   (event.target as HTMLInputElement).form?.requestSubmit();
 }
-/** 工号和部门仅对有效的全系统 IT 角色开放；服务端仍独立核验。 */
-const canEditIdentity = computed(
-  () =>
-    profile.value?.roles.some(
-      (role) => role.module === "PLATFORM" && role.code === "IT_ADMIN",
-    ) ?? false,
-);
 const departmentChanged = computed(
   () => !!editUser.value && departmentId.value !== editUser.value.departmentId,
 );
@@ -260,10 +265,7 @@ async function loadDepartments() {
 /** 只在提交搜索或翻页时请求，避免每次按键触发数据库查询。 */
 async function load(selectedFilters?: Record<string, string>) {
   const version = ++queryVersion;
-  const userFilters = selectedFilters ?? {
-    keyword: keyword.value, status: status.value,
-    departmentId: departmentFilter.value, email: emailFilter.value,
-  };
+  const userFilters = selectedFilters ?? userCriteria.value;
   loading.value = true;
   error.value = "";
   try {
@@ -441,16 +443,17 @@ function search() {
 }
 function flip(delta: number) {
   page.value += delta;
-  void load();
+  void load(appliedUserFilters.value ?? undefined);
 }
-watch(tab, () => {
+function clearFilters() {
   keyword.value = "";
   status.value = "";
   departmentFilter.value = "";
   parentFilter.value = "";
   emailFilter.value = "";
   search();
-});
+}
+watch(tab, clearFilters);
 onMounted(async () => {
   try {
     await loadDepartments();
@@ -463,7 +466,6 @@ onMounted(async () => {
 <template>
   <section class="page-heading">
     <div>
-      <span class="eyebrow">组织管理</span>
       <h1>组织与人员</h1>
       <p>维护员工账号与部门信息 · 公司编号 {{ companyCode }}</p>
     </div>
@@ -501,11 +503,12 @@ onMounted(async () => {
         部门管理
       </button>
     </div>
-    <form class="toolbar" @submit.prevent="search">
+    <form class="directory-search" @submit.prevent="search" :aria-label="tab === 'users' ? '人员筛选' : '部门筛选'">
       <label class="list-filter-field"
         ><span>{{ tab === "users" ? "姓名或工号" : "部门名称或编码" }}</span
         ><input
           v-model="keyword"
+          type="search"
           :aria-label="
             tab === 'users' ? '搜索姓名或工号' : '搜索部门名称或编码'
           "
@@ -523,11 +526,11 @@ onMounted(async () => {
           <option value="">全部状态</option>
           <option value="ACTIVE">正常</option>
           <option value="DISABLED">已停用</option>
-          <option value="DEPARTED">已离职</option>
+          <option v-if="tab === 'users'" value="DEPARTED">已离职</option>
         </select></label
       ><label v-if="tab === 'users'" class="list-filter-field"
         >所属部门
-        <select v-model="departmentFilter">
+        <select v-model="departmentFilter" @change="search">
           <option value="">全部部门</option>
           <option v-for="d in departmentOptions" :key="d.id" :value="d.id">
             {{ d.name }}
@@ -536,7 +539,7 @@ onMounted(async () => {
       </label>
       <label v-else class="list-filter-field"
         >上级部门
-        <select v-model="parentFilter">
+        <select v-model="parentFilter" @change="search">
           <option value="">全部上级部门</option>
           <option v-for="d in departmentOptions" :key="d.id" :value="d.id">
             {{ d.name }}
@@ -544,22 +547,25 @@ onMounted(async () => {
         </select>
       </label>
       <label v-if="tab === 'users'" class="list-filter-field"
-        >公司邮箱<input v-model="emailFilter" type="search" maxlength="200"
+        >公司邮箱<input v-model="emailFilter" type="search" placeholder="输入公司邮箱" maxlength="200"
       /></label>
-      <button class="secondary" :disabled="loading">搜索</button>
-      <button
-        v-if="tab === 'users' && canEditIdentity"
-        type="button"
-        class="secondary people-bulk-reset"
-        :disabled="loading || resettingPending || !appliedUserFilters"
-        @click="resetPendingPasswords"
-      >
+      <div class="directory-search-actions">
+        <button type="submit" class="secondary" :disabled="loading"><Icon name="search" :size="16" />搜索</button>
+        <button type="button" class="text-button" @click="clearFilters">重置</button>
+      </div>
+    </form>
+    <div v-if="tab === 'users' && canEditIdentity" class="people-bulk">
+      <span v-if="filtersChanged" role="status">筛选条件有改动，请先搜索再批量重置。</span>
+      <span v-else>批量操作仅处理当前查询所有页中的待设密账号。</span>
+      <button type="button" class="text-button people-bulk-reset"
+        :disabled="loading || resettingPending || !appliedUserFilters || !!filtersChanged || !total"
+        @click="resetPendingPasswords">
         {{ resettingPending ? "正在重置…" : "一键重置待设密密码" }}
       </button>
-    </form>
+    </div>
     <p v-if="error" class="form-error inset" role="alert">{{ error }}</p>
     <div v-if="loading" class="loading-line" role="status">正在读取…</div>
-    <div class="table-scroll">
+    <div class="table-scroll directory-list">
       <table v-if="tab === 'users'" class="directory-table">
         <thead>
           <tr>
@@ -596,6 +602,13 @@ onMounted(async () => {
               >
             </td>
             <td class="right actions">
+              <button
+                v-if="canAssignRoles && user.status === 'ACTIVE' && user.id !== profile?.user.id"
+                type="button"
+                class="text-button"
+                :aria-label="'分配角色 · ' + user.name + ' ' + user.employeeNo"
+                @click="roleTarget = user"
+              >分配角色</button>
               <button
                 v-if="user.id !== profile?.user.id && user.status === 'ACTIVE'"
                 class="text-button"
@@ -669,12 +682,12 @@ onMounted(async () => {
       </table>
     </div>
     <div
-      v-if="!loading && !users.length && !departments.length"
+      v-if="!error && !loading && !users.length && !departments.length"
       class="empty-state"
     >
       <Icon name="search" :size="28" />
       <h3>没有找到匹配记录</h3>
-      <p>试试调整搜索条件。</p>
+      <button type="button" class="text-button" @click="clearFilters">清除筛选</button>
     </div>
     <footer class="list-footer">
       <button
@@ -1066,11 +1079,83 @@ onMounted(async () => {
       </footer>
     </div>
   </dialog>
+  <RoleAssignment v-if="roleTarget && canAssignRoles" :employee="roleTarget" @close="roleTarget = undefined" />
 </template>
 
 <style scoped>
-.people-bulk-reset {
-  margin-inline-start: auto;
+.directory-search {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  align-items: end;
+  padding: 16px 20px;
+}
+.directory-search > .list-filter-field {
+  display: grid;
+  align-items: start;
+  gap: 6px;
+  flex: 1 1 140px;
+  min-width: 0;
+  max-width: 275px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  margin: 0;
+}
+.directory-search > .list-filter-field:first-child { flex-basis: 185px; }
+.directory-search > .list-filter-field:nth-child(2) { flex: 0 1 122px; }
+.directory-search :is(input,select) { width: 100%; min-width: 0; font-size: 13px; }
+.directory-search-actions, .people-bulk {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.people-bulk {
+  flex-wrap: wrap;
+  justify-content: space-between;
+  padding: 0 20px 10px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.people-bulk-reset { font-size: 12px; }
+.directory-list { container-type: inline-size; }
+.directory-table { table-layout: fixed; white-space: normal; }
+.directory-table td { overflow-wrap: anywhere; }
+.directory-table th:nth-child(1), .directory-table th:nth-child(2) { width: 20%; }
+.directory-table th:nth-child(4) { width: 108px; }
+.directory-table th:last-child { width: 266px; }
+.directory-table td:last-child { white-space: normal; }
+.directory-table .text-button { white-space: nowrap; }
+/* 左侧导航也占宽度。让中等窗口把操作放在姓名旁边，小屏继续沿用人员卡片。 */
+@media (min-width: 701px) {
+  @container (max-width: 880px) {
+    .directory-table, .directory-table tbody { display: block; }
+    .directory-table thead { display: none; }
+    .directory-table tr {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) max-content max-content;
+      align-items: center;
+      gap: 4px 16px;
+      padding: 12px 20px;
+      border-top: 1px solid var(--line);
+    }
+    .directory-table td { min-width: 0; padding: 0; border: none; }
+    .directory-table td:first-child { grid-area: 1 / 1; }
+    .directory-table td:nth-child(4) { grid-area: 1 / 2; }
+    .directory-table td:last-child { grid-area: 1 / 3; }
+    .directory-table td[data-label] { grid-column: 1 / -1; }
+    .directory-table td[data-label]::before { content: attr(data-label); margin-right: 12px; color: var(--text-secondary); }
+    .directory-table small { display: inline; margin-left: 8px; }
+  }
+}
+@media (max-width: 760px) {
+  .directory-search {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    padding: 14px;
+  }
+  .directory-search > .list-filter-field { max-width: none; }
+  .directory-search-actions { grid-column: 1/-1; }
+  .people-bulk { padding-inline: 14px; }
 }
 
 .people-import {

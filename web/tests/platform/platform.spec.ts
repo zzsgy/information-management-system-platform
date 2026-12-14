@@ -258,6 +258,183 @@ test("工作台优化回归：搜索焦点、待办入口与生产中心入口",
   await expect(search).toBeFocused();
 });
 
+test("公盘默认可找旧文件，重置保留共享部门，回收站可查保留期已满的记录", async ({ page }) => {
+  await signIn(page);
+  // 直接检查前端发给真实接口的范围，空库也能防止暗中加回最近一周。
+  const firstFiles = page.waitForResponse(response => response.url().includes("/drive/documents?"));
+  await page.goto("/platform.html#/drive?keyword=" + encodeURIComponent("历史资料"));
+  const files = await firstFiles;
+  expect(files.ok()).toBeTruthy();
+  const query = new URL(files.url()).searchParams;
+  expect(query.get("keyword")).toBe("历史资料");
+  expect(query.get("space")).toBe("ALL");
+  expect(query.has("uploadedFrom") || query.has("uploadedTo")).toBeFalsy();
+
+  await page.getByRole("group", { name: "资料空间分组" }).getByRole("button", { name: "部门共享" }).click();
+  const departments = page.getByRole("group", { name: "共享部门" });
+  const department = departments.getByRole("button").nth(1);
+  await department.click();
+  const bar = page.getByRole("form", { name: "公盘文件筛选" });
+  await bar.getByRole("button", { name: "更多筛选" }).click();
+  await bar.getByRole("button", { name: /上传日期范围/ }).click();
+  const preset = page.getByRole("dialog", { name: "上传日期范围" });
+  await preset.getByRole("combobox").selectOption("7");
+  await preset.getByRole("button", { name: "确定" }).click();
+  const from = bar.getByLabel("上传开始日期", { exact: true });
+  await expect(from).not.toHaveValue("");
+  await bar.getByRole("button", { name: "重置" }).click();
+  await expect(from).toHaveValue("");
+  await expect(bar.getByRole("searchbox")).toHaveValue("");
+  await expect(department).toHaveAttribute("aria-pressed", "true");
+  await page.keyboard.press("Alt+ArrowUp");
+  await expect(departments.getByRole("button", { name: "全部部门" })).toHaveAttribute("aria-pressed", "true");
+
+  await page.getByRole("button", { name: "回收站", exact: true }).click();
+  const recycle = page.getByRole("form", { name: "回收站筛选" });
+  await recycle.getByLabel("保留状态").selectOption("ELAPSED");
+  const requests = ["/drive/recycle?", "/drive/recycle/folders?"].map(path =>
+    page.waitForResponse(response => response.url().includes(path) && response.url().includes("retention=ELAPSED")),
+  );
+  await recycle.getByRole("button", { name: "搜索", exact: true }).click();
+  for (const response of await Promise.all(requests)) {
+    expect(response.ok()).toBeTruthy();
+    const params = new URL(response.url()).searchParams;
+    expect(params.has("deletedFrom") || params.has("deletedTo")).toBeFalsy();
+  }
+
+  await page.getByRole("button", { name: "企业公盘", exact: true }).click();
+  await page.getByRole("search", { name: "资料搜索" }).getByRole("button", { name: "搜索" }).click();
+  await expect(bar.getByRole("searchbox")).toHaveValue("历史资料");
+  await expect(page.getByRole("group", { name: "资料空间分组" }).getByRole("button", { name: "全部可见" })).toHaveAttribute("aria-pressed", "true");
+
+  // 管理面板关闭后把键盘焦点交还入口，不让 Tab 选到遮罩后的文件。
+  const manage = page.getByRole("button", { name: "管理配置", exact: true });
+  await manage.click();
+  const panel = page.getByRole("dialog", { name: "公盘管理配置" });
+  const close = panel.getByRole("button", { name: "关闭公盘管理配置" });
+  await expect(close).toBeFocused();
+  await close.press("Shift+Tab");
+  await expect(panel.getByRole("button", { name: "关闭", exact: true })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(panel).toBeHidden();
+  await expect(manage).toBeFocused();
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole("group", { name: "资料空间分组" }).getByRole("button", { name: "部门共享" }).click();
+  const picker = page.getByRole("combobox", { name: "选择共享部门" });
+  const [id] = await picker.selectOption({ index: 1 });
+  await bar.getByRole("button", { name: "重置" }).click();
+  await expect(picker).toHaveValue(id!);
+  await expect(page.locator(".drive-table-wrap")).toHaveAttribute("aria-busy", "false");
+  expect(await page.locator(".drive-table-wrap").evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+});
+
+test("管理员查找设置、人员和权限时保留当前授权，运维页支持直接定位", async ({ page }) => {
+  await signIn(page);
+  await page.goto("/platform.html#/people");
+  const search = page.getByRole("searchbox", { name: "查找设置" });
+  await search.fill("不存在的菜单");
+  await expect(page.getByText("没有匹配的设置", { exact: false })).toBeVisible();
+  await search.press("Escape");
+  await expect(search).toHaveValue("");
+  const form = page.getByRole("form", { name: "人员筛选" });
+  const reset = page.getByRole("button", { name: "一键重置待设密密码" });
+  await expect(reset).toBeEnabled();
+  await form.getByLabel("搜索姓名或工号").fill("尚未应用");
+  await expect(reset).toBeDisabled();
+  await form.getByRole("button", { name: "重置" }).click();
+  await expect(reset).toBeEnabled();
+
+  await page.setViewportSize({ width: 900, height: 800 });
+  const list = page.locator(".directory-list");
+  await expect(list.getByRole("button", { name: "编辑", exact: true }).first()).toBeVisible();
+  expect(await list.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await search.fill("分配人员角色");
+  await search.press("Enter");
+  await expect(search).toHaveValue("");
+  await page.getByRole("searchbox", { name: "搜索角色" }).fill("it_admin");
+  await page.getByRole("button", { name: /查看权限 · / }).click();
+  const dialog = page.getByRole("dialog");
+  const permission = dialog.getByRole("searchbox", { name: "搜索权限" });
+  await expect(permission).toBeVisible();
+  const options = dialog.getByRole("combobox");
+  const count = await options.count();
+  expect(count).toBeGreaterThan(0);
+  await permission.fill("权限无匹配项");
+  await permission.press("Enter");
+  await expect(dialog.getByText("没有匹配的权限")).toBeVisible();
+  await dialog.getByRole("button", { name: "清除", exact: true }).click();
+  await expect(options).toHaveCount(count);
+  await dialog.getByRole("button", { name: "关闭权限配置" }).click();
+
+  await search.fill("备份");
+  await search.press("Enter");
+  const jump = page.getByRole("navigation", { name: "运维快速定位" });
+  await jump.getByRole("button", { name: "任务与备份记录" }).click();
+  const tasks = page.getByRole("region", { name: "任务与备份记录" });
+  await expect(tasks).toBeFocused();
+  await expect(tasks.getByRole("navigation", { name: "运维分类" })).toBeInViewport();
+  await expect(page).toHaveURL(/#\/operations-console$/);
+
+  // 只改变页面上的输入，切换任务分类不能改写备份计划草稿。
+  const retention = page.getByRole("region", { name: "备份计划" }).getByLabel("保留天数");
+  await expect(tasks.locator(".ops-table")).toHaveAttribute("aria-busy", "false");
+  const draft = (await retention.inputValue()) === "36" ? "37" : "36";
+  await retention.fill(draft);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await tasks.getByRole("button", { name: "独立备份", exact: true }).click();
+  await expect(tasks.locator(".ops-table")).toHaveAttribute("aria-busy", "false");
+  await expect(retention).toHaveValue(draft);
+  expect(await tasks.locator(".ops-table").evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+});
+
+test("文库列表和审核入口互通，跨专题查阅后能原样返回搜索范围", async ({ page }) => {
+  await signIn(page);
+  await page.goto("/platform.html#/technical-library");
+  await page.getByRole("link", { name: "技术文库管理", exact: true }).click();
+  await page.getByLabel("内容类型").selectOption("BLOG");
+  await page.getByLabel("审核状态").selectOption("PUBLISHED");
+  await expect(page.locator(".review-count")).toBeVisible();
+  const first = page.locator(".review-item").first();
+  if (await first.count()) {
+    await first.getByRole("button", { name: "查看全文" }).click();
+    await expect(first.getByRole("button", { name: "收起全文" })).toHaveAttribute("aria-expanded", "true");
+  }
+  await page.getByRole("link", { name: "返回技术文库" }).click();
+  await expect(page.locator(".tech-index-heading")).toBeVisible();
+  const entry = page.locator(".tech-entry").first();
+  const nextPage = page.getByRole("navigation", { name: "文章分页" }).getByRole("link", { name: "下一页" });
+  if (await nextPage.count()) {
+    const last = page.locator(".tech-entry").last();
+    const lastTitle = await last.locator("strong").innerText();
+    await last.click();
+    const neighbors = page.getByRole("navigation", { name: "相邻文章" });
+    await neighbors.getByRole("link", { name: /^下一篇/ }).click();
+    await expect(page).toHaveURL(/page=2&article=/);
+    await neighbors.getByRole("link", { name: /^上一篇/ }).click();
+    await expect(page.locator(".tech-title")).toHaveText(lastTitle);
+    await page.getByRole("link", { name: "返回文章列表" }).click();
+    await expect(page.locator(".tech-index-heading")).toBeVisible();
+  }
+  if (await entry.count()) {
+    const title = (await entry.locator("strong").innerText()).trim().slice(0, 12);
+    const input = page.getByRole("searchbox", { name: "搜索技术文章" });
+    await input.fill(title);
+    await input.press("Enter");
+    await expect(page.locator(".tech-index-heading h2")).toHaveText("搜索结果");
+    await input.fill("尚未提交的新搜索");
+    await entry.click();
+    await page.getByRole("link", { name: "返回搜索结果" }).click();
+    await expect(input).toHaveValue(title);
+    const params = new URLSearchParams(new URL(page.url()).hash.split("?")[1]);
+    expect(params.has("topic")).toBeFalsy();
+    expect(params.get("page")).toBe("1");
+    await expect(entry).toBeVisible();
+  }
+});
+
 test("清朗青按钮文字可读，图片主题侧栏能透出壁纸", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await signIn(page);
@@ -459,13 +636,38 @@ test("人员与部门真实创建、角色分配、权限查看及审计查询",
   await employeeLogin(password);
   await expect(employee.getByRole("navigation", { name: "我的应用" })).toBeVisible();
   await expect(employee.getByRole("link", { name: "系统设置", exact: true })).toHaveCount(0);
+  await employee.goto("/platform.html#/technical-library");
+  await expect(employee.locator(".tech-index-heading")).toBeVisible();
+  await expect(employee.getByRole("link", { name: "技术文库管理", exact: true })).toHaveCount(0);
+  await employee.goto("/platform.html#/drive");
+  await expect(employee.getByRole("group", { name: "资料空间分组" })).toBeVisible();
+  await expect(employee.getByRole("button", { name: "管理配置", exact: true })).toHaveCount(0);
   await employee.goto("/platform.html#/library-admin");
   await expect(employee.getByRole("navigation", { name: "我的应用" })).toBeVisible();
   await page.getByLabel("搜索姓名或工号").fill("WEB" + suffix);
   await page.getByRole("main").getByRole("button", { name: "搜索", exact: true }).click();
   await expect(
-    page.getByRole("cell", { name: "网页验收人员" + suffix + " WEB" + suffix }),
+    page.getByRole("cell", { name: "网页验收人员" + suffix + " WEB" + suffix, exact: true }),
   ).toBeVisible();
+  // 从人员行进入时锁定已经选中的员工，取消后可以继续使用原来的筛选结果。
+  const quickAssign = page.getByRole("button", { name: "分配角色 · 网页验收人员" + suffix + " " + employeeNo });
+  await quickAssign.click();
+  const direct = page.getByRole("dialog", { name: "分配人员角色" });
+  await expect(direct.getByText(employeeNo, { exact: true })).toBeVisible();
+  await expect(direct.getByRole("combobox", { name: "选择人员" })).toHaveCount(0);
+  await expect(direct.getByRole("radio", { name: "职员", exact: true })).toBeChecked();
+  const directSave = direct.getByRole("button", { name: "保存角色" });
+  await expect(directSave).toBeDisabled();
+  await direct.getByRole("radio", { name: "未分配公盘角色", exact: true }).check();
+  await expect(direct.getByRole("status")).toContainText("将移除 公盘 · 职员");
+  await direct.getByRole("radio", { name: "职员", exact: true }).check();
+  await expect(directSave).toBeDisabled();
+  await direct.getByRole("checkbox", { name: "周会组织人员", exact: true }).check();
+  await expect(direct.getByRole("status")).toContainText("将新增 平台 · 周会组织人员");
+  await expect(directSave).toBeEnabled();
+  await direct.getByRole("button", { name: "取消", exact: true }).click();
+  await expect(quickAssign).toBeFocused();
+  await expect(page.getByLabel("搜索姓名或工号")).toHaveValue(employeeNo);
   await page.getByRole("link", { name: "角色与权限", exact: true }).click();
   await page.getByRole("button", { name: "分配人员角色" }).click();
   const roleDialog = page

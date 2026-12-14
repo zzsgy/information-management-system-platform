@@ -78,6 +78,12 @@ const replyId = ref<string | null>(null),
 const askPassword =
   inject<(prompt: string) => Promise<string | null>>("askPassword")!;
 const props = defineProps<{ library?: boolean }>();
+// 待审文章始终展示全文。已处理文章按需展开，长文和插图不再推远后面的标题。
+const expandedArticles = ref(new Set<string>());
+function toggleArticle(id: string) {
+  if (expandedArticles.value.has(id)) expandedArticles.value.delete(id);
+  else expandedArticles.value.add(id);
+}
 const base = props.library ? "/admin/technical-library" : "/admin/community";
 /** 防止慢请求覆盖切换后的审核分组或页码。 */
 let generation = 0;
@@ -124,6 +130,7 @@ async function load() {
 function change(next: Tab, nextPage = 1) {
   tab.value = next;
   page.value = nextPage;
+  expandedArticles.value.clear();
   replyId.value = null;
   notice.value = "";
   rows.value = [];
@@ -228,12 +235,13 @@ onMounted(load);
 </script>
 
 <template>
-  <section class="community-admin">
+  <section class="community-admin" :class="{ 'library-admin': library }">
     <header class="portal-heading">
       <div>
         <h1>{{ library ? "技术文库管理" : "社区管理" }}</h1>
         <p class="muted">{{ library ? "审核技术文章和文章评论，管理已发布的内容。" : "审核动态和投票，维护社区分类并办理员工建议。" }}</p>
       </div>
+      <a v-if="library" class="return-library" href="#/technical-library">返回技术文库</a>
     </header>
     <nav v-if="!library" class="module-tabs" aria-label="社区管理分类">
       <button
@@ -291,6 +299,7 @@ onMounted(load);
             aria-label="按敏感词搜索"
           /><button class="secondary" :disabled="saving">搜索</button>
         </form>
+        <span v-if="library && !loading && !error" class="review-count" role="status">{{ states[status] }} {{ total }} 条</span>
         <button class="secondary" :disabled="loading || saving" @click="load">
           刷新
         </button>
@@ -334,7 +343,8 @@ onMounted(load);
         <EmptyState v-else-if="!error" title="未找到敏感词" icon="search" />
       </template>
       <template v-else>
-        <article v-for="item in rows" :key="item.id" class="review-item">
+        <article v-for="item in rows" :key="item.id" class="review-item"
+          :class="{ 'review-brief': library && item.kind === 'BLOG' && item.status !== 'PENDING' }">
           <div class="meta">
             <span
               class="state"
@@ -345,7 +355,8 @@ onMounted(load);
               >{{ states[item.status] }}</span
             ><span
               >{{ library ? (item.parentId ? '文章评论' : '技术文章') : item.kind==='POLL' ? '社区投票' : channelNames[item.channel] + ' · ' + (item.parentId ? '评论' : '帖子') }}</span
-            ><time>{{ dateTime(item.createdAt) }}</time>
+            ><span v-if="library">{{ item.anonymous ? "马甲" : "发布人" }} · {{ item.displayName }}</span>
+            <time>{{ dateTime(item.createdAt) }}</time>
           </div>
           <h3 v-if="item.title"><CommunityMessageBody compact :body="item.title" /></h3>
           <p v-if="item.maxChoices" class="muted">{{ item.allowOptions?'开放征集':'固定选项' }} · {{ item.maxChoices===1?'单选':'最多选 '+item.maxChoices+' 项' }} · {{ item.closesAt?dateTime(item.closesAt)+' 截止':'长期开放' }}</p>
@@ -355,7 +366,14 @@ onMounted(load);
           <p v-if="item.parentId && item.parentTitle" class="muted">
             评论于「<CommunityMessageBody compact :body="item.parentTitle" />」
           </p>
-          <CommunityBlogBody v-if="item.kind==='BLOG'" :value="item.body" :image-base="'/api/v1/admin/technical-library/articles/'+item.id+'/images'"/>
+          <template v-if="item.kind === 'BLOG'">
+            <button v-if="library && item.status !== 'PENDING'" type="button" class="text-button review-toggle"
+              :aria-expanded="expandedArticles.has(item.id)" @click="toggleArticle(item.id)">
+              {{ expandedArticles.has(item.id) ? '收起全文' : '查看全文' }}
+            </button>
+            <CommunityBlogBody v-if="!library || item.status === 'PENDING' || expandedArticles.has(item.id)"
+              :value="item.body" :image-base="'/api/v1/admin/technical-library/articles/'+item.id+'/images'" />
+          </template>
           <CommunityMessageBody v-else class="content-text" :body="item.body"/>
           <ul
             v-if="item.options.length"
@@ -378,7 +396,7 @@ onMounted(load);
               alt="提交审核的配图"
               loading="lazy"
           /></a>
-          <div class="meta">
+          <div v-if="!library" class="meta">
             <span
               >{{ item.anonymous ? "马甲" : "发布人" }} ·
               {{ item.displayName }}</span
@@ -537,6 +555,31 @@ onMounted(load);
   justify-items: start;
   gap: 9px;
   overflow-wrap: anywhere;
+}
+.return-library { color: var(--brand-hover); font-size: 14px; text-underline-offset: 3px; }
+.library-admin .review-panel { padding: clamp(14px, 1.45vw, 22px); }
+.library-admin .review-toolbar .controls label { display: flex; flex-direction: row; align-items: center; }
+.library-admin .controls select { width: auto; }
+.review-count { margin-inline-start: auto; color: var(--text-secondary); font-size: 13px; }
+.library-admin .review-item { grid-template-columns: minmax(0, 1fr); }
+.library-admin .review-item > * { max-width: 100%; }
+.review-brief.review-item {
+  padding: 14px 0;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: 6px 18px;
+}
+.review-brief h3 { grid-area: 1 / 1; font-size: 15px; }
+.review-brief .meta { grid-area: 2 / 1; }
+.review-brief .review-toggle { grid-area: 1 / 2 / 3 / 3; align-self: center; font-size: 14px; }
+.review-brief .review-actions { grid-area: 1 / 3 / 3 / 4; align-self: center; }
+.review-brief > :not(h3, .meta, .review-toggle, .review-actions) { grid-column: 1 / -1; }
+@media (max-width: 760px) {
+  .library-admin .review-toolbar .controls { width: 100%; justify-content: space-between; }
+  .library-admin .review-toolbar .controls label { flex-direction: column; align-items: flex-start; }
+  .review-brief.review-item { grid-template-columns: minmax(0, 1fr) auto; }
+  .review-brief .meta, .review-brief h3 { grid-column: 1 / -1; }
+  .review-brief .review-toggle { grid-area: 3 / 1; padding-left: 0; }
+  .review-brief .review-actions { grid-area: 3 / 2; }
 }
 .review-tags { display: flex; flex-wrap: wrap; gap: 5px; }
 .review-tags span { padding: 3px 8px; border-radius: 6px; background: var(--brand-soft); color: var(--brand); font-size: 13px; }

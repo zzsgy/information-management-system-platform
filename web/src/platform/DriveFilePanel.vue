@@ -4,6 +4,7 @@ import { api, mutate, dateTime, query } from "./api";
 import { driveAccept, uploadDrive } from "./driveUpload";
 import { isDrivePreviewable } from "./drivePreview";
 import OfficeEditor from "./OfficeEditor.vue";
+import { useDriveDialog } from "./useDriveDialog";
 import DriveManagement from "./DriveManagement.vue";
 import OfficeStatus from "./OfficeStatus.vue";
 import Icon from "../preview/PlatformIcon.vue";
@@ -40,6 +41,7 @@ interface Folder {
 }
 const props = defineProps<{ id: string }>(),
   emit = defineEmits<{ close: []; changed: []; read: [document: Doc] }>();
+const { closeButton, keepFocus } = useDriveDialog();
 const ask = inject<(title: string) => Promise<string | null>>("askPassword")!;
 const doc = ref<Doc>(),
   versions = ref<Version[]>([]),
@@ -63,7 +65,7 @@ const doc = ref<Doc>(),
   versionTotal = ref(0),
   picker = ref<HTMLInputElement>(),
   uploadLabel = ref(""),
-  office = ref(false),
+  office = ref<boolean>(),
   editing = ref(false);
 const abort = new AbortController();
 let alive = true;
@@ -265,6 +267,8 @@ onUnmounted(() => {
       role="dialog"
       aria-modal="true"
       aria-label="文件详情"
+      @keydown.tab="keepFocus"
+      @keydown.esc.stop="!busy && !mode && !editing && !management && emit('close')"
     >
       <header class="detail-heading">
         <span class="detail-file-icon"><Icon name="file" :size="28" /></span>
@@ -273,6 +277,7 @@ onUnmounted(() => {
           <h2>{{ doc?.name || "正在加载" }}</h2>
         </div>
         <button
+          ref="closeButton"
           class="detail-close"
           aria-label="关闭文件详情"
           :disabled="busy"
@@ -410,10 +415,10 @@ onUnmounted(() => {
           </div>
           <p v-if="uploadLabel" role="status">{{ uploadLabel }}</p>
           <p
-            v-if="!office && /\.(docx?|xlsx?|pptx?)$/i.test(doc.name)"
+            v-if="office === false && /\.(docx?|xlsx?|pptx?)$/i.test(doc.name)"
             class="muted"
           >
-            Office在线服务尚未配置。当前可上传、下载与管理历史版本。
+            Office 在线编辑暂不可用。
           </p>
           <form v-if="mode" class="detail-form" @submit.prevent="submit">
             <label v-if="mode === 'RENAME'"
@@ -510,11 +515,11 @@ onUnmounted(() => {
           <div class="version-heading">
             <div>
               <h3><Icon name="history" :size="18" />历史版本</h3>
-              <p class="muted">保留每次更新的记录，可查看或下载历史内容。</p>
+              <p class="muted">每次更新都会保留记录，当前版本已标出。</p>
             </div>
           </div>
           <div class="version-table">
-            <table>
+            <table aria-label="历史版本">
               <thead>
                 <tr>
                   <th>版本</th>
@@ -541,8 +546,8 @@ onUnmounted(() => {
                       versionSources[version.sourceType] || version.sourceType
                     }}
                   </td>
-                  <td>{{ version.createdByName }}</td>
-                  <td>{{ dateTime(version.createdAt) }}</td>
+                  <td class="version-author">{{ version.createdByName }}</td>
+                  <td class="version-time">{{ dateTime(version.createdAt) }}</td>
                   <td>
                     <button
                       v-if="isDrivePreviewable(version.mediaType)"
@@ -713,6 +718,8 @@ onUnmounted(() => {
   margin-bottom: 20px;
 }
 .detail-summary span {
+  min-width: 0;
+  overflow-wrap: anywhere;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -834,19 +841,48 @@ onUnmounted(() => {
   }
   .detail-heading,
   .detail-body {
-    padding: 20px;
+    padding: 16px;
   }
   .detail-file-icon {
     display: none;
   }
   .detail-summary {
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+    padding: 12px;
+    margin-bottom: 12px;
   }
+  .detail-summary span { gap: 2px; }
+  .detail-summary span:last-child { grid-column: 1 / -1; }
   .drive-detail h2 {
     font-size: 17px;
   }
-  .version-table table {
-    min-width: 570px;
+  .version-heading { padding-top: 14px; margin-top: 14px; }
+  .version-table, .version-table table, .version-table tbody {
+    display: block;
+    min-width: 0;
+    max-width: 100%;
+    border: 0;
   }
+  .version-table thead { display: none; }
+  .version-table tr {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px 14px;
+    background: var(--surface-muted);
+    border-radius: var(--radius-control);
+    padding: 12px;
+    margin-bottom: 8px;
+  }
+  .version-table td { border: 0; padding: 0; overflow-wrap: anywhere; }
+  .version-table td:first-child { margin-right: auto; }
+  .version-table .version-author, .version-table .version-time {
+    color: var(--text-secondary);
+    font-size: 12px;
+  }
+  .version-author::before { content: "创建人 "; }
+  .version-table td:last-child { width: 100%; }
+  .version-table td .text-button { padding: 7px 10px 7px 0; min-height: 34px; }
 }
 </style>

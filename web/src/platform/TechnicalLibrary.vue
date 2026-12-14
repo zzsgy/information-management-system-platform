@@ -17,7 +17,8 @@ import {
   watch,
 } from "vue";
 import Icon from "../preview/PlatformIcon.vue";
-import { api } from "./api";
+import EmptyState from "./EmptyState.vue";
+import { api, can } from "./api";
 import { portalTime } from "./portal";
 import { CommunityBlogBody } from "./blogMarkdown";
 import CommunityBlogEditor from "./CommunityBlogEditor.vue";
@@ -61,7 +62,8 @@ const writing = ["write", "import", "edit"].includes(mode);
 const mine = mode === "mine";
 const draftId = editId || crypto.randomUUID();
 const selectedTopic = params.get("topic") || "";
-const search = ref(params.get("q") || "");
+const queryText = params.get("q") || "";
+const search = ref(queryText);
 const page = Math.max(1, Number.parseInt(params.get("page") || "1", 10) || 1);
 const topics = ref<{ name: string; total: number }[]>([]);
 const articles = ref<Article[]>([]),
@@ -77,11 +79,16 @@ const imageDialog = ref<HTMLDialogElement>(),
   enlarged = ref({ src: "", alt: "" });
 const catalogOpen = ref(false),
   outlineOpen = ref(false);
-const topic = computed(() => selectedTopic || detail.value?.articleTopic || "");
-const description = computed(() =>
-  mine ? "我的文章" : topic.value || "全部文章",
-);
-const pages = computed(() => Math.ceil(total.value / 12));
+// 从列表进入的链接带有页码，跨专题搜索不能被当前文章的专题缩小。首页直达仍按文章专题浏览。
+const fromList = params.has("page") || !!queryText;
+const topic = computed(() => selectedTopic || (!fromList && detail.value?.articleTopic) || "");
+const description = computed(() => mine ? "我的文章" : queryText ? "搜索结果" : topic.value || "全部文章");
+const catalogItems = computed(() => [
+  { name: "", total: topics.value.reduce((sum, item) => sum + item.total, 0) },
+  ...topics.value,
+]);
+const pageSize = 12;
+const pages = computed(() => Math.ceil(total.value / pageSize));
 const index = computed(() =>
   articles.value.findIndex((item) => item.id === articleId),
 );
@@ -129,24 +136,24 @@ function link(values: Record<string, string | number | undefined> = {}) {
     if (value) query.set(key, String(value));
   return "#/technical-library" + (query.size ? "?" + query : "");
 }
-function articleLink(id: string) {
+function articleLink(id: string, targetPage = page) {
   return link({
     topic: topic.value,
-    q: params.get("q") || "",
-    page,
+    q: queryText,
+    page: targetPage,
     article: id,
   });
 }
 function listLink(targetPage = 1) {
   return link({
     topic: topic.value,
-    q: params.get("q") || "",
+    q: queryText,
     mode: mine ? "mine" : "",
     page: targetPage,
   });
 }
 function findArticles() {
-  location.hash = link({ q: search.value.trim() });
+  location.hash = link({ topic: topic.value, q: search.value.trim() });
 }
 function historyDraft(id: string) {
   history.replaceState(history.state, "", link({ mode: "edit", edit: id }));
@@ -154,6 +161,29 @@ function historyDraft(id: string) {
 function submitted() {
   location.hash = link({ mode: "mine" });
 }
+const previous = ref<Article>(), following = ref<Article>();
+function catalogPage(number: number, size = pageSize) {
+  const query = new URLSearchParams({ page: String(number), pageSize: String(size) });
+  if (topic.value) query.set("topic", topic.value);
+  if (queryText) query.set("q", queryText);
+  return api<ForumPage<Article>>("/technical-library/articles?" + query);
+}
+
+async function loadNeighbors() {
+  const i = index.value;
+  if (i < 0) return;
+  previous.value = articles.value[i - 1];
+  following.value = articles.value[i + 1];
+  // 只在跨页处补查相邻的一篇。每页取 1 条时，页码就是文章在当前结果中的序号。
+  const position = (page - 1) * pageSize + i + 1;
+  try {
+    if (!previous.value && position > 1) previous.value = (await catalogPage(position - 1, 1)).items[0];
+    if (!following.value && position < total.value) following.value = (await catalogPage(position + 1, 1)).items[0];
+  } catch {
+    // 相邻页暂不可用时仍可通过页码链接浏览，正文和讨论保持可用。
+  }
+}
+
 async function load() {
   loading.value = true;
   error.value = "";
@@ -182,17 +212,10 @@ async function load() {
         drafts.value = result.items;
         total.value = result.total;
       } else {
-        const query = new URLSearchParams({
-          page: String(page),
-          pageSize: "12",
-        });
-        if (topic.value) query.set("topic", topic.value);
-        if (params.get("q")) query.set("q", params.get("q")!);
-        const result = await api<ForumPage<Article>>(
-          "/technical-library/articles?" + query,
-        );
+        const result = await catalogPage(page);
         articles.value = result.items;
         total.value = result.total;
+        if (articleId) void loadNeighbors();
       }
     }
   } catch (e) {
@@ -336,25 +359,30 @@ watch(body, track);
     :style="{ '--tech-sticky-top': headerHeight + 'px' }"
   >
     <header class="tech-header">
-      <a class="tech-brand" :href="link()"
-        ><Icon name="file" :size="25" />
-        <h1>技术文库</h1></a
-      >
-      <form role="search" class="tech-search" @submit.prevent="findArticles">
-        <input
-          v-model="search"
-          type="search"
-          maxlength="100"
-          aria-label="搜索技术文章"
-          placeholder="搜索文章标题或正文"
-        /><button class="secondary">搜索</button>
+      <div class="tech-heading">
+        <a class="tech-brand" :href="link()"><h1>技术文库</h1></a>
+        <a v-if="can('PLATFORM.LIBRARY_MANAGE')" class="tech-manage" href="#/library-admin" aria-label="技术文库管理">
+          <Icon name="settings" :size="15" />管理
+        </a>
+      </div>
+      <form role="search" aria-label="技术文库" class="tech-search" @submit.prevent="findArticles">
+        <label>
+          <Icon name="search" :size="16" />
+          <input v-model="search" type="search" maxlength="100" aria-label="搜索技术文章"
+            :placeholder="topic ? '在「' + topic + '」中搜索' : '搜索公开文章标题或正文'" />
+        </label>
+        <button class="secondary">搜索</button>
       </form>
       <nav aria-label="文章操作">
-        <a :href="link({ mode: 'mine' })">我的文章</a
-        ><a class="tech-action" :href="link({ mode: 'import' })">导入文档</a
-        ><a class="tech-action primary" :href="link({ mode: 'write' })"
-          >写文章</a
-        >
+        <a :href="link({ mode: 'mine' })" :aria-current="mine ? 'page' : undefined">
+          <Icon name="user" :size="16" />我的文章
+        </a>
+        <a class="tech-action" :href="link({ mode: 'import' })">
+          <Icon name="upload" :size="16" />导入文档
+        </a>
+        <a class="tech-action primary" :href="link({ mode: 'write' })">
+          <Icon name="edit" :size="16" />写文章
+        </a>
       </nav>
     </header>
     <p v-if="error" class="form-error" role="alert">
@@ -379,23 +407,15 @@ watch(body, track);
         </button>
         <nav id="reader-catalog" aria-label="文库目录">
           <h2>文库目录</h2>
-          <a
-            :href="link()"
-            :aria-current="
-              !topic && !mine && !writing && !articleId ? 'page' : undefined
-            "
-            >全部文章</a
-          >
-          <template v-for="group in topics" :key="group.name">
-            <a
-              :href="link({ topic: group.name })"
-              :aria-current="
-                topic === group.name && !articleId ? 'page' : undefined
-              "
-              ><span>{{ group.name }}</span
-              ><small>{{ group.total }}</small></a
-            >
-            <div v-if="topic === group.name" class="tech-children">
+          <template v-for="group in catalogItems" :key="group.name">
+            <a :href="link({ topic: group.name, q: queryText })"
+              :title="(group.name || '全部文章') + ' · 共 ' + group.total + ' 篇公开文章'"
+              :aria-current="topic === group.name && !mine && !writing && !articleId ? 'page' : undefined">
+              <span>{{ group.name || '全部文章' }}</span>
+              <small>{{ group.total }}</small>
+            </a>
+            <div v-if="articleId && topic === group.name" class="tech-children">
+              <span v-if="queryText" class="tech-result-label">“{{ queryText }}” 的搜索结果</span>
               <a
                 v-for="post in articles"
                 :key="post.id"
@@ -459,9 +479,14 @@ watch(body, track);
         />
         <template v-else-if="detail">
           <article class="tech-paper">
-            <a class="tech-crumb" :href="link({ topic })">{{
-              detail.articleTopic
-            }}</a>
+            <nav class="tech-crumb" aria-label="文章位置">
+              <a :href="listLink(page)" class="tech-back">
+                <Icon name="arrow" :size="15" />{{ queryText ? '返回搜索结果' : '返回文章列表' }}
+              </a>
+              <span v-if="pages > 1">第 {{ page }} 页</span>
+              <Icon name="chevron" :size="14" />
+              <a :href="link({ topic: detail.articleTopic })">{{ detail.articleTopic }}</a>
+            </nav>
             <h2 class="tech-title"><CommunityMessageBody compact :body="detail.title" /></h2>
             <div class="tech-byline">
               <span>{{ detail.displayName }} · {{ portalTime(detail.createdAt) }}</span>
@@ -481,14 +506,16 @@ watch(body, track);
               />
             </div>
             <nav class="tech-neighbors" aria-label="相邻文章">
-              <a v-if="index > 0" :href="articleLink(articles[index - 1]!.id)"
-                >上一篇 · <CommunityMessageBody compact :body="articles[index - 1]!.title" /></a
-              >
-              <a
-                v-if="index >= 0 && index < articles.length - 1"
-                :href="articleLink(articles[index + 1]!.id)"
-                >下一篇 · <CommunityMessageBody compact :body="articles[index + 1]!.title" /></a
-              >
+              <a v-if="previous" rel="prev" :href="articleLink(previous.id, index === 0 ? page - 1 : page)">
+                <span>上一篇</span><CommunityMessageBody compact :body="previous.title" />
+              </a>
+              <a v-else-if="index === 0 && page > 1" :href="listLink(page - 1)">上一页文章</a>
+              <a v-if="following" rel="next"
+                :href="articleLink(following.id, index === articles.length - 1 ? page + 1 : page)">
+                <span>下一篇</span><CommunityMessageBody compact :body="following.title" />
+              </a>
+              <a v-else-if="index >= 0 && index === articles.length - 1 && page < pages"
+                :href="listLink(page + 1)">下一页文章</a>
             </nav>
           </article>
           <CommunityDiscussion
@@ -499,7 +526,16 @@ watch(body, track);
         </template>
         <p v-else-if="loading" role="status">正在读取文章…</p>
         <section v-else-if="!error" class="tech-index">
-          <h2>{{ description }}</h2>
+          <header class="tech-index-heading">
+            <h2>{{ description }}</h2>
+            <span role="status">{{ total }} 篇</span>
+            <span v-if="pages > 1">第 {{ page }} / {{ pages }} 页</span>
+          </header>
+          <div v-if="queryText" class="tech-filter">
+            <span>{{ topic || "全部文章" }} · “{{ queryText }}”</span>
+            <a v-if="topic" :href="link({ q: queryText })">在全部文章中查找</a>
+            <a :href="link({ topic })">清除搜索</a>
+          </div>
           <template v-if="mine">
             <a
               v-for="item in drafts"
@@ -507,17 +543,13 @@ watch(body, track);
               class="tech-entry"
               :href="link({ mode: 'edit', edit: item.id })"
             >
-              <strong><CommunityMessageBody compact :body="item.title" /></strong
-              ><small
-                >{{ item.topic }} ·
-                {{ item.status ? forumStatuses[item.status] : "草稿"
-                }}{{
-                  item.status && item.version > item.submittedVersion
-                    ? " · 有未提交修改"
-                    : ""
-                }}
-                · {{ portalTime(item.updatedAt) }}</small
-              >
+              <strong><CommunityMessageBody compact :body="item.title" /></strong>
+              <small>{{ item.topic }} · {{ portalTime(item.updatedAt) }}</small>
+              <span class="tech-draft-status" :data-status="item.status">
+                {{ item.status ? forumStatuses[item.status] : "草稿" }}
+                <span v-if="item.status && item.version > item.submittedVersion"> · 有未提交修改</span>
+              </span>
+              <Icon name="chevron" :size="16" />
             </a>
           </template>
           <template v-else>
@@ -527,22 +559,24 @@ watch(body, track);
               class="tech-entry"
               :href="articleLink(item.id)"
             >
-              <strong><CommunityMessageBody compact :body="item.title" /></strong
-              ><small
-                >{{ item.articleTopic }} · {{ item.displayName }} ·
-                {{ portalTime(item.createdAt) }}</small
-              >
+              <strong><CommunityMessageBody compact :body="item.title" /></strong>
+              <small>
+                <span class="tech-topic-label">{{ item.articleTopic }}</span>
+                <span>{{ item.displayName }}</span>
+                <span v-if="item.commentCount">{{ item.commentCount }} 条评论</span>
+              </small>
+              <time :datetime="item.createdAt">{{ portalTime(item.createdAt) }}</time>
+              <Icon name="chevron" :size="16" />
             </a>
           </template>
-          <p v-if="!total">
-            {{
-              mine
-                ? "还没有文章草稿。"
-                : search
-                  ? "没有找到匹配的文章。"
-                  : "暂无已公开的文章。"
-            }}
-          </p>
+          <div v-if="!total" class="tech-empty">
+            <EmptyState v-if="mine" icon="edit" title="还没有写过文章" hint="可以在线写作，也可以导入已有文档。" />
+            <EmptyState v-else-if="queryText" icon="search" title="没有匹配的文章"
+              :hint="topic ? '可在全部文章中查找，或换个关键词。' : '试试更短的关键词，或清除搜索查看全部文章。'" />
+            <EmptyState v-else icon="file" title="暂无已公开的文章" />
+            <a v-if="mine" :href="link({ mode: 'write' })">写第一篇文章</a>
+            <a v-else-if="queryText || topic" :href="link()">查看全部文章</a>
+          </div>
           <nav v-if="pages > 1" class="tech-pager" aria-label="文章分页">
             <a v-if="page > 1" :href="listLink(page - 1)">上一页</a
             ><span>{{ page }} / {{ pages }}</span

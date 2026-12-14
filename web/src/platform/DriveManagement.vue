@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, inject, onMounted, ref } from "vue";
+import { useDriveDialog } from "./useDriveDialog";
 import { api, mutate, COLLECTION, query } from "./api";
 import Icon from "../preview/PlatformIcon.vue";
 interface Folder {
@@ -45,6 +46,9 @@ const props = defineProps<{
     openFolder: [folder: Folder];
   }>(),
   ask = inject<(title: string) => Promise<string | null>>("askPassword")!;
+const { closeButton, keepFocus } = useDriveDialog();
+// 填过内容后只能显式关闭，避免按 Esc 时丢失授权或建目录的输入。
+const edited = ref(false);
 const options = ref<Options>(),
   createdFolder = ref<Folder>(),
   grants = ref<Grant[]>([]),
@@ -196,6 +200,9 @@ onMounted(load);
       class="manage-sheet panel flow-dialog-shell"
       :class="{ 'file-grant-dialog': documentId }"
       role="dialog"
+      @input="edited = true"
+      @keydown.tab="keepFocus"
+      @keydown.esc.stop="!busy && !edited && emit('close')"
       aria-modal="true"
       :aria-label="documentId ? '人员授权' : '公盘管理配置'"
     >
@@ -221,6 +228,7 @@ onMounted(load);
         <button
           type="button"
           class="icon-button"
+          ref="closeButton"
           aria-label="关闭公盘管理配置"
           :disabled="busy"
           @click="emit('close')"
@@ -256,7 +264,7 @@ onMounted(load);
               {{
                 folder
                   ? "子目录沿用当前目录的分区与所属部门。"
-                  : "创建后可在公盘「全部可见」空间的「浏览目录」中找到。"
+                  : "创建后可直接查看目录，也可以从公盘「全部可见」进入。"
               }}
             </p>
             <div class="field-row create-fields">

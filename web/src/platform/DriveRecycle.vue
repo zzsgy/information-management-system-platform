@@ -3,7 +3,6 @@ import ConfirmedDateField from "../components/ConfirmedDateField.vue";
 import { computed, inject, onMounted, ref } from "vue";
 import { api, mutate, dateTime, query } from "./api";
 import DateRangePreset from "./DateRangePreset.vue";
-import { recentDateRange } from "./listDates";
 interface Item {
   id: string;
   name: string;
@@ -21,22 +20,23 @@ const items = ref<Item[]>([]),
   total = ref(0),
   error = ref(""),
   busy = ref(false),
+  loading = ref(false),
   chosen = ref<Item>(),
   action = ref(""),
   folder = ref(false),
   reason = ref("");
-const recycleRange = recentDateRange(7);
+// 保留期已满的项目至少已回收 30 天。默认按所有日期查，避免与保留状态冲突。
 const kind = ref("files"),
   folderPage = ref(1),
   folderTotal = ref(0),
   keyword = ref(""),
-  deletedFrom = ref(recycleRange.from),
-  deletedTo = ref(recycleRange.to),
+  deletedFrom = ref(""),
+  deletedTo = ref(""),
   retention = ref("");
 const applied = ref({
   keyword: "",
-  deletedFrom: recycleRange.from,
-  deletedTo: recycleRange.to,
+  deletedFrom: "",
+  deletedTo: "",
   retention: "",
 });
 const currentPage = computed(() =>
@@ -45,24 +45,37 @@ const currentPage = computed(() =>
   currentTotal = computed(() =>
     kind.value === "files" ? total.value : folderTotal.value,
   );
+// 切换日期时两张列表一起更新，避免把上一次搜索的数量显示在新条件下。
+let request = 0;
 async function load() {
+  const current = ++request;
+  loading.value = true;
+  error.value = "";
   try {
-    const result = await api<{ items: Item[]; total: number }>(
-      `/drive/recycle?${query({ ...applied.value, page: page.value, pageSize: 20 })}`,
-    );
-    items.value = result.items;
-    total.value = result.total;
-    const folderResult = await api<{ items: Item[]; total: number }>(
-      `/drive/recycle/folders?${query({ ...applied.value, page: folderPage.value, pageSize: 20 })}`,
-    );
-    folders.value = folderResult.items;
-    folderTotal.value = folderResult.total;
-    error.value = "";
+    const [files, directories] = await Promise.all([
+      api<{ items: Item[]; total: number }>(
+        `/drive/recycle?${query({ ...applied.value, page: page.value, pageSize: 20 })}`,
+      ),
+      api<{ items: Item[]; total: number }>(
+        `/drive/recycle/folders?${query({ ...applied.value, page: folderPage.value, pageSize: 20 })}`,
+      ),
+    ]);
+    if (current !== request) return;
+    items.value = files.items;
+    total.value = files.total;
+    folders.value = directories.items;
+    folderTotal.value = directories.total;
   } catch (failure) {
+    if (current !== request) return;
+    items.value = folders.value = [];
+    total.value = folderTotal.value = 0;
     error.value = (failure as Error).message;
+  } finally {
+    if (current === request) loading.value = false;
   }
 }
 function search() {
+  chosen.value = undefined;
   applied.value = {
     keyword: keyword.value,
     deletedFrom: deletedFrom.value,
@@ -76,7 +89,13 @@ function resetSearch() {
   keyword.value = deletedFrom.value = deletedTo.value = retention.value = "";
   search();
 }
+function switchTab(tab: string) {
+  if (kind.value === tab) return;
+  chosen.value = undefined;
+  kind.value = tab;
+}
 function turn(next: number) {
+  chosen.value = undefined;
   if (kind.value === "files") page.value = next;
   else folderPage.value = next;
   void load();
@@ -127,7 +146,7 @@ onMounted(load);
     <div class="recycle-heading">
       <div>
         <h2>回收站</h2>
-        <p class="muted">保留30天，到期后由负责人处理，不会自动清空。</p>
+        <p class="muted">回收后保留 30 天，到期由负责人处理，不会自动清空。</p>
       </div>
     </div>
     <p v-if="error" class="form-error" role="alert">{{ error }}</p>
@@ -183,15 +202,15 @@ onMounted(load);
       <button
         role="tab"
         :aria-selected="kind === 'files'"
-        @click="kind = 'files'"
+        @click="switchTab('files')"
       >
-        文件</button
+        文件 <span v-if="!loading && !error">{{ total }}</span></button
       ><button
         role="tab"
         :aria-selected="kind === 'folders'"
-        @click="kind = 'folders'"
+        @click="switchTab('folders')"
       >
-        目录
+        目录 <span v-if="!loading && !error">{{ folderTotal }}</span>
       </button>
     </div>
     <form v-if="chosen" class="recycle-form" @submit.prevent="apply">
@@ -208,7 +227,9 @@ onMounted(load);
           rows="2"
           required
         /></label
-      ><button class="primary" :disabled="busy">确认</button
+      ><button :class="action === 'PURGE' ? 'secondary danger' : 'primary'" :disabled="busy || loading">
+        {{ action === "RESTORE" ? "确认恢复" : "确认清理" }}
+      </button
       ><button
         type="button"
         class="secondary"
@@ -218,7 +239,7 @@ onMounted(load);
         取消
       </button>
     </form>
-    <div class="table-scroll">
+    <div class="table-scroll" :aria-busy="loading">
       <table aria-label="回收项目">
         <thead>
           <tr>
@@ -228,7 +249,10 @@ onMounted(load);
             <th>操作</th>
           </tr>
         </thead>
-        <tbody>
+        <tbody v-if="loading">
+          <tr><td colspan="4" role="status" class="muted">正在查询回收项目…</td></tr>
+        </tbody>
+        <tbody v-else>
           <tr v-for="item in kind === 'files' ? items : []" :key="item.id">
             <td>{{ item.name }}</td>
             <td>{{ dateTime(item.deletedAt) }}</td>
@@ -242,7 +266,7 @@ onMounted(load);
                 恢复</button
               ><button
                 v-if="item.canPurge && item.retentionElapsed"
-                class="text-button"
+                class="text-button danger"
                 @click="choose(item, 'PURGE')"
               >
                 清理
@@ -261,14 +285,14 @@ onMounted(load);
                 恢复目录</button
               ><button
                 v-if="item.retentionElapsed"
-                class="text-button"
+                class="text-button danger"
                 @click="choose(item, 'PURGE', true)"
               >
                 清理目录
               </button>
             </td>
           </tr>
-          <tr v-if="!(kind === 'files' ? items.length : folders.length)">
+          <tr v-if="!error && !currentTotal">
             <td colspan="4" class="muted">
               当前条件下暂无有权处理的回收项目。
             </td>
@@ -280,12 +304,12 @@ onMounted(load);
       <button
         type="button"
         class="secondary list-refresh"
-        :disabled="busy"
+        :disabled="busy || loading"
         @click="load()"
       >
         刷新列表
       </button>
-      <div class="list-pagination">
+      <div v-if="!loading && !error" class="list-pagination">
         <template v-if="currentTotal > 20">
           <button
             class="secondary"
@@ -294,7 +318,7 @@ onMounted(load);
           >
             上一页</button
           ><span>{{ currentPage }} / {{ Math.ceil(currentTotal / 20) }}</span>
-          ><button
+          <button
             class="secondary"
             :disabled="currentPage * 20 >= currentTotal"
             @click="turn(currentPage + 1)"
@@ -307,16 +331,15 @@ onMounted(load);
   </section>
 </template>
 <style scoped>
-.recycle-heading {
+.recycle-heading > div {
   display: flex;
   flex-wrap: wrap;
-  gap: 10px 16px;
-  justify-content: space-between;
-  align-items: center;
+  gap: 4px 14px;
+  align-items: baseline;
 }
-.recycle-heading h2 {
-  font-size: 20px;
-}
+.recycle-heading h2, .recycle-heading p { margin: 0; }
+.recycle-heading h2 { font-size: 19px; }
+.recycle-heading p { font-size: 13px; }
 .recycle-form {
   padding: 20px;
   background: var(--surface-muted);
@@ -333,34 +356,29 @@ onMounted(load);
 }
 .recycle-search {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 20px 24px;
-  background: var(--surface-muted);
-  padding: 16px 18px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  margin: 16px 0;
-}
-#drive-recycle-filters label {
-  margin: 0;
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  align-items: center;
+  grid-template-columns: minmax(166px, 1.5fr) minmax(114px, .9fr) repeat(3, minmax(142px, 1fr)) auto;
+  align-items: end;
   gap: 12px;
+  margin: 16px 0 8px;
 }
-.recycle-search input,
-.recycle-search select {
+#drive-recycle-filters :deep(.list-filter-field) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  font-size: 13px;
+}
+#drive-recycle-filters :deep(input),
+#drive-recycle-filters :deep(select),
+#drive-recycle-filters :deep(.time-choice) {
   min-width: 0;
   width: 100%;
   height: 40px;
   box-sizing: border-box;
   font: inherit;
-  font-size: 13px;
 }
 .recycle-filter-actions {
-  grid-column: 1 / -1;
   display: flex;
-  gap: 10px;
+  gap: 8px;
 }
 .recycle-tabs {
   display: flex;
@@ -382,10 +400,19 @@ onMounted(load);
   color: var(--brand);
   font-weight: 600;
 }
+@media (max-width: 1240px) {
+  .recycle-search { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
 @media (max-width: 860px) {
-  .recycle-search {
-    grid-template-columns: minmax(0, 1fr);
-  }
+  .recycle-search { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 560px) {
+  .recycle-search > label:first-child,
+  .recycle-filter-actions { grid-column: 1 / -1; }
+  .recycle-filter-actions button { flex: 1; }
+}
+@media (max-width: 359px) {
+  .recycle-search { grid-template-columns: minmax(0, 1fr); }
 }
 table {
   width: 100%;
@@ -393,12 +420,22 @@ table {
 }
 th,
 td {
-  padding: 16px 8px;
+  padding: 11px 8px;
+  overflow-wrap: anywhere;
   text-align: left;
   border-bottom: 1px solid var(--line);
   font-size: 14px;
 }
 td button {
   margin-right: 12px;
+}
+@media (max-width: 760px) {
+  table, tbody { display: block; min-width: 0; }
+  thead { display: none; }
+  tr { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding: 12px 0; border-bottom: 1px solid var(--line); }
+  td { border: 0; padding: 0; font-size: 13px; }
+  td:first-child, td:last-child { width: 100%; }
+  td:first-child { font-weight: 600; font-size: 14px; }
+  td button { padding-left: 0; }
 }
 </style>

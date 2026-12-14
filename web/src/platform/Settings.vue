@@ -212,22 +212,25 @@ onMounted(async () => {
 </script>
 
 <template>
-  <section class="settings-heading">
-    <span class="eyebrow">管理配置</span>
-    <h1>管理配置</h1>
-    <p class="muted">维护组织审批职责与档案授权配置。</p>
-  </section>
+  <header class="page-heading">
+    <div>
+      <h1>管理配置</h1>
+      <p>按职责配置审批人，管理档案相关设置。</p>
+    </div>
+  </header>
   <p v-if="error" class="form-error" role="alert">{{ error }}</p>
   <nav class="module-tabs" aria-label="配置分类">
     <button
       v-if="organization"
       :class="{ active: tab === 'organization' }"
+      :aria-pressed="tab === 'organization'"
       @click="tab = 'organization'"
     >
       组织审批职责</button
     ><button
       v-if="archive"
       :class="{ active: tab === 'archive' }"
+      :aria-pressed="tab === 'archive'"
       @click="tab = 'archive'"
     >
       档案授权配置
@@ -235,6 +238,7 @@ onMounted(async () => {
     <button
       v-if="fileTypeAdmin"
       :class="{ active: tab === 'fileTypes' }"
+      :aria-pressed="tab === 'fileTypes'"
       @click="openFileTypes"
     >
       档案文件类型
@@ -424,20 +428,13 @@ onMounted(async () => {
 </template>
 <style scoped>
 /* 同时查看公司与部门职责，窄屏保留完整的配置字段。 */
-.settings-heading {
-  margin-bottom: 24px;
-}
-.settings-heading h1 {
-  font-size: 24px;
-  margin: 6px 0;
-}
 .settings-grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr);
-  gap: 24px;
+  gap: 16px;
 }
 .settings-card {
-  padding: clamp(16px, 2vw, 28px);
+  padding: clamp(16px, 1.5vw, 22px);
   min-width: 0;
 }
 .settings-title {
@@ -445,33 +442,38 @@ onMounted(async () => {
   flex-wrap: wrap;
   justify-content: space-between;
   align-items: center;
-  gap: 20px;
+  gap: 10px;
+  margin-bottom: 16px;
 }
 .settings-title h2 {
-  margin: 8px 0 18px;
-  font-size: 20px;
+  margin: 4px 0 0;
+  font-size: 17px;
 }
 .settings-title select {
-  max-width: 340px;
+  max-width: min(240px, 100%);
+  min-width: 0;
 }
 .settings-note {
   font-size: 13px;
   line-height: 1.9;
   background: var(--surface-muted);
-  padding: 16px;
-  color: var(--ink);
+  padding: 10px 12px;
+  color: var(--text-secondary);
   border-radius: 8px;
-  margin-top: 24px;
+  margin: 14px 0 0;
 }
 .duty-row {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding: 24px 0;
+  padding: 14px 0;
+  gap: 12px;
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
   border-top: 1px solid var(--line);
 }
 .duty-row p {
-  margin: 10px 0;
+  margin: 5px 0;
 }
 .settings-links {
   display: flex;

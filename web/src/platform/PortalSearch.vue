@@ -6,6 +6,7 @@ import { searchSources, type SearchSource } from "./portal";
 
 /** 顶栏在页面切换间保留；仅从当前账号有入口权限的模块中选择。 */
 const props = defineProps<{ route: string }>();
+const emit = defineEmits<{ repeatDriveSearch: [keyword: string] }>();
 const available = computed(() => searchSources.filter(source => can(source.action)));
 const selected = ref<SearchSource[]>([]);
 const keyword = ref("");
@@ -60,7 +61,11 @@ function submit() {
   if (!checked.value.length) return;
   close();
   const page = checked.value.length > 1 ? "search" : checked.value[0].code;
-  location.hash = `#/${page}?keyword=${encodeURIComponent(keyword.value.trim())}`;
+  const value = keyword.value.trim();
+  const target = `#/${page}?keyword=${encodeURIComponent(value)}`;
+  // 公盘允许就地改筛选。再次提交相同地址不会触发 hashchange，直接让当前公盘恢复顶栏查询。
+  if (page === "drive" && location.hash === target) emit("repeatDriveSearch", value);
+  else location.hash = target;
 }
 onMounted(() => {
   document.addEventListener("pointerdown", outside);

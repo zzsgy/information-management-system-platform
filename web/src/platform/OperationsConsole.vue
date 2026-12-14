@@ -1,12 +1,21 @@
 <script setup lang="ts">
 import ConfirmedTimeChoice from "../components/ConfirmedTimeChoice.vue";
-import { computed, inject, onMounted, onUnmounted, ref } from "vue";
+import { computed, inject, nextTick, onMounted, onUnmounted, ref } from "vue";
 import { api, can, COLLECTION, dateTime, mutate, query, profile } from "./api";
 import ListFilters, { type ListFilterField } from "./ListFilters.vue";
 import { recentWeekFilters } from "./listDates";
 import ServiceHealthNotice from "./ServiceHealthNotice.vue";
 import ServiceConfigurations from "./ServiceConfigurations.vue";
 import DeploymentSettings from "./DeploymentSettings.vue";
+const isPlatformAdmin = computed(() =>
+  profile.value?.roles.some(role => role.module === "PLATFORM" && role.code === "IT_ADMIN"),
+);
+// 平台已用地址栏的 # 做路由。页内定位仅移动焦点，避免切出运维页、丢掉未提交的配置。
+function goToSection(id: string) {
+  const region = document.getElementById(id);
+  region?.focus({ preventScroll: true });
+  region?.scrollIntoView({ block: "start" });
+}
 const windowHours = Array.from({ length: 24 }, (_, hour) => ({
   value: String(hour),
   label: String(hour).padStart(2, "0") + ":00",
@@ -60,7 +69,9 @@ const summary = ref<Overview | null>(null),
   total = ref(0),
   listFilters = ref(recentWeekFilters("created")),
   busy = ref(false),
+  listError = ref(""),
   error = ref(""),
+  planEdited = ref(false),
   kind = ref("PROTECTION_CHECK"),
   reason = ref(""),
   sourceBackupId = ref(""),
@@ -216,20 +227,24 @@ async function load(background = false) {
     backups.value = points.items;
     if (detail.value?.id === detailId && currentDetail)
       detail.value = currentDetail;
-    if (!background) plan.value = { ...overview.backupPlan };
-    error.value = "";
+    if (!planEdited.value) plan.value = { ...overview.backupPlan };
+    listError.value = "";
   } catch (e) {
-    if (alive && current === generation) error.value = (e as Error).message;
+    if (alive && current === generation) listError.value = (e as Error).message;
   } finally {
     if (current === generation) busy.value = false;
   }
 }
-function tab(value: string) {
+function tab(value: string, currentDetail: Run | null = null) {
+  // 各分类返回的字段不同，等待新数据时不能把旧记录套入另一张表。
   section.value = value;
+  rows.value = [];
+  total.value = 0;
   listFilters.value = recentWeekFilters(filterFields[value]?.find((field) => field.type === "date")?.key);
   page.value = 1;
-  detail.value = null;
-  void load();
+  detail.value = currentDetail;
+  error.value = "";
+  return load();
 }
 /** 维护请求须再验证，提交后显示真实排队状态，不将后台未执行的请求标成成功。 */
 async function create() {
@@ -246,7 +261,7 @@ async function create() {
     };
     if (kind.value === "RESTORE_VERIFY")
       body.sourceBackupId = sourceBackupId.value;
-    detail.value = await mutate<Run>(
+    const created = await mutate<Run>(
       "/admin/operations/runs",
       "POST",
       body,
@@ -256,8 +271,7 @@ async function create() {
       password,
     );
     reason.value = "";
-    section.value = "runs";
-    await load();
+    await tab("runs", created);
   } catch (e) {
     error.value = (e as Error).message;
   } finally {
@@ -266,7 +280,10 @@ async function create() {
 }
 async function inspect(id: string) {
   try {
+    error.value = "";
     detail.value = await api<Run>(`/admin/operations/runs/${id}`);
+    await nextTick();
+    goToSection("ops-detail");
   } catch (e) {
     error.value = (e as Error).message;
   }
@@ -278,6 +295,7 @@ async function control(action: "retry" | "cancel") {
   );
   if (!password) return;
   busy.value = true;
+  error.value = "";
   try {
     const row = detail.value;
     detail.value = await mutate<Run>(
@@ -301,6 +319,7 @@ async function savePlan() {
   const password = await askPassword("保存独立备份计划");
   if (!password) return;
   busy.value = true;
+  error.value = "";
   try {
     await mutate(
       "/admin/operations/backup-plan",
@@ -317,6 +336,7 @@ async function savePlan() {
       password,
       plan.value.rowVersion,
     );
+    planEdited.value = false;
     planReason.value = "";
     await load();
   } catch (e) {
@@ -340,18 +360,28 @@ onUnmounted(() => {
 });
 </script>
 <template>
-  <ServiceHealthNotice show-healthy />
-  <section class="page-heading">
-    <div>
-      <span class="eyebrow">运维与数据保护</span>
-      <h1>运行状态与维护中心</h1>
-      <p>检查保护条件，核验双副本，追踪备份、恢复和后台任务。</p>
+  <header class="page-heading ops-heading">
+    <h1>运行状态与维护中心</h1>
+  </header>
+  <nav aria-label="运维快速定位" class="ops-locations">
+    <template v-if="isPlatformAdmin">
+      <button type="button" @click="goToSection('ops-deployment')">部署配置</button>
+      <button type="button" @click="goToSection('ops-services')">服务授权</button>
+    </template>
+    <button v-if="summary" type="button" @click="goToSection('ops-status')">保护状态</button>
+    <button type="button" @click="goToSection('ops-request')">检查与维护申请</button>
+    <button type="button" @click="goToSection('ops-tasks')">任务与备份记录</button>
+    <button v-if="can('PLATFORM.BACKUP_MANAGE')" type="button" @click="goToSection('ops-plan')">备份计划</button>
+  </nav>
+  <ServiceHealthNotice class="ops-health" show-healthy />
+  <template v-if="isPlatformAdmin">
+    <DeploymentSettings id="ops-deployment" class="ops-destination" tabindex="-1" />
+    <div id="ops-services" class="ops-destination" tabindex="-1" role="region" aria-label="服务授权">
+      <ServiceConfigurations />
     </div>
-  </section>
-  <DeploymentSettings v-if="profile?.roles.some(role => role.module === 'PLATFORM' && role.code === 'IT_ADMIN')" />
-  <ServiceConfigurations v-if="profile?.roles.some(role => role.module === 'PLATFORM' && role.code === 'IT_ADMIN')" />
-  <p v-if="error" class="form-error" role="alert">{{ error }}</p>
-  <div v-if="summary" class="management-summary ops-cards">
+  </template>
+  <p v-if="error || listError" class="form-error" role="alert">{{ error || listError }}</p>
+  <div v-if="summary" id="ops-status" class="management-summary ops-cards ops-destination" tabindex="-1" role="region" aria-label="保护状态">
     <article class="panel">
       <span>当前保护</span
       ><strong>{{
@@ -378,7 +408,7 @@ onUnmounted(() => {
       ><small>副本同步不能代替独立备份</small>
     </article>
   </div>
-  <section class="panel management-settings-panel ops-panel">
+  <section id="ops-request" class="panel management-settings-panel ops-panel ops-destination" tabindex="-1" aria-label="检查与维护申请">
     <div class="ops-section-heading">
       <h2>检查与维护申请</h2>
       <span v-if="!summary?.enabled" class="chip">维护任务尚未启用</span>
@@ -440,7 +470,7 @@ onUnmounted(() => {
       >
     </div>
   </section>
-  <section class="panel management-panel">
+  <section id="ops-tasks" class="panel management-panel ops-destination" tabindex="-1" aria-label="任务与备份记录">
     <nav class="module-tabs panel-tabs" aria-label="运维分类">
       <button
         v-for="[key, name] in [
@@ -451,6 +481,7 @@ onUnmounted(() => {
         ]"
         :key="key"
         :class="{ selected: section === key }"
+        :aria-pressed="section === key"
         @click="tab(key!)"
       >
         {{ name }}
@@ -467,7 +498,8 @@ onUnmounted(() => {
         load();
       "
     />
-    <div class="table-scroll">
+    <p v-if="listError && rows.length" class="form-error">刷新失败，下方保留上次读取的记录。</p>
+    <div class="table-scroll ops-table" :aria-busy="busy">
       <table v-if="section === 'runs'">
         <thead>
           <tr>
@@ -482,9 +514,9 @@ onUnmounted(() => {
         </thead>
         <tbody>
           <tr v-for="row in rows" :key="String(row.id)">
-            <td :title="String(row.id)">{{ String(row.id).slice(0, 8) }}</td>
-            <td>{{ stateText(row.kind) }}</td>
-            <td>
+            <td data-label="任务编号" :title="String(row.id)">{{ String(row.id).slice(0, 8) }}</td>
+            <td data-label="类型">{{ stateText(row.kind) }}</td>
+            <td data-label="状态">
               <span
                 class="status-badge"
                 :class="{
@@ -493,10 +525,10 @@ onUnmounted(() => {
                 >{{ stateText(row.state) }}</span
               >
             </td>
-            <td>{{ row.checkedCount }} / {{ row.totalCount }}</td>
-            <td>{{ row.failedCount }}</td>
-            <td>{{ dateTime(String(row.createdAt)) }}</td>
-            <td>
+            <td data-label="已核验 / 总数">{{ row.checkedCount }} / {{ row.totalCount }}</td>
+            <td data-label="异常数">{{ row.failedCount }}</td>
+            <td data-label="申请时间">{{ dateTime(String(row.createdAt)) }}</td>
+            <td data-label="操作">
               <button class="secondary" @click="inspect(String(row.id))">
                 查看详情
               </button>
@@ -517,12 +549,12 @@ onUnmounted(() => {
         </thead>
         <tbody>
           <tr v-for="row in rows" :key="String(row.id)">
-            <td :title="String(row.id)">{{ String(row.id).slice(0, 8) }}</td>
-            <td>{{ dateTime(String(row.verifiedAt)) }}</td>
-            <td>{{ row.tableCount }}</td>
-            <td>{{ row.objectCount }}</td>
-            <td>{{ row.fileCount }}</td>
-            <td>{{ dateTime(String(row.retainUntil)) }}</td>
+            <td data-label="备份编号" :title="String(row.id)">{{ String(row.id).slice(0, 8) }}</td>
+            <td data-label="验证时间">{{ dateTime(String(row.verifiedAt)) }}</td>
+            <td data-label="表数量">{{ row.tableCount }}</td>
+            <td data-label="原件数">{{ row.objectCount }}</td>
+            <td data-label="文件数">{{ row.fileCount }}</td>
+            <td data-label="至少保留至">{{ dateTime(String(row.retainUntil)) }}</td>
           </tr>
         </tbody>
       </table>
@@ -538,13 +570,13 @@ onUnmounted(() => {
         </thead>
         <tbody>
           <tr v-for="row in rows" :key="String(row.objectId)">
-            <td :title="String(row.objectId)">
+            <td data-label="原件编号" :title="String(row.objectId)">
               {{ String(row.objectId).slice(0, 8) }}
             </td>
-            <td>{{ stateText(row.state) }}</td>
-            <td>{{ dateTime(String(row.checkedAt)) }}</td>
-            <td>{{ row.byteSize }}</td>
-            <td>{{ row.errorMessage || row.errorCode || "—" }}<small v-if="row.errorMessage" class="muted">{{ row.errorCode }}</small></td>
+            <td data-label="副本核验">{{ stateText(row.state) }}</td>
+            <td data-label="最近检查">{{ dateTime(String(row.checkedAt)) }}</td>
+            <td data-label="字节数">{{ row.byteSize }}</td>
+            <td data-label="异常码">{{ row.errorMessage || row.errorCode || "—" }}<small v-if="row.errorMessage" class="muted">{{ row.errorCode }}</small></td>
           </tr>
         </tbody>
       </table>
@@ -561,19 +593,24 @@ onUnmounted(() => {
         </thead>
         <tbody>
           <tr v-for="row in rows" :key="String(row.id)">
-            <td :title="String(row.id)">{{ String(row.id).slice(0, 8) }}</td>
-            <td>{{ row.module }}</td>
-            <td>{{ row.jobType }}</td>
-            <td>{{ stateText(row.state) }}</td>
-            <td>{{ row.attemptCount }}</td>
-            <td>{{ row.errorMessage || row.errorCode || "—" }}<small v-if="row.errorMessage" class="muted">{{ row.errorCode }}</small></td>
+            <td data-label="任务编号" :title="String(row.id)">{{ String(row.id).slice(0, 8) }}</td>
+            <td data-label="所属模块">{{ row.module }}</td>
+            <td data-label="处理类型">{{ row.jobType }}</td>
+            <td data-label="状态">{{ stateText(row.state) }}</td>
+            <td data-label="尝试次数">{{ row.attemptCount }}</td>
+            <td data-label="异常码">{{ row.errorMessage || row.errorCode || "—" }}<small v-if="row.errorMessage" class="muted">{{ row.errorCode }}</small></td>
           </tr>
         </tbody>
       </table>
     </div>
     <div v-if="!rows.length" class="empty-state">
-      <h3>当前没有匹配记录</h3>
-      <p>检查执行后显示真实结果，未检测的副本不会显示为通过。</p>
+      <p v-if="busy" role="status">正在读取记录…</p>
+      <p v-else-if="listError" class="form-error">记录读取失败，请刷新列表。</p>
+      <template v-else>
+        <h3>当前没有匹配记录</h3>
+        <p v-if="section === 'replicas'">检查执行后显示真实结果，未检测的副本不会显示为通过。</p>
+        <p v-else>可调整上方的筛选条件后再查询。</p>
+      </template>
     </div>
     <footer class="list-footer">
       <button
@@ -614,8 +651,12 @@ onUnmounted(() => {
       文件检测、预览和导出任务继续由原业务入口核对权限后重试，运维页面不能代替业务授权。
     </p>
   </section>
-  <section v-if="detail" class="panel management-settings-panel ops-panel">
-    <h2>{{ labels[detail.kind] }} · {{ labels[detail.state] }}</h2>
+  <section v-if="detail" id="ops-detail" tabindex="-1" aria-label="维护任务详情"
+    class="panel management-settings-panel ops-panel ops-destination">
+    <div class="ops-section-heading">
+      <h2>{{ labels[detail.kind] }} · {{ labels[detail.state] }}</h2>
+      <button type="button" class="text-button" @click="goToSection('ops-tasks')">返回任务列表</button>
+    </div>
     <p>任务编号：{{ detail.id }}</p>
     <p>申请依据：{{ detail.reason }}</p>
     <p v-if="detail.errorCode" class="form-error">{{ detail.errorMessage || "处理未完成，请核查任务日志" }}（错误码：{{ detail.errorCode }}）<br v-if="detail.requestId" />{{ detail.requestId ? "请求编号：" + detail.requestId : "" }}</p>
@@ -659,9 +700,9 @@ onUnmounted(() => {
       ><button class="secondary" @click="detail = null">收起详情</button>
     </div>
   </section>
-  <section v-if="can('PLATFORM.BACKUP_MANAGE')" class="panel management-settings-panel ops-panel">
+  <section v-if="can('PLATFORM.BACKUP_MANAGE')" id="ops-plan" class="panel management-settings-panel ops-panel ops-destination" tabindex="-1" aria-label="备份计划">
     <h2>每日独立备份计划</h2>
-    <form class="toolbar" @submit.prevent="savePlan">
+    <form class="toolbar" @input="planEdited = true" @submit.prevent="savePlan">
       <label
         >计划状态<select v-model="plan.enabled">
           <option :value="false">暂停</option>
@@ -670,7 +711,7 @@ onUnmounted(() => {
       ><label
         >停机窗口开始小时（上海时间）<ConfirmedTimeChoice
           label="停机窗口开始小时（上海时间）" :model-value="String(plan.hourShanghai)" :options="windowHours"
-          @update:model-value="plan.hourShanghai = Number($event)" /></label
+          @update:model-value="plan.hourShanghai = Number($event); planEdited = true" /></label
       ><label
         >保留天数<input
           v-model.number="plan.retentionDays"
@@ -691,6 +732,79 @@ onUnmounted(() => {
   </section>
 </template>
 <style scoped>
+.ops-heading.page-heading { margin-bottom: 10px; }
+.ops-locations {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  margin: 0 0 16px;
+}
+.ops-locations button {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  color: var(--ink);
+  padding: 8px 12px;
+  cursor: pointer;
+  font: inherit;
+  font-size: 13px;
+}
+.ops-locations button:hover, .ops-locations button:focus-visible {
+  color: var(--brand);
+  border-color: var(--brand);
+}
+.ops-health.service-health { margin: 0 0 18px; }
+.ops-destination { scroll-margin-top: calc(var(--platform-header-height, 64px) + 14px); }
+.ops-destination:focus-visible { outline: 2px solid var(--brand); outline-offset: 3px; }
+.ops-table { container-type: inline-size; }
+.ops-table table { white-space: normal; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.ops-table :is(th, td) { padding: 12px; }
+.ops-table th, .ops-table td button { white-space: nowrap; }
+.ops-destination { overflow-wrap: anywhere; }
+@container (max-width: 760px) {
+  .ops-table table, .ops-table tbody { display: block; min-width: 0; }
+  .ops-table thead { display: none; }
+  .ops-table tr {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr));
+    gap: 8px 16px;
+    padding: 16px;
+    border-top: 1px solid var(--line);
+  }
+  .ops-table td {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    min-width: 0;
+    padding: 0;
+    gap: 4px 12px;
+    border: 0;
+  }
+  .ops-table td[data-label]::before {
+    content: attr(data-label);
+    color: var(--text-secondary);
+    font-size: 12px;
+    min-width: 76px;
+  }
+  .ops-table td[data-label="操作"]::before { display: none; }
+  .ops-table td[data-label="操作"], .ops-table td[data-label="异常码"] { grid-column: 1 / -1; }
+}
+@media (max-width: 760px) {
+  #ops-tasks :deep(.field-filters) {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(136px, 100%), 1fr));
+    gap: 12px;
+    padding: 16px;
+  }
+  #ops-tasks :deep(.field-filters > .list-filter-field) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 4px;
+    min-width: 0;
+  }
+  #ops-tasks :deep(.list-filter-field > :is(input,select,button)) { width: 100%; min-width: 0; height: 40px; }
+  #ops-tasks :deep(.filter-buttons) { grid-column: 1 / -1; }
+}
 .ops-cards article {
   display: flex;
   flex-direction: column;

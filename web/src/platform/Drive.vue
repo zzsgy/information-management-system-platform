@@ -8,7 +8,6 @@ import DriveFilePanel from "./DriveFilePanel.vue";
 import DriveRecycle from "./DriveRecycle.vue";
 import DriveManagement from "./DriveManagement.vue";
 import DateRangePreset from "./DateRangePreset.vue";
-import { recentDateRange } from "./listDates";
 import DocumentReader from "./DocumentReader.vue";
 import DrivePendingUploads from "./DrivePendingUploads.vue";
 import { driveAccept, uploadDrive } from "./driveUpload";
@@ -60,47 +59,50 @@ const folders = ref<Folder[]>([]),
 const error = ref(""),
   notice = ref(""),
   busy = ref(false),
-  keyword = ref(
-    new URLSearchParams(location.hash.split("?")[1] || "")
-      .get("keyword")
-      ?.slice(0, 100) || "",
-  ),
   progress = ref<number | null>(0),
   uploadLabel = ref("");
 /** 同一组件最多一个上传，文件选择器限制浏览器摘要内存规模。 */
 const picker = ref<HTMLInputElement | null>(null);
+const fileList = ref<HTMLElement>();
 const pendingUploads = ref<InstanceType<typeof DrivePendingUploads>>();
 const detailId = ref(""),
   recycle = ref(false),
-  fileType = ref(""),
   management = ref(false);
 /** 工作台全局搜索保留全公盘范围，直接进入公盘时默认查询本部门内部资料。 */
+const entry = new URLSearchParams(location.hash.split("?")[1]);
 const defaultSpace = profile.value?.user.departmentId
     ? "OWN_INTERNAL"
     : "COMPANY_SHARED",
-  space = ref(new URLSearchParams(location.hash.split("?")[1]).has("keyword") ? "ALL" : defaultSpace);
-/** 卡片仅映射现有空间筛选值；展示顺序与名称不改变服务端权限及默认空间。 */
+  space = ref(entry.has("keyword") ? "ALL" : defaultSpace);
+/** 空间入口只切换查询范围，实际可见性由后端决定。 */
 const spaceGroups = [
   { value: "COMPANY_SHARED", label: "企业共享", icon: "grid", description: "查看企业范围内的共享资料" },
   { value: "OTHER_DEPARTMENT_SHARED", label: "部门共享", icon: "people", description: "查看其他部门共享的资料" },
   { value: "OWN_INTERNAL", label: "部门内部", icon: "lock", description: "查看本部门的内部资料" },
+  { value: "ALL", label: "全部可见", icon: "eye", description: "含单独授权给你的文件" },
 ] as const;
 /** 共享部门使用新增员工同源的组织目录，文件和目录仍按公盘权限筛选。 */
 const sharedDepartment = ref(""),
   sharedDepartments = ref<Pick<Department, "id" | "name">[]>([]);
-const uploadRange = recentDateRange(7);
-const uploader = ref(""),
-  folderName = ref(""),
-  uploadedFrom = ref(uploadRange.from),
-  uploadedTo = ref(uploadRange.to);
-const applied = ref({
-  keyword: keyword.value,
-  fileType: "",
-  uploader: "",
-  folderName: "",
-  uploadedFrom: uploadRange.from,
-  uploadedTo: uploadRange.to,
+const spaceLabel = computed(() => spaceGroups.find((item) => item.value === space.value)?.label);
+const departmentName = computed(() => sharedDepartments.value.find((item) => item.id === sharedDepartment.value)?.name);
+/** 编辑中的条件与已提交条件分开。翻页、刷新和重试只使用已提交条件。 */
+const emptyFilters = { keyword: "", fileType: "", uploader: "", folderName: "", uploadedFrom: "", uploadedTo: "" };
+const filters = ref({ ...emptyFilters, keyword: entry.get("keyword")?.slice(0, 100) || "" });
+const applied = ref({ ...filters.value });
+const advanced = ref(false);
+const filterSummary = computed(() => {
+  const { keyword, fileType, uploader, folderName, uploadedFrom, uploadedTo } = applied.value;
+  return [
+    keyword && `文件名含“${keyword}”`, fileType.toUpperCase(),
+    uploader && `上传人 ${uploader}`, folderName && `目录 ${folderName}`,
+    uploadedFrom && `从 ${uploadedFrom}`, uploadedTo && `至 ${uploadedTo}`,
+  ].filter(Boolean).join(" · ");
 });
+const showAllFolders = ref(false);
+const visibleFolders = computed(() => showAllFolders.value ? folders.value : folders.value.slice(0, 4));
+const loading = ref(true);
+const listError = ref("");
 const folderPage = ref(1),
   moreFolders = ref(false);
 const canManage = computed(
@@ -110,15 +112,6 @@ const canManage = computed(
       (role) => ["PLATFORM", "DRIVE"].includes(role.module) && role.code === "IT_ADMIN",
     ),
 );
-/** 单一只读分区不重复显示目录入口；保留多级浏览及上传、目录管理所需的导航。 */
-const showFolderNavigation = computed(
-  () =>
-    !["COMPANY_SHARED", "OWN_INTERNAL"].includes(space.value) ||
-    !!selected.value ||
-    folders.value.length > 1 ||
-    moreFolders.value ||
-    folders.value.some((folder) => folder.canUpload || folder.canManage),
-);
 const uploadAbort = new AbortController();
 /** 阅读会话元数据与连续阅读器分开，正文由阅读器按可见范围加载。 */
 const reading = ref<Document | null>(null),
@@ -127,6 +120,7 @@ const reading = ref<Document | null>(null),
   readingMessage = ref("正在准备文档…");
 /** 导航序号阻止较慢的旧请求覆盖新目录或已关闭的阅读窗口。 */
 let generation = 0,
+  fileRequest = 0,
   readerGeneration = 0,
   alive = true,
   refreshTimer: ReturnType<typeof setInterval> | undefined;
@@ -146,6 +140,9 @@ function listFolders(parentId?: string, page = 1) {
 async function open(folder: Folder | null) {
   const current = ++generation;
   selected.value = folder;
+  showAllFolders.value = false;
+  loading.value = true;
+  listError.value = "";
   recycle.value = false;
   documents.value = [];
   folders.value = [];
@@ -175,7 +172,10 @@ async function open(folder: Folder | null) {
     }
     await load();
   } catch (failure) {
-    if (current === generation) error.value = (failure as Error).message;
+    if (current === generation) {
+      listError.value = (failure as Error).message;
+      loading.value = false;
+    }
   }
 }
 async function nextFolders() {
@@ -183,6 +183,7 @@ async function nextFolders() {
   try {
     const result = await listFolders(selected.value?.id, folderPage.value + 1);
     if (current !== generation || !alive) return;
+    showAllFolders.value = true;
     folders.value.push(...result.items);
     folderPage.value++;
     moreFolders.value = result.hasNext;
@@ -196,12 +197,17 @@ function enter(folder: Folder) {
   trail.value.push(folder);
   void open(folder);
 }
-/** 下拉选只导航到服务端返回的当前层目录。 */
-function chooseFolder(event: Event) {
-  const field = event.target as HTMLSelectElement;
-  const folder = folders.value.find((item) => item.id === field.value);
-  field.value = "";
-  if (folder) enter(folder);
+/** 在部门共享里，从部门根目录返回全部部门，再向上就没有可返回的层级。 */
+function goUp() {
+  if (trail.value.length) back(trail.value.length - 2);
+  else if (sharedDepartment.value) chooseDepartment("");
+}
+function handleShortcut(event: KeyboardEvent) {
+  if (event.key !== "ArrowUp" || !event.altKey || recycle.value || (!trail.value.length && !sharedDepartment.value)) return;
+  if (document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]') ||
+      (event.target instanceof Element && event.target.closest('input, textarea, select, [contenteditable]'))) return;
+  event.preventDefault();
+  goUp();
 }
 function back(index: number) {
   trail.value = trail.value.slice(0, index + 1);
@@ -225,8 +231,7 @@ function managementChanged(
 }
 /** 顶层目录可能建在任意部门的分区，创建后清除原空间和部门限制。 */
 function revealCreatedFolder(folder: Pick<Folder, "name">) {
-  space.value = "ALL";
-  changeSpace();
+  changeSpace("ALL");
   notice.value = `目录「${folder.name}」已创建。`;
 }
 /** 按新目录的部门和分区读取已授权的目录摘要，再使用常规目录入口。 */
@@ -248,53 +253,66 @@ async function openCreatedFolder(created: Pick<Folder, "id" | "name" | "departme
 /** 查询参数编码后提交，关键字不会拼接为路径或SQL。 */
 async function load() {
   const current = generation;
+  const request = ++fileRequest;
+  loading.value = true;
+  listError.value = "";
   try {
     const result = await api<Page<Document> & { folderCanUpload: boolean }>(
       `/drive/documents?${query({ folderId: selected.value?.id, space: space.value, departmentId: sharedDepartment.value, ...applied.value, page: page.value, pageSize: 20 })}`,
     );
-    if (current !== generation || !alive) return;
+    if (current !== generation || request !== fileRequest || !alive) return;
     documents.value = result.items;
     total.value = result.total;
     if (selected.value) selected.value.canUpload = result.folderCanUpload;
   } catch (failure) {
-    if (current === generation && alive) {
+    if (current === generation && request === fileRequest && alive) {
       documents.value = [];
+      total.value = 0;
       if (selected.value) selected.value.canUpload = false;
-      error.value = (failure as Error).message;
+      listError.value = (failure as Error).message;
     }
+  } finally {
+    if (current === generation && request === fileRequest) loading.value = false;
   }
 }
-function search(resetDirectory = false) {
+function search() {
   applied.value = {
-    keyword: keyword.value,
-    fileType: fileType.value,
-    uploader: uploader.value,
-    folderName: folderName.value,
-    uploadedFrom: uploadedFrom.value,
-    uploadedTo: uploadedTo.value,
+    ...filters.value,
+    keyword: filters.value.keyword.trim(),
+    uploader: filters.value.uploader.trim(),
+    folderName: filters.value.folderName.trim(),
   };
-  if (resetDirectory) back(-1);
-  else {
-    page.value = 1;
-    void load();
-  }
+  page.value = 1;
+  void load();
+}
+/** 翻页后第一行回到可见区域，键盘可顺着新一页继续查看文件。 */
+async function turnPage(delta: number) {
+  page.value += delta;
+  await load();
+  fileList.value?.focus({ preventScroll: true });
+  fileList.value?.scrollIntoView({ block: "start" });
 }
 function resetSearch() {
-  keyword.value =
-    fileType.value =
-    uploader.value =
-    folderName.value =
-    uploadedFrom.value =
-    uploadedTo.value =
-      "";
-  space.value = defaultSpace;
-  changeSpace();
+  filters.value = { ...emptyFilters };
+  search();
 }
-/** 切换空间时清空上一个空间的部门筛选。 */
-function changeSpace() {
-  sharedDepartment.value = "";
+/** 顶栏搜索始终查全部可见文件，清空目录和局部筛选，保留当前上传任务。 */
+function searchFromPortal(keyword: string) {
+  filters.value = { ...emptyFilters, keyword };
+  applied.value = { ...filters.value };
+  advanced.value = false;
+  changeSpace("ALL");
+  window.scrollTo(0, 0);
+}
+defineExpose({ searchFromPortal });
+function chooseDepartment(id: string) {
+  sharedDepartment.value = id;
+  back(-1);
+}
+function changeSpace(value: string) {
+  space.value = value;
   sharedDepartments.value = [];
-  search(true);
+  chooseDepartment("");
 }
 /** 阅读任务只报告预览结果，不把服务故障当作上传或发布失败。 */
 async function waitJob(id: string, current: number) {
@@ -418,6 +436,7 @@ async function read(document: Document) {
 }
 /** 状态轮询只用于及时清屏，服务端每次交付的实时授权才是权限边界。 */
 onMounted(() => {
+  document.addEventListener("keydown", handleShortcut);
   void open(null);
   refreshTimer = setInterval(async () => {
     if (!preview.value) return;
@@ -437,6 +456,7 @@ onMounted(() => {
   }, 5000);
 });
 onUnmounted(() => {
+  document.removeEventListener("keydown", handleShortcut);
   alive = false;
   uploadAbort.abort();
   generation++;
@@ -446,214 +466,139 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <header class="page-heading">
-    <div>
-      <h1>企业公盘</h1>
-      <p class="muted">在获准的空间内，查阅与共享工作资料。</p>
+  <header class="page-heading drive-heading">
+    <h1>企业公盘</h1>
+    <div class="drive-heading-actions">
+      <nav class="drive-views" aria-label="企业公盘视图">
+        <button type="button" aria-label="企业公盘" :aria-pressed="!recycle"
+          @click="recycle ? open(selected) : back(-1)">
+          <Icon name="folder" :size="16" />文件
+        </button>
+        <button type="button" :aria-pressed="recycle" @click="recycle = true; detailId = ''">
+          <Icon name="trash" :size="16" />回收站
+        </button>
+      </nav>
+      <button v-if="!recycle && canManage" type="button" class="secondary drive-manage-button"
+        @click="management = true"><Icon name="settings" :size="16" />管理配置</button>
     </div>
   </header>
   <p v-if="error" class="form-error" role="alert">{{ error }}</p>
   <p v-if="notice" class="drive-notice" role="status">{{ notice }}</p>
   <div>
-    <div class="drive-view-bar">
-      <nav class="module-tabs" aria-label="企业公盘视图">
-        <button
-          type="button"
-          :class="{ active: !recycle }"
-          :aria-pressed="!recycle"
-          @click="back(-1)"
-        >
-          <Icon name="file" :size="18" />企业公盘
-        </button>
-        <button
-          type="button"
-          :class="{ active: recycle }"
-          :aria-pressed="recycle"
-          @click="
-            recycle = true;
-            detailId = '';
-          "
-        >
-          <Icon name="trash" :size="18" />回收站
-        </button>
-      </nav>
-      <button
-        v-if="!recycle && canManage"
-        type="button"
-        class="secondary drive-manage-button"
-        @click="management = true"
-      >管理配置</button>
-    </div>
     <section class="panel drive-files">
       <DriveRecycle v-if="recycle" @changed="load" />
       <template v-else>
-        <div class="drive-search">
-          <div class="drive-filter-heading">
-            <h3><Icon name="search" :size="17" />筛选文件</h3>
-          </div>
-          <form
-            id="drive-file-filters"
-            @submit.prevent="search()"
-            aria-label="公盘文件筛选"
-          >
-            <label class="list-filter-field"
-              >文件名称<input
-                v-model="keyword"
-                maxlength="200"
-                placeholder="按文件名称搜索"
-                aria-label="按文件名称搜索" /></label
-            ><label class="list-filter-field"
-              >文件格式<select v-model="fileType" aria-label="文件类型">
-                <option value="">全部格式</option>
-                <option
-                  v-for="type in driveAccept
-                    .split(',')
-                    .map((extension) => extension.slice(1))"
-                  :key="type"
-                  :value="type"
-                >
-                  {{ type.toUpperCase() }}
-                </option>
-              </select></label
-            >
-            <label class="list-filter-field"
-              >上传人<input
-                v-model="uploader"
-                maxlength="100"
-                placeholder="姓名或工号"
-            /></label>
-            <label class="list-filter-field"
-              >所在目录<input
-                v-model="folderName"
-                maxlength="128"
-                placeholder="输入目录名称"
-            /></label>
-            <DateRangePreset
-              label="上传日期范围"
-              :from="uploadedFrom"
-              :to="uploadedTo"
-              @apply="
-                uploadedFrom = $event.from;
-                uploadedTo = $event.to;
-                search();
-              "
-            />
-            <label class="list-filter-field"
-              >上传开始日期<ConfirmedDateField
-                v-model="uploadedFrom"
-                aria-label="上传开始日期"
-                type="date"
-                :max="uploadedTo || undefined" /></label
-            ><label class="list-filter-field"
-              >上传结束日期<ConfirmedDateField
-                v-model="uploadedTo"
-                aria-label="上传结束日期"
-                type="date"
-                :min="uploadedFrom || undefined"
-            /></label>
-            <div class="drive-filter-actions">
-              <button class="secondary" type="button" @click="resetSearch">重置</button>
-              <button class="primary" type="submit">
-                <Icon name="search" :size="15" />搜索
-              </button>
-            </div>
-          </form>
-        </div>
-        <section class="drive-spaces" aria-labelledby="drive-spaces-title">
-          <div class="drive-spaces-heading">
-            <div>
-              <h2 id="drive-spaces-title">资料空间</h2>
-            </div>
-            <button
-              type="button"
-              class="drive-all-spaces"
-              :class="{ active: space === 'ALL' }"
-              :aria-pressed="space === 'ALL'"
-              @click="space = 'ALL'; changeSpace();"
-            >
-              <Icon name="eye" :size="16" />全部可见
-            </button>
-          </div>
+        <section class="drive-spaces" aria-label="资料空间">
           <div class="drive-space-grid" role="group" aria-label="资料空间分组">
-            <button
-              v-for="group in spaceGroups"
-              :key="group.value"
-              type="button"
-              class="drive-space-card"
-              :class="{ selected: space === group.value }"
-              :aria-label="group.label"
-              :aria-describedby="`drive-space-${group.value}`"
-              :aria-pressed="space === group.value"
-              @click="space = group.value; changeSpace();"
-            >
-              <span class="drive-space-icon"><Icon :name="group.icon" :size="20" /></span>
-              <span class="drive-space-copy">
-                <strong>{{ group.label }}</strong>
-                <span class="drive-space-description" :id="`drive-space-${group.value}`">{{ group.description }}</span>
-              </span>
-              <span class="drive-space-indicator">
-                <Icon v-if="space === group.value" name="check" :size="16" />
-              </span>
+            <button v-for="group in spaceGroups" :key="group.value" type="button"
+              class="drive-space-card" :aria-label="group.label" :title="group.description"
+              :aria-pressed="space === group.value" @click="changeSpace(group.value)">
+              <Icon :name="group.icon" :size="17" />
+              {{ group.label }}
             </button>
           </div>
-          <!-- 沿用原部门目录和查询值，仅将下拉选项平铺为单行按钮。 -->
           <div v-if="space === 'OTHER_DEPARTMENT_SHARED'" class="drive-departments">
             <span class="drive-departments-label">共享部门</span>
+            <select class="drive-department-select" aria-label="选择共享部门" :value="sharedDepartment"
+              @change="chooseDepartment(($event.target as HTMLSelectElement).value)">
+              <option value="">全部部门</option>
+              <option v-for="item in sharedDepartments" :key="item.id" :value="item.id">{{ item.name }}</option>
+            </select>
             <div class="drive-department-options" role="group" aria-label="共享部门">
-              <button
-                type="button"
-                class="drive-department-option"
-                :class="{ selected: sharedDepartment === '' }"
-                :aria-pressed="sharedDepartment === ''"
-                @click="sharedDepartment = ''; search(true);"
-              >全部部门</button>
-              <button
-                v-for="item in sharedDepartments"
-                :key="item.id"
-                type="button"
-                class="drive-department-option"
-                :class="{ selected: sharedDepartment === item.id }"
-                :aria-pressed="sharedDepartment === item.id"
-                @click="sharedDepartment = item.id; search(true);"
-              >{{ item.name }}</button>
+              <button type="button" class="drive-department-option" :aria-pressed="!sharedDepartment"
+                @click="chooseDepartment('')">全部部门</button>
+              <button v-for="item in sharedDepartments" :key="item.id" type="button"
+                class="drive-department-option" :aria-pressed="sharedDepartment === item.id"
+                @click="chooseDepartment(item.id)">{{ item.name }}</button>
             </div>
           </div>
         </section>
-        <div v-if="showFolderNavigation" class="drive-toolbar">
+        <div class="drive-toolbar">
           <nav class="drive-crumb" aria-label="当前公盘目录">
-            <Icon name="folder" :size="18" />
-            <button :aria-current="!trail.length ? 'location' : undefined" @click="back(-1)">公盘</button
-            ><template v-for="(folder, index) in trail" :key="folder.id"
-              ><span aria-hidden="true">/</span
-              ><button :aria-current="index === trail.length - 1 ? 'location' : undefined" @click="back(index)">{{ folder.name }}</button></template
-            >
-            <select
-              v-if="folders.length"
-              aria-label="浏览目录"
-              value=""
-              @change="chooseFolder"
-            >
-              <option value="">浏览目录</option>
-              <option v-for="folder in folders" :key="folder.id" :value="folder.id">
-                {{ folder.name }}
-              </option>
-            </select>
-            <button v-if="moreFolders" type="button" @click="nextFolders">
-              加载更多目录
+            <button type="button" class="drive-up" title="返回上一级 (Alt + ↑)"
+              aria-label="返回上一级" aria-keyshortcuts="Alt+ArrowUp"
+              :disabled="!selected && !sharedDepartment" @click="goUp">
+              <Icon name="arrow" :size="17" />
             </button>
+            <button :aria-current="!selected && !sharedDepartment ? 'location' : undefined"
+              @click="chooseDepartment('')">{{ spaceLabel }}</button>
+            <template v-if="departmentName">
+              <Icon name="chevron" :size="14" />
+              <button :aria-current="!selected ? 'location' : undefined" @click="back(-1)">{{ departmentName }}</button>
+            </template>
+            <template v-for="(folder, index) in trail" :key="folder.id">
+              <Icon name="chevron" :size="14" />
+              <button :aria-current="index === trail.length - 1 ? 'location' : undefined"
+                @click="back(index)">{{ folder.name }}</button>
+            </template>
           </nav>
-          <div v-if="selected" class="drive-toolbar-actions">
-            <span v-if="selected && !selected.canUpload && !error" class="muted">当前账号没有此目录的上传权限</span>
-            <button
-              v-if="selected?.canUpload"
-              class="primary"
-              :disabled="busy"
-              @click="picker?.click()"
-            >
-              {{ busy ? uploadLabel : "上传文件" }}
+          <div class="drive-toolbar-actions">
+            <span v-if="selected && !selected.canUpload && !loading && !listError" class="muted">当前目录无上传权限</span>
+            <button type="button" class="secondary" :disabled="busy || loading" @click="open(selected)">
+              <Icon name="history" :size="16" />刷新目录
+            </button>
+            <button v-if="selected?.canUpload" class="primary" :disabled="busy" @click="picker?.click()">
+              <Icon name="upload" :size="16" />{{ busy ? uploadLabel : "上传文件" }}
             </button>
           </div>
         </div>
+        <div v-if="folders.length" class="drive-folder-strip" role="group" aria-label="浏览目录">
+          <button v-for="folder in visibleFolders" :key="folder.id" type="button" class="drive-folder"
+            :title="folder.name" @click="enter(folder)">
+            <Icon name="folder" :size="18" /><span>{{ folder.name }}</span><Icon name="chevron" :size="14" />
+          </button>
+          <button v-if="folders.length > 4" type="button" class="text-button" :aria-expanded="showAllFolders"
+            @click="showAllFolders = !showAllFolders">
+            {{ showAllFolders ? '收起目录' : '其余 ' + (folders.length - 4) + ' 个目录' }}
+          </button>
+          <button v-if="moreFolders && (showAllFolders || folders.length <= 4)" class="text-button"
+            type="button" @click="nextFolders">加载更多目录</button>
+        </div>
+        <form id="drive-file-filters" class="drive-search" @submit.prevent="search" aria-label="公盘文件筛选">
+          <div class="drive-quick">
+            <label class="drive-keyword">
+              <Icon name="search" :size="16" />
+              <input v-model="filters.keyword" type="search" maxlength="200" aria-label="按文件名称搜索"
+                :placeholder="selected ? '搜索当前目录下的文件' : space === 'ALL' ? '搜索全部可见文件' : '搜索当前范围内的文件（含子目录）'" />
+            </label>
+            <select v-model="filters.fileType" aria-label="文件类型">
+              <option value="">全部格式</option>
+              <option v-for="ext in driveAccept.split(',')" :key="ext" :value="ext.slice(1)">
+                {{ ext.slice(1).toUpperCase() }}
+              </option>
+            </select>
+            <button class="secondary" type="button" :aria-expanded="advanced"
+              aria-controls="drive-extra-filters" @click="advanced = !advanced">
+              更多筛选 <Icon name="down" :size="14" />
+            </button>
+            <button type="submit" class="primary">搜索</button>
+            <button type="button" class="text-button" @click="resetSearch">重置</button>
+          </div>
+          <div v-show="advanced" id="drive-extra-filters" class="drive-advanced">
+            <label class="list-filter-field">上传人
+              <input v-model="filters.uploader" maxlength="100" placeholder="姓名或工号" />
+            </label>
+            <label class="list-filter-field">所在目录
+              <input v-model="filters.folderName" maxlength="128" placeholder="输入目录名称" />
+            </label>
+            <DateRangePreset label="上传日期范围" :from="filters.uploadedFrom" :to="filters.uploadedTo"
+              @apply="filters.uploadedFrom = $event.from; filters.uploadedTo = $event.to; search()" />
+            <label class="list-filter-field">上传开始日期
+              <ConfirmedDateField v-model="filters.uploadedFrom" aria-label="上传开始日期"
+                type="date" :max="filters.uploadedTo || undefined" />
+            </label>
+            <label class="list-filter-field">上传结束日期
+              <ConfirmedDateField v-model="filters.uploadedTo" aria-label="上传结束日期"
+                type="date" :min="filters.uploadedFrom || undefined" />
+            </label>
+          </div>
+          <div v-if="filterSummary" class="drive-applied" role="status">
+            <span>{{ selected ? '当前目录' : departmentName || spaceLabel }} · {{ filterSummary }}</span>
+            <strong v-if="!loading && !listError">共 {{ total }} 份文件</strong>
+            <button v-if="space !== 'ALL' || selected" type="button" class="text-button"
+              @click="changeSpace('ALL')">在全部可见文件中查找</button>
+          </div>
+        </form>
         <input
           ref="picker"
           type="file"
@@ -670,7 +615,12 @@ onUnmounted(() => {
           ><progress :value="progress ?? undefined" max="100" />
         </div>
         <DrivePendingUploads ref="pendingUploads" @published="load()" />
-        <div class="drive-table-wrap">
+        <div v-if="listError" class="drive-list-error" role="alert">
+          <span>{{ listError }}</span>
+          <button type="button" class="secondary" @click="open(selected)">重试</button>
+        </div>
+        <div v-else ref="fileList" class="drive-table-wrap" tabindex="-1" role="region"
+          :aria-label="'文件列表，第 ' + page + ' 页'" :aria-busy="loading">
           <table class="drive-table">
             <thead>
               <tr>
@@ -686,7 +636,7 @@ onUnmounted(() => {
               <tr v-for="document in documents" :key="document.id">
                 <td class="drive-name-cell">
                   <div class="drive-file-title">
-                    <span class="drive-pdf">{{
+                    <span class="drive-ext" :data-format="document.name.split('.').at(-1)?.toLowerCase()">{{
                       document.name.split(".").at(-1)?.toUpperCase()
                     }}</span
                     ><button class="file-name" @click="detailId = document.id">
@@ -724,21 +674,23 @@ onUnmounted(() => {
               </tr>
               <tr v-if="!documents.length">
                 <td colspan="6" class="drive-empty">
-                  <EmptyState
-                    icon="folder"
-                    title="暂无匹配的已发布文件"
-                    hint="试试切换目录或调整搜索条件"
-                  />
+                  <span v-if="loading" role="status">正在读取文件…</span>
+                  <template v-else-if="filterSummary">
+                    <EmptyState icon="search" title="没有匹配的文件" hint="可以调整文件名、日期或搜索范围。" />
+                    <button type="button" class="text-button" @click="resetSearch">清除筛选</button>
+                  </template>
+                  <EmptyState v-else icon="folder" title="暂无已发布文件"
+                    :hint="selected?.canUpload ? '可通过上方的「上传文件」添加资料。' : folders.length ? '进入上方目录查看资料。' : '试试切换资料空间。'" />
                 </td>
               </tr>
             </tbody>
           </table>
         </div>
-        <footer class="list-footer">
+        <footer v-if="!listError" class="list-footer">
           <button
             type="button"
             class="secondary list-refresh"
-            :disabled="busy"
+            :disabled="busy || loading"
             @click="load()"
           >
             刷新列表
@@ -748,21 +700,15 @@ onUnmounted(() => {
             ><template v-if="total > 20">
               <button
                 class="secondary"
-                :disabled="page <= 1"
-                @click="
-                  page--;
-                  load();
-                "
+                :disabled="loading || page <= 1"
+                @click="turnPage(-1)"
               >
                 上一页</button
               ><span>{{ page }} / {{ Math.ceil(total / 20) }}</span
               ><button
                 class="secondary"
-                :disabled="page * 20 >= total"
-                @click="
-                  page++;
-                  load();
-                "
+                :disabled="loading || page * 20 >= total"
+                @click="turnPage(1)"
               >
                 下一页
               </button>
@@ -823,421 +769,248 @@ onUnmounted(() => {
   color: var(--ink);
   word-break: break-all;
 }
-/* 视图标签与管理操作共用一行，按钮独立于标签样式，右侧对齐页面边缘。 */
-.drive-view-bar {
+.drive-heading, .drive-heading-actions, .drive-views, .drive-views button, .drive-space-card,
+.drive-toolbar, .drive-toolbar-actions, .drive-crumb, .drive-folder, .drive-folder-strip,
+.drive-departments, .drive-department-options, .drive-applied, .drive-list-error {
   display: flex;
   align-items: center;
-  gap: 16px;
-  margin-bottom: 18px;
-  border-bottom: 1px solid var(--line);
-}
-.drive-view-bar > .module-tabs {
-  flex: 1;
+  gap: 8px;
   min-width: 0;
-  margin: 0;
-  border-bottom: 0;
 }
-.drive-manage-button {
-  flex-shrink: 0;
-  min-height: 34px;
-  margin-bottom: 4px;
-}
-.drive-files {
-  /* 分组强调色跟随外观；暖纸主题沿用金色，不影响全局主要按钮。 */
-  --drive-accent: var(--paper-gold, var(--brand));
-  --drive-accent-text: var(--paper-gold-text, var(--brand));
-  padding: clamp(14px, 1.65vw, 24px);
-  overflow: hidden;
-}
-.drive-spaces {
-  margin-bottom: 12px;
-  padding-bottom: 16px;
-  border-bottom: 1px solid var(--line);
-}
-.drive-spaces-heading,
-.drive-filter-heading {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-}
-.drive-spaces-heading {
-  margin-bottom: 12px;
-}
-.drive-spaces-heading h2 {
-  margin: 0;
-  color: var(--ink);
-  font-size: 15px;
-  font-weight: 600;
-}
-.drive-all-spaces {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-  gap: 6px;
-  min-height: 34px;
-  padding: 6px 10px;
-  border: 1px solid transparent;
-  border-radius: 7px;
-  background: transparent;
-  color: var(--text-secondary);
-  font-size: 12px;
-}
-.drive-all-spaces:hover,
-.drive-all-spaces.active {
-  color: var(--drive-accent-text);
-  background: var(--brand-soft);
-}
-.drive-all-spaces.active {
-  border-color: color-mix(in srgb, var(--drive-accent) 35%, var(--line));
-}
-.drive-space-grid {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
-}
-.drive-space-card {
-  display: flex;
-  align-items: center;
-  flex: 0 1 260px;
-  gap: 12px;
-  min-width: 0;
-  min-height: 78px;
-  padding: 14px 16px;
+.drive-heading, .drive-toolbar { justify-content: space-between; flex-wrap: wrap; }
+.drive-heading { margin-bottom: 14px; gap: 12px; }
+.drive-heading h1 { margin: 0; }
+.drive-heading-actions { gap: 12px; }
+.drive-views {
+  padding: 3px;
+  gap: 2px;
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: 9px;
   background: var(--surface);
-  color: var(--ink);
-  text-align: left;
-  transition: border-color 0.16s, background 0.16s;
 }
-.drive-space-card:hover {
-  border-color: color-mix(in srgb, var(--drive-accent) 55%, var(--line));
-  background: var(--surface-muted);
-}
-.drive-space-card.selected {
-  border-color: var(--drive-accent);
-  background: var(--brand-soft);
-  color: var(--drive-accent-text);
-}
-.drive-space-icon {
-  display: grid;
-  place-items: center;
-  flex: 0 0 24px;
-  height: 24px;
-  color: var(--text-secondary);
-}
-.selected .drive-space-icon {
-  color: var(--drive-accent-text);
-}
-.drive-space-copy {
-  display: grid;
-  gap: 4px;
-  min-width: 0;
-}
-.drive-space-copy strong {
-  font-size: 14px;
-  font-weight: 600;
-}
-.drive-space-description {
-  color: var(--text-secondary);
-  font-size: 12px;
-  font-weight: 400;
-  line-height: 1.5;
-}
-.drive-space-indicator {
-  display: grid;
-  place-items: center;
-  flex: 0 0 16px;
-  height: 16px;
-  margin-left: auto;
-  color: var(--drive-accent-text);
-}
-/* 部门始终单行平铺，空间不足时仅在部门行内滚动，不撑宽页面。 */
-.drive-departments {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  margin-top: 14px;
-  padding-top: 12px;
-  border-top: 1px solid var(--line);
-}
-.drive-departments-label {
-  flex-shrink: 0;
-  color: var(--text-secondary);
-  font-size: 12px;
-}
-.drive-department-options {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  overflow-x: auto;
-  padding: 2px 1px 5px;
-  margin-bottom: -5px;
-  scrollbar-width: thin;
-  scrollbar-color: var(--line) transparent;
-}
-.drive-department-option {
-  flex-shrink: 0;
-  min-height: 34px;
-  padding: 6px 12px;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  background: var(--surface-muted);
-  color: var(--ink);
-  font-size: 13px;
-  font-weight: 500;
-  white-space: nowrap;
-}
-.drive-department-option:hover {
-  color: var(--drive-accent-text);
-  border-color: color-mix(in srgb, var(--drive-accent) 55%, var(--line));
-  background: var(--brand-soft);
-}
-.drive-department-option.selected {
-  color: var(--drive-accent-text);
-  border-color: var(--drive-accent);
-  background: var(--brand-soft);
-  font-weight: 600;
-}
-.drive-toolbar,
-.drive-crumb,
-.drive-toolbar-actions {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-.drive-toolbar {
-  justify-content: space-between;
-  flex-wrap: wrap;
-  min-height: 44px;
-  margin-bottom: 16px;
-}
-.drive-toolbar-actions {
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  margin-left: auto;
-}
-.drive-toolbar-actions > .muted {
-  font-size: 12px;
-}
-.drive-crumb {
-  flex-wrap: wrap;
-  min-width: 0;
-  color: var(--text-secondary);
-}
-.drive-crumb button {
-  border: 0;
+.drive-views button, .drive-crumb button, .drive-department-option, .drive-space-card {
   background: none;
+  border: 0;
   color: var(--text-secondary);
-  cursor: pointer;
-  padding: 0;
-  overflow-wrap: anywhere;
-}
-.drive-crumb button[aria-current] { color: var(--ink); font-weight: 650; }
-.drive-crumb button:hover { color: var(--brand-hover); text-decoration: underline; }
-.drive-crumb span {
-  color: var(--text-secondary);
-}
-.drive-crumb select {
-  width: auto;
-  min-height: 38px;
-  max-width: 100%;
-}
-.drive-search {
-  margin-bottom: 20px;
-  padding: 14px 18px 16px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--surface-muted);
-}
-.drive-filter-heading {
-  margin-bottom: 12px;
-}
-.drive-filter-heading h3 {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin: 0;
-  color: var(--ink);
-  font-size: 13px;
-  font-weight: 600;
-}
-.drive-filter-heading h3 .p-icon {
-  color: var(--text-secondary);
-}
-.drive-search form {
-  display: grid;
-  /* 按用途约束字段宽度，不随宽屏拉长；常规桌面分成两行。 */
-  grid-template-columns: minmax(180px, 240px) minmax(130px, 170px) minmax(140px, 180px) minmax(160px, 200px);
-  gap: 14px 16px;
-  align-items: end;
-}
-/* 覆盖共享字段的并排布局，快捷日期组件同样使用标签上置的统一栅格。 */
-#drive-file-filters :deep(.list-filter-field) {
-  margin: 0;
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  min-width: 0;
-  gap: 6px;
-  font-size: 12px;
-  font-weight: 500;
-  white-space: normal;
-}
-#drive-file-filters :deep(input),
-#drive-file-filters :deep(select) {
-  flex: none;
-  min-width: 0;
-  width: 100%;
-  box-sizing: border-box;
-  height: 36px;
-  min-height: 36px;
+  border-radius: 6px;
   font: inherit;
   font-size: 13px;
+  padding: 6px 10px;
 }
-.drive-filter-actions {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-  min-height: 36px;
+.drive-views button:hover, .drive-department-option:hover { color: var(--ink); background: var(--surface-muted); }
+.drive-views [aria-pressed=true], .drive-department-option[aria-pressed=true] {
+  background: var(--brand-soft);
+  color: var(--brand-hover);
+  font-weight: 650;
 }
-.drive-filter-actions button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  min-height: 36px;
-  padding: 6px 12px;
-  font-size: 12px;
-}
-@media (min-width: 1600px) {
-  .drive-search form {
-    /* 宽屏七个短字段与操作同排，避免原来的大面积空白和超长输入框。 */
-    grid-template-columns: minmax(180px, 240px) 140px 150px 170px 130px 150px 150px 132px;
-  }
-}
-@media (max-width: 960px) {
-  .drive-search form {
-    grid-template-columns: repeat(2, minmax(150px, 240px));
-  }
-}
-@media (max-width: 600px) {
-  .drive-files {
-    padding: 16px;
-  }
-  .drive-spaces-heading {
-    align-items: flex-start;
-  }
-  .drive-search form {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .drive-space-card {
-    flex: 1 1 140px;
-  }
-  .drive-search {
-    padding: 16px;
-  }
-}
-.drive-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 14px;
-}
-.drive-table-wrap {
-  overflow-x: auto;
-}
-.drive-table {
-  min-width: 980px;
-  table-layout: fixed;
-}
-.drive-table th:nth-child(2) {
-  width: 90px;
-}
-.drive-table th:nth-child(3) {
-  width: 100px;
-}
-.drive-table th:nth-child(4) {
-  width: 168px;
-}
-.drive-table th:nth-child(5) {
-  width: 145px;
-}
-.drive-table th:last-child {
-  width: 165px;
-}
-.drive-file-title {
-  display: flex;
-  gap: 10px;
-  align-items: center;
-}
-.drive-file-title .drive-pdf {
-  flex-shrink: 0;
-  margin: 0;
-}
-.drive-file-title .file-name {
+.drive-files {
+  --drive-accent: var(--paper-gold, var(--brand));
+  --drive-accent-text: var(--paper-gold-text, var(--brand-hover));
+  padding: 16px clamp(14px, 1.4vw, 22px) 10px;
   min-width: 0;
-  padding: 0;
-  line-height: 1.7;
-  overflow-wrap: anywhere;
-  font-weight: 600;
 }
-.drive-file-title .file-name:hover { color: var(--brand-hover); text-decoration: underline; }
-.drive-uploader {
-  overflow-wrap: anywhere;
-}
-.drive-uploaded-at {
-  white-space: nowrap;
-  font-size: 12px;
-}
-.drive-location {
+.drive-files:has(.drive-spaces) { padding-top: 0; }
+.drive-space-grid {
   display: flex;
-  gap: 7px;
+  gap: clamp(12px, 2vw, 32px);
+  border-bottom: 1px solid var(--line);
+}
+.drive-space-card {
+  padding: 13px 5px;
+  margin-bottom: -1px;
+  font-size: 14px;
+  font-weight: 550;
+  border-radius: 0;
+  border-bottom: 2px solid transparent;
+}
+.drive-space-card:hover, .drive-space-card[aria-pressed=true] { color: var(--drive-accent-text); }
+.drive-space-card[aria-pressed=true] { border-color: var(--drive-accent); font-weight: 700; }
+.drive-departments {
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line);
+}
+.drive-departments-label { flex: none; font-size: 12px; color: var(--text-secondary); }
+.drive-department-select { display: none; }
+.drive-department-options {
+  gap: 4px;
+  flex-wrap: wrap;
+  padding: 2px;
+}
+.drive-department-option { flex-shrink: 0; min-height: 32px; }
+.drive-toolbar { margin: 12px 0; min-height: 36px; }
+.drive-toolbar-actions { margin-left: auto; flex-wrap: wrap; }
+.drive-toolbar-actions > .muted { font-size: 12px; }
+.drive-crumb { gap: 4px; flex-wrap: wrap; color: var(--text-secondary); }
+.drive-crumb button { padding: 6px; overflow-wrap: anywhere; }
+.drive-crumb button:hover:not(:disabled) { color: var(--brand-hover); background: var(--brand-soft); }
+.drive-crumb button[aria-current] { color: var(--ink); font-size: 15px; font-weight: 650; }
+.drive-crumb .drive-up {
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--line);
+  width: 34px;
+  height: 34px;
+}
+.drive-up svg { transform: rotate(-90deg); }
+.drive-folder-strip { gap: 8px; flex-wrap: wrap; margin: 0 0 14px; }
+.drive-folder {
+  justify-content: flex-start;
+  padding: 9px 10px;
+  width: min(22%, 230px);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  color: var(--ink);
+  font-weight: 550;
+  font-size: 13px;
+}
+.drive-folder span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.drive-folder svg { color: var(--drive-accent-text); flex-shrink: 0; }
+.drive-folder svg:last-child { margin-left: auto; color: var(--text-secondary); }
+.drive-folder:hover, .drive-folder:focus-visible {
+  color: var(--drive-accent-text);
+  border-color: var(--drive-accent);
+  background: var(--brand-soft);
+}
+.drive-search { margin: 0 0 14px; }
+.drive-quick {
+  display: grid;
+  grid-template-columns: minmax(180px, 480px) minmax(110px, 140px) auto auto auto;
+  justify-content: start;
   align-items: center;
+  gap: 8px;
+}
+.drive-quick > button { white-space: nowrap; }
+.drive-quick > button[aria-expanded=true] { background: var(--brand-soft); color: var(--brand-hover); }
+.drive-quick > button[aria-expanded=true] svg { transform: rotate(180deg); }
+.drive-keyword { position: relative; display: block; min-width: 0; margin: 0; }
+.drive-keyword svg {
+  position: absolute;
+  left: 11px;
+  top: calc(50% - 8px);
+  color: var(--text-secondary);
+  pointer-events: none;
+}
+.drive-keyword input { padding-left: 34px; }
+#drive-file-filters :deep(input), #drive-file-filters :deep(select) {
+  width: 100%;
+  min-width: 0;
+  min-height: 36px;
+  height: 36px;
+  font-size: 13px;
+}
+.drive-advanced {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(155px, 100%), 1fr));
+  gap: 12px;
+  background: var(--surface-muted);
+  margin-top: 10px;
+  padding: 12px;
+  border-radius: 8px;
+}
+.drive-advanced :deep(.list-filter-field) {
+  display: grid;
+  min-width: 0;
+  margin: 0;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.drive-applied, .drive-list-error {
+  flex-wrap: wrap;
+  margin-top: 10px;
+  font-size: 13px;
   color: var(--text-secondary);
   overflow-wrap: anywhere;
-  font-size: 12px;
-  min-width: 0;
 }
-.drive-location > span {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.drive-applied strong { color: var(--ink); }
+.drive-list-error { color: var(--danger); padding-block: 10px; }
+.drive-table-wrap {
+  overflow-x: auto;
+  scroll-margin-top: calc(var(--platform-header-height, 0px) + 12px);
 }
-.drive-location .p-icon {
-  flex-shrink: 0;
+.drive-table-wrap:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+.drive-table {
+  width: 100%;
+  min-width: 820px;
+  table-layout: fixed;
+  border-collapse: collapse;
+  font-size: 13px;
 }
-.drive-row-actions .text-button {
-  white-space: nowrap;
-}
+.drive-table td { white-space: normal; overflow-wrap: anywhere; }
+.drive-table th:nth-child(2) { width: 86px; }
+.drive-table th:nth-child(3) { width: 10%; }
+.drive-table th:nth-child(4) { width: 158px; }
+.drive-table th:nth-child(5) { width: 15%; }
+.drive-table th:last-child { width: 172px; text-align: right; }
+.drive-table th, .drive-table td { padding: 10px; border-bottom: 1px solid var(--line); }
 .drive-table th {
+  background: var(--surface-muted);
   text-align: left;
   color: var(--text-secondary);
   font-weight: 600;
-  background: var(--surface-muted);
-  padding: 14px 12px;
 }
-.drive-table td {
-  padding: 16px 12px;
-  border-bottom: 1px solid var(--line);
-}
-.drive-pdf {
-  min-width: 35px;
+.drive-table tbody tr:hover { background: var(--surface-muted); }
+.drive-file-title, .drive-location { display: flex; align-items: center; gap: 9px; }
+.drive-file-title .file-name { min-width: 0; padding: 0; line-height: 1.55; font-size: 14px; font-weight: 550; }
+.drive-file-title .file-name:hover { color: var(--brand-hover); text-decoration: underline; }
+.drive-uploader { overflow-wrap: anywhere; }
+.drive-uploaded-at { white-space: nowrap; font-size: 12px; font-variant-numeric: tabular-nums; }
+.drive-location { gap: 6px; color: var(--text-secondary); font-size: 12px; }
+.drive-location > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.drive-location .p-icon { flex-shrink: 0; }
+.drive-row-actions { text-align: right; white-space: nowrap; }
+.drive-row-actions .text-button { padding-inline: 5px; font-size: 13px; }
+.drive-ext {
+  flex-shrink: 0;
+  width: 41px;
+  padding: 5px 0;
   text-align: center;
-  font: 600 .75rem/1.4 ui-monospace, monospace;
-  background: var(--brand-soft);
+  font: 650 11px/1.5 ui-monospace, monospace;
   color: var(--brand-hover);
-  border-radius: 6px;
-  padding: 8px 6px;
-  margin-right: 12px;
+  background: var(--brand-soft);
+  border-radius: 5px;
 }
-.drive-empty {
-  text-align: center;
-  height: 180px;
-  color: var(--text-secondary);
+.drive-ext:is([data-format=xls], [data-format=xlsx], [data-format=csv]) { color: var(--success); background: var(--success-soft); }
+.drive-ext[data-format=pdf] { color: var(--danger); background: var(--danger-soft); }
+.drive-ext:is([data-format=ppt],[data-format=pptx]) { color: var(--warning); background: var(--warning-soft); }
+.drive-table .drive-empty { text-align: center; padding: 14px; color: var(--text-secondary); }
+/* 小屏把文件元数据和操作放在文件名下，避免横向寻找操作列。 */
+@media (max-width: 1070px) {
+  .drive-department-options { display: none; }
+  .drive-department-select { display: block; flex: 1; width: 0; min-width: 0; max-width: 360px; }
+  .drive-table { display: block; min-width: 0; }
+  .drive-table thead { display: none; }
+  .drive-table tbody { display: block; }
+  .drive-table tr { display: flex; flex-wrap: wrap; gap: 6px 14px; padding: 14px 2px; border-top: 1px solid var(--line); }
+  .drive-table td { border: 0; padding: 0; min-width: 0; max-width: 100%; font-size: 12px; color: var(--text-secondary); }
+  .drive-table .drive-name-cell, .drive-table .drive-empty { width: 100%; }
+  .drive-table .drive-row-actions { margin-left: auto; }
+  .drive-location > span { white-space: normal; overflow-wrap: anywhere; }
+  .drive-file-title .file-name { color: var(--ink); }
+}
+@media (max-width: 880px) {
+  .drive-folder { width: calc(50% - 4px); }
+  .drive-quick { grid-template-columns: minmax(80px, 1fr) auto auto auto; }
+  .drive-keyword { grid-column: 1/-1; }
+}
+@media (max-width: 580px) {
+  .drive-space-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; }
+  .drive-space-card { justify-content: center; padding: 12px 0; font-size: 13px; }
+  .drive-space-card svg { display: none; }
+  .drive-heading-actions { width: 100%; justify-content: space-between; }
+  .drive-toolbar-actions:has(.muted, .primary) { width: 100%; justify-content: space-between; }
+  .drive-toolbar-actions { gap: 6px; }
+  .drive-quick { gap: 6px; }
+  .drive-quick > button, .drive-toolbar-actions > button { padding-inline: 8px; font-size: 13px; }
+  .drive-quick > select { padding-inline: 6px; }
+  .drive-table .drive-row-actions { width: 100%; text-align: left; }
+  .drive-file-title .file-name { white-space: normal; overflow-wrap: anywhere; }
+  .drive-row-actions .text-button { min-height: 34px; padding: 4px 10px 4px 0; }
+}
+@media (max-width: 380px) {
+  .drive-quick { grid-template-columns: 1fr 1fr; }
+  .drive-folder { width: 100%; }
 }
 .drive-notice {
   color: var(--success);

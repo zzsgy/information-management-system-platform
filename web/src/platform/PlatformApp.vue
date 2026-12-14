@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { canAssignRoles, systemAdministrator } from "./roleAccess";
 import { trackInteractions } from "./interaction";
 import type { MeetingListView } from "./meeting";
 
@@ -94,6 +95,7 @@ watch([() => profile.value?.user.id, () => route.value.split("?")[0]], ([user, s
 });
 /** 窄屏使用原生侧栏抽屉，关闭后焦点返回导航按钮。 */
 const navDialog = ref<HTMLDialogElement>();
+const drive = ref<InstanceType<typeof Drive>>();
 /** 批量导入入口可预选类型，导入页面再按实际权限过滤。 */
 const initialImportType = computed(
   () => new URLSearchParams(route.value.split("?")[1]).get("type") ?? undefined,
@@ -146,13 +148,6 @@ async function updateQuotePreferences(next: HomeQuotePreferences) {
   const saved = await saveHomeQuotePreferences(next);
   if (revision === quoteRevision) quotePreferences.value = saved;
 }
-/** 平台 IT 任职独立于公盘及档案模块角色。 */
-const systemAdministrator = computed(
-  () =>
-    !!profile.value?.roles.some(
-      (role) => role.module === "PLATFORM" && role.code === "IT_ADMIN",
-    ),
-);
 /** 当前有效导航，隐藏无权入口但不作为服务端授权依据。 */
 const tabs = computed(() =>
   [
@@ -244,7 +239,7 @@ const tabs = computed(() =>
     {
       code: "roles",
       name: "角色与权限",
-      visible: systemAdministrator.value && can("PLATFORM.ROLES_MANAGE"),
+      visible: canAssignRoles.value,
     },
     {
       code: "operations-console",
@@ -685,6 +680,7 @@ onUnmounted(() => {
         v-if="!inManagement && (can('DRIVE.ACCESS') || can('ARCHIVE.ACCESS'))"
         :key="profile.user.id"
         :route="route"
+        @repeat-drive-search="drive?.searchFromPortal($event)"
       />
       <div class="account-actions">
         <div class="account-shortcuts">
@@ -776,7 +772,7 @@ onUnmounted(() => {
           v-else-if="allowedRoute === 'message-service'"
         /><People v-else-if="allowedRoute === 'people'" /><Roles
           v-else-if="allowedRoute === 'roles'"
-        /><Drive v-else-if="allowedRoute === 'drive'" /><Meetings
+        /><Drive v-else-if="allowedRoute === 'drive'" ref="drive" /><Meetings
           v-else-if="
             allowedRoute === 'meetings' || allowedRoute === 'meeting-config'
           "
