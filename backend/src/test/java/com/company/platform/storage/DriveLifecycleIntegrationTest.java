@@ -255,18 +255,32 @@ class DriveLifecycleIntegrationTest {
 
     /** 切换页面后根据本人列表完成发布，重复提交不会新增文档；清理仅删除双份暂存。 */
     @Test void pendingUploadCanPublishOnceAndPurgeOnlyStaging() throws Exception {
+        UUID existing=officeDocument();
         byte[] bytes=officeBytes("续办");
-        var queue=queueUpload(leader,"续办.docx","application/octet-stream",bytes);
+        var queue=queueUpload(leader,"协作.docx","application/octet-stream",bytes);
         UUID id=(UUID)queue.get("uploadId"),job=(UUID)queue.get("jobId"),request=UUID.randomUUID();
-        assertTrue(uploads.drivePending(leader,1).get("items").toString().contains(id.toString()));
+        var pending=(Map<?,?>)((List<?>)uploads.drivePending(leader,1).get("items")).getFirst();
+        assertEquals(id,pending.get("uploadId"));
+        assertEquals(db.required("SELECT name FROM drive.folder WHERE id=?",folder).get("name"),pending.get("folderName"));
+        assertEquals(db.required("SELECT name FROM iam.department WHERE id=?",department).get("name"),pending.get("departmentName"));
+        assertEquals("DEPARTMENT_SHARED",pending.get("zone"));
+        assertNull(pending.get("documentName"));
         assertFalse(uploads.drivePending(staff,1).get("items").toString().contains(id.toString()));
         UUID object=assembly.assemble(leader,job,request);
         inspection.inspect(leader,job,request);
         assertEquals("COMPLETE",uploads.get(leader,id).get("state"));
+        // 同名冲突不消耗上传会话或发布操作号，改名后直接复用已通过检测的对象。
+        var duplicate=Sql.map("folderId",folder.toString(),"uploadSessionId",id.toString(),"name","协作.docx");
+        var failure=assertThrows(org.springframework.dao.DataIntegrityViolationException.class,()->documents.publish(leader,duplicate,id,request));
+        assertEquals("DUPLICATE_RECORD",ApiErrors.classify(failure).code);
         assertTrue(uploads.drivePending(leader,1).get("items").toString().contains(id.toString()));
         var body=Sql.map("folderId",folder.toString(),"uploadSessionId",id.toString(),"name","续办.docx");
-        UUID published=(UUID)documents.publish(leader,body,UUID.randomUUID(),request).get("id");
+        UUID published=(UUID)documents.publish(leader,body,id,request).get("id");
+        assertNotEquals(existing,published);
+        assertEquals("协作.docx",documents.detail(leader,existing).get("name"));
+        assertEquals("续办.docx",documents.detail(leader,published).get("name"));
         assertEquals(published,documents.publish(leader,body,UUID.randomUUID(),request).get("id"));
+        assertEquals(1L,db.count("SELECT count(*) FROM drive.document_version WHERE object_id=? AND document_id=? AND version_no=1",object,published));
         assertFalse(uploads.drivePending(leader,1).get("items").toString().contains(id.toString()));
         var temp=(String)db.required("SELECT staging_key FROM storage.upload_part WHERE upload_session_id=?",id).get("staging_key");
         var original=(String)db.required("SELECT storage_key FROM storage.object WHERE id=?",object).get("storage_key");
@@ -288,6 +302,22 @@ class DriveLifecycleIntegrationTest {
         }
         assertEquals(1,db.count("SELECT count(*) FROM storage.upload_part WHERE upload_session_id=?",id));
         assertNotNull(db.required("SELECT staging_purged_at FROM storage.upload_session WHERE id=?",id).get("staging_purged_at"));
+
+        access.grant(context(leader,"FOLDER",folder,"CREATE_GRANT",null),Sql.map("subjectId",staff.userId(),"resourceType","DOCUMENT","resourceId",existing,"action","EDIT","effect","ALLOW","delegationId",delegation,"reason","核对新版本待办"));
+        staff=login(staffNo,password);
+        UUID versionUpload=(UUID)uploads.create(staff,Sql.map("module","DRIVE","purpose","DRIVE_VERSION","businessContextId",existing,
+            "originalName","修订稿.docx","expectedSize",bytes.length,"expectedSha256",digest(bytes,"SHA-256"),
+            "expectedMediaType","application/octet-stream"),UUID.randomUUID(),request).get("uploadId");
+        var version=(Map<?,?>)((List<?>)uploads.drivePending(staff,1).get("items")).getFirst();
+        assertEquals("协作.docx",version.get("documentName"));
+        assertEquals(pending.get("folderName"),version.get("folderName"));
+        // 保留编辑权，仅收回查看权。待办仍可定位上传会话，但不得从列表读取隐藏的名称。
+        access.grant(context(leader,"FOLDER",folder,"CREATE_GRANT",null),Sql.map("subjectId",staff.userId(),"resourceType","FOLDER","resourceId",folder,"action","VIEW","effect","DENY","delegationId",delegation,"reason","核对待办位置可见范围"));
+        staff=login(staffNo,password);
+        var hidden=(Map<?,?>)((List<?>)uploads.drivePending(staff,1).get("items")).getFirst();
+        assertEquals(versionUpload,hidden.get("uploadId"));
+        for(String field:List.of("documentName","folderName","departmentName","zone"))assertNull(hidden.get(field),field);
+        uploads.cancel(staff,versionUpload,UUID.randomUUID(),request);
     }
 
     /** 更换页面和操作号重试同一个已完成的新版本上传，不能重复加版或推进版本号。 */
@@ -626,5 +656,55 @@ class DriveLifecycleIntegrationTest {
         folderLifecycle.change(context(leader,"FOLDER",child,"RECYCLE_FOLDER",1),child,Sql.map("reason","目录筛选验收"),"RECYCLE_FOLDER");db.update("UPDATE drive.folder SET deleted_at='2026-09-02T00:00:00Z' WHERE id=?",child);
         filter.put("page","1");assertEquals(1L,folderLifecycle.recycledFolders(leader,filter).get("total"));assertEquals(0L,folderLifecycle.recycledFolders(staff,filter).get("total"));
         assertEquals(400,assertThrows(ApiFault.class,()->lifecycle.recycleList(leader,Map.of("retention","INVALID"))).status);assertEquals(400,assertThrows(ApiFault.class,()->folderLifecycle.recycledFolders(leader,Map.of("deletedFrom","invalid"))).status);
+    }
+
+    /** 选人先于截取最近 100 条。员工只能查本人，原委托撤销不解除明确禁止。 */
+    @Test void grantSubjectFilterRespectsVisibilityAndRevokedDelegation() {
+        for(var rule:Map.of("UPLOAD","ALLOW","DOWNLOAD","DENY").entrySet()) {
+            access.grant(context(leader,"FOLDER",folder,"CREATE_GRANT",null),
+                    Sql.map("subjectId",staff.userId(),"resourceType","FOLDER","resourceId",folder,
+                            "action",rule.getKey(),"effect",rule.getValue(),"delegationId",delegation,"reason","个人权限筛选验收"));
+        }
+        staff=login(staffNo,password);
+        assertNotNull(policy.requireFolder(staff,folder,"UPLOAD"));
+        assertEquals(403,assertThrows(ApiFault.class,()->policy.requireFolder(staff,folder,"DOWNLOAD")).status);
+
+        // 用临时人员把目标员工的两条规则挤出首页，查询完回滚，避免干扰其他测试的人员检索。
+        new TransactionTemplate(manager).executeWithoutResult(tx->{
+            db.update("""
+                    WITH employees AS (
+                        INSERT INTO iam.user_account(id,employee_no,name,department_id,company_email,password_hash)
+                        SELECT id,'T'||id,'授权筛选验收',?,id||'@biolink.com',?
+                        FROM (SELECT gen_random_uuid() AS id FROM generate_series(1,100)) people RETURNING id
+                    )
+                    INSERT INTO drive.resource_grant(id,subject_id,resource_type,resource_id,action,effect,delegation_id,granted_by)
+                    SELECT gen_random_uuid(),id,'FOLDER',?,'UPLOAD','ALLOW',?,? FROM employees
+                    """,department,Crypto.password(password),folder,delegation,leader.userId());
+            var page=access.grants(leader,folder,"FOLDER",null);
+            var recent=(List<?>)page.get("items");
+            assertEquals(true,page.get("hasNext"));
+            assertEquals(100,recent.size());
+            UUID other=(UUID)((Map<?,?>)recent.getFirst()).get("subjectId");
+            assertNotEquals(staff.userId(),other);
+            assertEquals(List.of(),access.grants(staff,folder,"FOLDER",other).get("items"));
+            var selected=access.grants(leader,folder,"FOLDER",staff.userId());
+            assertEquals(false,selected.get("hasNext"));
+            var personal=(List<?>)selected.get("items");
+            assertEquals(2,personal.size());
+            assertEquals(personal,access.grants(staff,folder,"FOLDER",null).get("items"));
+            for(Object item:personal) {
+                assertEquals(staff.userId(),((Map<?,?>)item).get("subjectId"));
+                assertEquals(true,((Map<?,?>)item).get("delegationActive"));
+            }
+            tx.setRollbackOnly();
+        });
+
+        access.revokeDelegation(context(admin,"DRIVE_DELEGATION",delegation,"REVOKE_DELEGATION",1),delegation);
+        staff=login(staffNo,password);
+        var remaining=(List<?>)access.grants(staff,folder,"FOLDER",staff.userId()).get("items");
+        assertEquals(2,remaining.size());
+        for(Object item:remaining) assertEquals(false,((Map<?,?>)item).get("delegationActive"));
+        assertEquals(403,assertThrows(ApiFault.class,()->policy.requireFolder(staff,folder,"UPLOAD")).status);
+        assertEquals(403,assertThrows(ApiFault.class,()->policy.requireFolder(staff,folder,"DOWNLOAD")).status);
     }
 }

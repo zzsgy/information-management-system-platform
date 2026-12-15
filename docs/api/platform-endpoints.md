@@ -298,9 +298,9 @@
 | DELETE | `/api/v1/admin/drive/delegations/{id}` | 见实现 | JSON | [revokeDelegation](../../backend/src/main/java/com/company/platform/storage/DriveAccessController.java#L22) API-DRV-027：撤销委托及其派生会话，保留授权历史。 |
 | POST | `/api/v1/drive/resource-grants` | JSON | JSON | [grant](../../backend/src/main/java/com/company/platform/storage/DriveAccessController.java#L25) API-DRV-029：负责人按委托上界新增具体人员动作或明确拒绝。 |
 | DELETE | `/api/v1/drive/resource-grants/{id}` | 见实现 | JSON | [revokeGrant](../../backend/src/main/java/com/company/platform/storage/DriveAccessController.java#L28) API-DRV-031：预期版本和再验证均匹配才撤销。 |
-| GET | `/api/v1/drive/resource-grants` | 查询 resourceId、查询 resourceType | JSON | [grants](../../backend/src/main/java/com/company/platform/storage/DriveAccessController.java#L31) 当前目录负责人可读取本层个人配置，最多100项。其他查询能力继续按设计扩展。 |
-| GET | `/api/v1/drive/access-options` | 查询 folderId、查询 keyword | JSON | [options](../../backend/src/main/java/com/company/platform/storage/DriveAccessController.java#L33) |
-| GET | `/api/v1/admin/drive/delegations` | 见实现 | JSON | [delegations](../../backend/src/main/java/com/company/platform/storage/DriveAccessController.java#L34) |
+| GET | `/api/v1/drive/resource-grants` | 查询 resourceId、查询 resourceType、查询 subjectId | JSON | [grants](../../backend/src/main/java/com/company/platform/storage/DriveAccessController.java#L31) 负责人查本资源的个人设置，其他人仅查本人。可按员工 subjectId 筛选，标识非法返回 400，超过 100 项返回 hasNext。 |
+| GET | `/api/v1/drive/access-options` | 查询 folderId、查询 keyword | JSON | [options](../../backend/src/main/java/com/company/platform/storage/DriveAccessController.java#L37) |
+| GET | `/api/v1/admin/drive/delegations` | 见实现 | JSON | [delegations](../../backend/src/main/java/com/company/platform/storage/DriveAccessController.java#L38) |
 
 ## DriveController
 

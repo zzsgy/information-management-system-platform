@@ -84,12 +84,23 @@ public class DriveAccessService {
             for(var user:affected) identity.invalidate((UUID)user.get("id"),"DRIVE_DELEGATION_REVOKED",UUID.randomUUID());return delegationView(id);
         },this::delegationView);
     }
-    /** 返回用于操作按钮的当前管理摘要；不可查询其他负责人范围。 */
-    public Map<String,Object> grants(Actor actor,UUID resource,String type) {
+    /** 查询资源上的个人设置。可选员工筛选只能缩小当前操作者的可见范围，先筛选再截取最近 100 项。 */
+    public Map<String,Object> grants(Actor actor,UUID resource,String type,UUID subjectId) {
         UUID folder=folderOf(type,resource);var path=policy.ancestors(folder);
         boolean manages=List.of("VIEW","DOWNLOAD","UPLOAD","EDIT","DELETE","MOVE","RESTORE").stream().anyMatch(action->policy.managerDelegation(actor,path,action)!=null);
         actor.require("DRIVE.ACCESS");
-        return Sql.map("items",db.rows("SELECT g.*,u.name AS subject_name,u.employee_no AS subject_no FROM drive.resource_grant g JOIN iam.user_account u ON u.id=g.subject_id WHERE g.resource_type=? AND g.resource_id=? AND g.state='ACTIVE' AND (? OR g.subject_id=?) ORDER BY g.created_at DESC LIMIT 100",type,resource,manages,actor.userId()).stream().map(r->Sql.view(r,"id,subject_id,subject_name,subject_no,resource_type,resource_id,action,effect,delegation_id,granted_by,state,version")).toList());
+        // 委托状态只说明原委托是否存在于有效清单。撤销委托后个人允许失效，明确禁止仍须保留。
+        var rows=db.rows("""
+                SELECT g.*,u.name AS subject_name,u.employee_no AS subject_no,d.state='ACTIVE' AS delegation_active
+                FROM drive.resource_grant g JOIN iam.user_account u ON u.id=g.subject_id
+                JOIN drive.delegation d ON d.id=g.delegation_id
+                WHERE g.resource_type=? AND g.resource_id=? AND g.state='ACTIVE'
+                  AND (? OR g.subject_id=?) AND (?::uuid IS NULL OR g.subject_id=?)
+                ORDER BY g.created_at DESC,g.id DESC LIMIT 101
+                """,type,resource,manages,actor.userId(),subjectId,subjectId);
+        return Sql.map("items",rows.stream().limit(100).map(r->Sql.view(r,
+                "id,subject_id,subject_name,subject_no,resource_type,resource_id,action,effect,delegation_id,delegation_active,granted_by,state,version")).toList(),
+                "hasNext",rows.size()>100);
     }
     /** 人员选择只返回公开工作标识；当前负责人仅取得其实际有效委托，IT另有基础配置入口。 */
     public Map<String,Object> options(Actor actor,UUID folder,String keyword) {

@@ -90,7 +90,7 @@
 | 选目录和人员 | `GET /drive/access-options?folderId=…&keyword=…` | `people` 按姓名或工号查在职账号，排除本人，最多 50 人。IT 还可核对 `managers` 中的 `hasRole`、`currentDelegation` 与 `managerRoleId`。定位某目录时优先看该目录的结果，全局委派列表只返回最多 200 条 |
 | 创建目录 | `POST /drive/folders` 传 `name`、`zone`、`departmentId`，子目录带 `parentId` | 顶层由 IT 按部门和区域建立。子目录需要相应管理权限 |
 | 指定负责人能分配的动作 | `POST /admin/drive/delegations` 传 `departmentId, folderId, roleId, allowedActions, reason` | 使用有效部门顶层目录和部门负责人角色。核对该部门实际负责人是否已具有对应角色 |
-| 查看已有设置 | `GET /drive/resource-grants?resourceType=FOLDER&resourceId=…`，单文件使用 `DOCUMENT` | 按可见范围返回最多 100 条设置。用 `subjectNo, subjectName, action, effect, version, delegationId` 核对。这一列表无法单独反映默认权限与继承后的最终结果 |
+| 查看已有设置 | `GET /drive/resource-grants?resourceType=FOLDER&resourceId=…`，单文件使用 `DOCUMENT` | 可加 `subjectId` 按员工筛选，在可见范围内先筛选再取最近 100 条，`hasNext` 表示还有记录。`delegationActive` 仅说明原目录委托是否有效。原委托失效时个人允许随之失效，明确禁止仍保留。这一列表无法单独反映默认权限与继承后的最终结果 |
 | 给员工设置权限 | `POST /drive/resource-grants` 传 `subjectId, resourceType, resourceId, action, effect, delegationId, reason` | 一条请求处理一项动作，`effect` 为 `ALLOW` 或 `DENY`。不能给自己设置。`UPLOAD` 对应目录，`EDIT` 对应文件且受协作条件限制 |
 | 撤销 | `DELETE /drive/resource-grants/{id}` 或 `DELETE /admin/drive/delegations/{id}` | 传设置记录自身的 ID 和当前版本。刷新目录、文件和账号权限。撤销一项设置后，默认共享或其他来源仍可能保留访问权 |
 
@@ -104,6 +104,8 @@
 2. 读取 `uploadId, partSize, receivedParts`。按服务端分片大小，从 1 开始 `PUT /storage/upload-sessions/{uploadId}/parts/{partNo}`，发送字节、`Content-Range` 和 `X-Content-SHA256`。续传先查 `GET /drive/uploads/pending` 和上传会话，核对原文件摘要，跳过已收到的分片。
 3. `POST /storage/upload-sessions/{uploadId}/complete` 返回任务号。用 `GET /jobs/{jobId}` 查询检查结果。进度达到 100% 只说明数据已传完。
 4. 任务 `SUCCEEDED` 后，`POST /drive/documents` 传 `folderId, uploadSessionId, name`，以上传 ID 作为该次发布操作号。新增版本走 `POST /drive/documents/{id}/versions`。发布成功后刷新文件与版本列表。
+
+待处理列表的 `folderName, departmentName, zone, documentName` 均可为空。无目录查看权时隐藏位置信息。新文件发布遇到同名冲突（409，`DUPLICATE_RECORD`），保留原 `folderId`、`uploadSessionId` 及操作号，只改文件主名重新提交。已经成功的发布不能用同一操作号改名重放。
 
 文件预览从 `POST /drive/documents/{id}/previews` 建立会话，再按预览 ID 查询状态和分页内容。在线编辑走 `POST /drive/documents/{id}/edit-sessions`，出现待确认保存结果时查 `GET /drive/save-receipts`。文件与目录回收列表分别是 `GET /drive/recycle`、`GET /drive/recycle/folders`。恢复与永久删除是不同请求，操作前核对目标类型及 ID。
 

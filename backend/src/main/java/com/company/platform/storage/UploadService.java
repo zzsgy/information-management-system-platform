@@ -52,20 +52,31 @@ public class UploadService {
     /** 分页查询本人尚待办理的公盘上传；目录、文档权限均按本次访问重新计算。 */
     public Map<String,Object> drivePending(Actor actor,int page) {
         actor.require("DRIVE.ACCESS");
+        // 先按续办权限分页，再独立核对查看权。单文件授权不能暴露上级目录和所属部门。
         var rows=db.rows("""
-            SELECT s.id AS upload_id,s.purpose,s.business_context_id,s.original_name,s.expected_size,s.state,
-                   s.job_id,j.state AS job_state,j.error_code
-            FROM storage.upload_session s LEFT JOIN ops.job j ON j.id=s.job_id
-            WHERE s.module='DRIVE' AND s.uploader_id=?
-              AND (s.state='CHECK_PENDING' OR (s.state='OPEN' AND s.expires_at>CURRENT_TIMESTAMP)
-                   OR (s.state='COMPLETE' AND NOT EXISTS(SELECT 1 FROM drive.document_version v
-                           WHERE v.object_id=s.object_id AND v.source_type='LOCAL_UPLOAD')))
-              AND ((s.purpose='DRIVE_FILE' AND drive.can_folder(?,s.business_context_id,'UPLOAD'))
-                   OR (s.purpose='DRIVE_VERSION' AND drive.can_document(?,s.business_context_id,'EDIT')))
-            ORDER BY s.created_at DESC,s.id LIMIT 21 OFFSET ?
-            """,actor.userId(),actor.userId(),actor.userId(),(page-1)*20);
+            WITH pending AS (
+                SELECT s.id AS upload_id,s.purpose,s.business_context_id,s.original_name,s.expected_size,s.state,
+                       s.job_id,j.state AS job_state,j.error_code,s.created_at
+                FROM storage.upload_session s LEFT JOIN ops.job j ON j.id=s.job_id
+                WHERE s.module='DRIVE' AND s.uploader_id=?
+                  AND (s.state='CHECK_PENDING' OR (s.state='OPEN' AND s.expires_at>CURRENT_TIMESTAMP)
+                       OR (s.state='COMPLETE' AND NOT EXISTS(SELECT 1 FROM drive.document_version v
+                               WHERE v.object_id=s.object_id AND v.source_type='LOCAL_UPLOAD')))
+                  AND ((s.purpose='DRIVE_FILE' AND drive.can_folder(?,s.business_context_id,'UPLOAD'))
+                       OR (s.purpose='DRIVE_VERSION' AND drive.can_document(?,s.business_context_id,'EDIT')))
+                ORDER BY s.created_at DESC,s.id LIMIT 21 OFFSET ?
+            )
+            SELECT p.*,d.name AS document_name,f.name AS folder_name,f.zone,dept.name AS department_name
+            FROM pending p
+            LEFT JOIN drive.document d ON p.purpose='DRIVE_VERSION' AND d.id=p.business_context_id
+                AND d.status='ACTIVE' AND drive.can_document(?,d.id,'VIEW')
+            LEFT JOIN drive.folder f ON f.id=CASE WHEN p.purpose='DRIVE_FILE' THEN p.business_context_id ELSE d.folder_id END
+                AND drive.can_folder(?,f.id,'VIEW')
+            LEFT JOIN iam.department dept ON dept.id=f.department_id
+            ORDER BY p.created_at DESC,p.upload_id
+            """,actor.userId(),actor.userId(),actor.userId(),(page-1)*20,actor.userId(),actor.userId());
         return Sql.map("items",rows.stream().limit(20).map(row->Sql.view(row,
-            "upload_id,purpose,business_context_id,original_name,expected_size,state,job_id,job_state,error_code")).toList(),
+            "upload_id,purpose,business_context_id,original_name,expected_size,state,job_id,job_state,error_code,document_name,folder_name,zone,department_name")).toList(),
             "page",page,"hasNext",rows.size()>20);
     }
     /** API-STORAGE-002：验证二进制实测内容，事务失败只回收本次随机新文件。 */

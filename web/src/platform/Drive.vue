@@ -10,7 +10,7 @@ import DriveManagement from "./DriveManagement.vue";
 import DateRangePreset from "./DateRangePreset.vue";
 import DocumentReader from "./DocumentReader.vue";
 import DrivePendingUploads from "./DrivePendingUploads.vue";
-import { driveAccept, uploadDrive } from "./driveUpload";
+import { driveAccept, driveFileSize, folderZones, publishDriveFile, uploadDrive } from "./driveUpload";
 import { isDrivePreviewable } from "./drivePreview";
 
 /** 只接收服务端已投影的业务目录，不保存存储键或实体路径。 */
@@ -67,9 +67,7 @@ const error = ref(""),
 const picker = ref<HTMLInputElement | null>(null);
 const choosingFolder = ref(false);
 const writableFolders = computed(() => folders.value.filter(folder => folder.canUpload));
-const folderZones: Record<string,string> = {
-  COMPANY_SHARED: "公司共享", DEPARTMENT_SHARED: "部门共享", DEPARTMENT_INTERNAL: "部门内部",
-};
+const publishedId = ref("");
 const dragging = ref(false);
 const uploadTarget = ref("");
 const fileList = ref<HTMLElement>();
@@ -133,12 +131,6 @@ let generation = 0,
   readerGeneration = 0,
   alive = true,
   refreshTimer: ReturnType<typeof setInterval> | undefined;
-/** 文件大小统一按二进制单位显示。 */
-function size(value: number) {
-  return value < 1048576
-    ? `${(value / 1024).toFixed(1)} KB`
-    : `${(value / 1048576).toFixed(1)} MB`;
-}
 /** 目录和文件列表使用同一空间及部门条件。 */
 function listFolders(parentId?: string, page = 1) {
   return api<Page<Folder>>(
@@ -243,6 +235,7 @@ function managementChanged(
 /** 顶层目录可能建在任意部门的分区，创建后清除原空间和部门限制。 */
 function revealCreatedFolder(folder: Pick<Folder, "name">) {
   changeSpace("ALL");
+  publishedId.value = "";
   notice.value = `目录「${folder.name}」已创建。`;
 }
 /** 按新目录的部门和分区读取已授权的目录摘要，再使用常规目录入口。 */
@@ -374,6 +367,17 @@ function dropFile(event: DragEvent) {
   }
   void upload(files[0]!);
 }
+/** 新上传与续办都可直接打开文件，不需要用户切换目录或重新搜索。 */
+async function showPublished(result: { id: string; name: string; folderId?: string; folderName?: string }) {
+  error.value = "";
+  publishedId.value = result.id;
+  notice.value = "已发布「" + result.name + "」" + (result.folderName ? "到「" + result.folderName + "」" : "") + "。";
+  if (result.folderId && result.folderId === selected.value?.id) {
+    if (filterSummary.value) notice.value += "当前列表有筛选条件。";
+    else page.value = 1;
+  }
+  await load();
+}
 /** 发布始终绑定选文件时的目录，切换目录后进度仍显示原位置。 */
 async function upload(file: File) {
   const folder = selected.value;
@@ -384,8 +388,9 @@ async function upload(file: File) {
   notice.value = "";
   progress.value = 0;
   uploadLabel.value = "正在准备上传";
+  let completedUpload: string | undefined;
   try {
-    const uploadId = await uploadDrive(
+    completedUpload = await uploadDrive(
       file,
       folder.id,
       "DRIVE_FILE",
@@ -396,27 +401,21 @@ async function upload(file: File) {
       uploadAbort.signal,
     );
     if (!alive) return;
-    await api("/drive/documents", {
-      method: "POST",
-      headers: { "X-Operation-Id": uploadId },
-      body: JSON.stringify({
-        folderId: folder.id,
-        uploadSessionId: uploadId,
-        name: file.name,
-      }),
-    });
-    notice.value = "已发布「" + file.name + "」到「" + folder.name + "」。";
-    if (selected.value?.id === folder.id) {
-      if (filterSummary.value) notice.value += "当前列表有筛选条件，可重置后查看。";
-      else page.value = 1;
-      await load();
-    }
+    uploadLabel.value = "正在发布文件";
+    progress.value = null;
+    const published = await publishDriveFile(completedUpload, folder.id, file.name, uploadAbort.signal);
+    if (alive) await showPublished({ ...published, folderId: folder.id, folderName: folder.name });
   } catch (failure) {
+    if (!alive) return;
+    if (completedUpload && failure instanceof ApiError && failure.code === "DUPLICATE_RECORD" && pendingUploads.value) {
+      await pendingUploads.value.refresh(1, completedUpload);
+      return;
+    }
     error.value = file.name + " · " + (failure as Error).message;
   } finally {
     busy.value = false;
     uploadLabel.value = "";
-    if (alive) void pendingUploads.value?.refresh();
+    if (alive && error.value) void pendingUploads.value?.refresh(1);
   }
 }
 function closeReader() {
@@ -515,7 +514,10 @@ onUnmounted(() => {
     </div>
   </header>
   <p v-if="error" class="form-error" role="alert">{{ error }}</p>
-  <p v-if="notice" class="drive-notice" role="status">{{ notice }}</p>
+  <div v-if="notice" class="drive-notice" role="status">
+    <span>{{ notice }}</span>
+    <button v-if="publishedId" type="button" class="text-button" @click="detailId = publishedId">查看已发布文件</button>
+  </div>
   <div v-if="busy" class="drive-progress" role="status">
     <strong>{{ uploadTarget }}</strong>
     <span>{{ uploadLabel }} {{ progress === null ? "" : progress + "%" }}</span>
@@ -665,7 +667,7 @@ onUnmounted(() => {
           hidden
           @change="pickFile"
         />
-        <DrivePendingUploads ref="pendingUploads" @published="load()" />
+        <DrivePendingUploads ref="pendingUploads" @published="showPublished" @start="error = ''; notice = ''" />
         <div v-if="listError" class="drive-list-error" role="alert">
           <span>{{ listError }}</span>
           <button type="button" class="secondary" @click="open(selected)">重试</button>
@@ -696,7 +698,7 @@ onUnmounted(() => {
                   </div>
                 </td>
                 <td class="muted">
-                  {{ size(document.currentVersion.byteSize) }}
+                  {{ driveFileSize(document.currentVersion.byteSize) }}
                 </td>
                 <td class="drive-uploader">{{ document.uploadedByName }}</td>
                 <td class="drive-uploaded-at muted">
@@ -1064,6 +1066,11 @@ onUnmounted(() => {
   .drive-folder { width: 100%; }
 }
 .drive-notice {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  overflow-wrap: anywhere;
   color: var(--success);
   padding: 12px 16px;
   background: var(--success-soft);

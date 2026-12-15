@@ -351,11 +351,16 @@ test("公盘按用途选择负责人权限，取消验证不创建委托", async
   await panel.getByRole("button", { name: "设置权限", exact: true }).click();
   const target = await panel.getByLabel("顶层目录").locator("option:checked").innerText();
   expect(target).toContain("部门内部");
+  const steps = panel.getByRole("list", { name: "负责人权限配置进度" });
+  await expect(steps.getByRole("listitem")).toHaveCount(3);
+  await expect(steps).toContainText("待设置");
   const save = panel.getByRole("button", { name: "保存负责人权限" });
   await expect(save).toBeDisabled();
   await panel.getByRole("button", { name: "收集部门资料" }).click();
   await panel.getByText("逐项调整权限").click();
   await expect(panel.getByLabel("上传文件")).toBeChecked();
+  await expect(panel.getByRole("button", { name: /收集部门资料/ })).toHaveAttribute("aria-pressed", "true");
+  await expect(steps).toContainText("待设置");
   await expect(panel.getByLabel("永久清理")).not.toBeChecked();
   await panel.getByRole("button", { name: "组织在线协作" }).click();
   await expect(panel.getByLabel("上传文件")).not.toBeChecked();

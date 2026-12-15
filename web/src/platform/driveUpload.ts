@@ -1,4 +1,26 @@
 import { api, ApiError } from "./api";
+
+/** 同一上传在首次发布和待处理列表中共用操作号，重试不会生成两份首版。 */
+export function publishDriveFile(uploadId: string, folderId: string, name: string, signal: AbortSignal) {
+  return api<{ id: string; name: string }>("/drive/documents", {
+    method: "POST",
+    headers: { "X-Operation-Id": uploadId },
+    signal,
+    body: JSON.stringify({ folderId, uploadSessionId: uploadId, name }),
+  });
+}
+
+/** 待处理任务与正式文件展示相同的大小和共享范围。 */
+export function driveFileSize(value: number) {
+  if (value < 1024) return value + " B";
+  return value < 1048576
+    ? `${(value / 1024).toFixed(1)} KB`
+    : `${(value / 1048576).toFixed(1)} MB`;
+}
+export const folderZones: Record<string, string> = {
+  COMPANY_SHARED: "公司共享", DEPARTMENT_SHARED: "部门共享", DEPARTMENT_INTERNAL: "部门内部",
+};
+
 export const driveAccept =
   ".doc,.docx,.xls,.xlsx,.ppt,.pptx,.pdf,.txt,.csv,.jpg,.jpeg,.png,.tif,.tiff,.zip,.rar,.7z,.dwg,.dxf";
 /** 初次上传与版本上传复用分片链路，只有检测通过后才向业务层返回会话标识。 */

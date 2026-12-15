@@ -27,9 +27,13 @@ public class DriveAccessController {
     /** API-DRV-031：预期版本和再验证均匹配才撤销。 */
     @DeleteMapping("/drive/resource-grants/{id}")
     public Map<String,Object> revokeGrant(@PathVariable String id,HttpServletRequest request) {return ok(access.revokeGrant(context(request),Inputs.uuid(id)),request);}
-    /** 当前目录负责人可读取本层个人配置，最多100项；其他查询能力继续按设计扩展。 */
+    /** 负责人查本资源的个人设置，其他人仅查本人。可按员工 subjectId 筛选，标识非法返回 400，超过 100 项返回 hasNext。 */
     @GetMapping("/drive/resource-grants")
-    public Map<String,Object> grants(@RequestParam String resourceId,@RequestParam(defaultValue="FOLDER") String resourceType,HttpServletRequest request) {return ok(access.grants(actor(request),Inputs.uuid(resourceId),Inputs.choice(resourceType,"FOLDER","DOCUMENT")),request);}
+    public Map<String,Object> grants(@RequestParam String resourceId,@RequestParam(defaultValue="FOLDER") String resourceType,
+                                     @RequestParam(required=false) String subjectId,HttpServletRequest request) {
+        return ok(access.grants(actor(request),Inputs.uuid(resourceId),Inputs.choice(resourceType,"FOLDER","DOCUMENT"),
+                Inputs.nullableUuid(subjectId)),request);
+    }
     @GetMapping("/drive/access-options") public Map<String,Object> options(@RequestParam(required=false) UUID folderId,@RequestParam(defaultValue="") String keyword,HttpServletRequest request){return ok(access.options(actor(request),folderId,keyword),request);}
     @GetMapping("/admin/drive/delegations") public Map<String,Object> delegations(HttpServletRequest request){return ok(access.delegations(actor(request)),request);}
     /** 使用公共边界的可信主体和请求号，操作号只负责幂等。 */

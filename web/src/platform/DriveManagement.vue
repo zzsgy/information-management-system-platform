@@ -28,6 +28,8 @@ interface Grant {
   subjectNo: string;
   subjectId: string;
   delegationId: string;
+  /** 撤销目录委托会让个人允许失效，明确禁止仍然保留。 */
+  delegationActive: boolean;
   action: string;
   effect: string;
   version: number;
@@ -62,6 +64,8 @@ const edited = ref(false);
 const options = ref<Options>(),
   createdFolder = ref<Folder>(),
   grants = ref<Grant[]>([]),
+  moreGrants = ref(false),
+  grantsUnavailable = ref(false),
   delegations = ref<Delegation[]>([]),
   error = ref(""),
   notice = ref(""),
@@ -89,6 +93,11 @@ const resourceFolder = computed(() => props.folder?.id || props.documentFolderId
 const currentDelegation = computed(() =>
   options.value?.currentDelegation?.folderId === target.value?.id ? options.value?.currentDelegation : null,
 );
+/** 目录内只查看当前委托，管理首页可查看全部已分配的目录。 */
+const displayedDelegations = computed(() =>
+  tab.value === "manager" && currentDelegation.value ? [currentDelegation.value] : delegations.value,
+);
+const readyManagers = computed(() => options.value?.managers.filter(manager => manager.hasRole) || []);
 const departmentName = computed(
   () => options.value?.departments.find((d) => d.id === target.value?.departmentId)?.name,
 );
@@ -110,9 +119,9 @@ const labels: Record<string, string> = {
   PURGE: "永久清理",
 };
 const examples = [
-  { title: "查看和下载", actions: ["VIEW", "DOWNLOAD"] },
-  { title: "收集部门资料", actions: ["VIEW", "DOWNLOAD", "UPLOAD"] },
-  { title: "组织在线协作", actions: ["VIEW", "DOWNLOAD", "EDIT", "COLLABORATE"] },
+  { title: "查看和下载", hint: "分配查看与下载权限", actions: ["VIEW", "DOWNLOAD"] },
+  { title: "收集部门资料", hint: "查看、下载和上传新文件", actions: ["VIEW", "DOWNLOAD", "UPLOAD"] },
+  { title: "组织在线协作", hint: "查看、下载、编辑和管理协作", actions: ["VIEW", "DOWNLOAD", "EDIT", "COLLABORATE"] },
 ];
 const hints: Record<string, string> = {
   UPLOAD: "可以提交新文件。修改已有文件要单独开通编辑权限。",
@@ -150,9 +159,11 @@ const existing = computed(() =>
   grants.value.filter((g) => g.subjectId === person.value?.id && g.action === grantAction.value),
 );
 const duplicate = computed(() => existing.value.some((g) => g.effect === effect.value));
+const inactiveAllow = computed(() => existing.value.some(g => !g.delegationActive && g.effect === "ALLOW"));
 const grantReady = computed(
   () =>
     !!person.value &&
+    !grantsUnavailable.value &&
     allowed.value.includes(grantAction.value) &&
     !duplicate.value &&
     !(effect.value === "ALLOW" && existing.value.length) &&
@@ -216,6 +227,37 @@ async function selectDepartment() {
     busy.value = false;
   }
 }
+/** 选定员工后由服务端在分页前筛选，避免最近 100 项以外的设置被漏掉。 */
+async function loadGrants() {
+  grants.value = [];
+  moreGrants.value = false;
+  grantsUnavailable.value = true;
+  const data = await api<{ items: Grant[]; hasNext: boolean }>(
+    "/drive/resource-grants?" + query({
+      resourceId: props.documentId || resourceFolder.value,
+      resourceType: props.documentId ? "DOCUMENT" : "FOLDER",
+      subjectId: person.value?.id,
+    }),
+  );
+  grants.value = data.items;
+  moreGrants.value = data.hasNext;
+  grantsUnavailable.value = false;
+}
+async function changePerson() {
+  effect.value = "ALLOW";
+  grantAction.value = "";
+  reason.value = "";
+  notice.value = "";
+  error.value = "";
+  busy.value = true;
+  try {
+    await loadGrants();
+  } catch (failure) {
+    error.value = (failure as Error).message;
+  } finally {
+    busy.value = false;
+  }
+}
 async function load() {
   busy.value = true;
   try {
@@ -227,11 +269,7 @@ async function load() {
     }
     people.value = options.value.people;
     if (resourceFolder.value && (canGrant.value || props.documentId))
-      grants.value = (
-        await api<{ items: Grant[] }>(
-          `/drive/resource-grants?${query({ resourceId: props.documentId || resourceFolder.value, resourceType: props.documentId ? "DOCUMENT" : "FOLDER" })}`,
-        )
-      ).items;
+      await loadGrants();
     if (options.value.itAdmin && !props.folder && !props.documentId)
       delegations.value = (await api<{ items: Delegation[] }>("/admin/drive/delegations")).items;
   } catch (failure) {
@@ -271,7 +309,9 @@ async function run(
       action === "CREATE_GRANT"
         ? "已保存权限，员工需重新登录。"
         : action === "CREATE_DELEGATION"
-          ? "已保存负责人权限。"
+          ? readyManagers.value.length
+            ? "已保存负责人权限。"
+            : "已保存目录委托，当前还没有具备公盘角色的在任负责人。请按下方提示完成配置。"
           : "配置已保存。";
     if (action === "CREATE_GRANT") {
       reason.value = "";
@@ -596,16 +636,29 @@ onMounted(load);
             <template v-if="target && (!busy || saving)">
               <section class="guide owner-info">
                 <strong>{{ departmentName }} · 「{{ target.name }}」及其子目录</strong>
+                <ol class="readiness" aria-label="负责人权限配置进度">
+                  <li :class="{ ready: options.managers.length }">
+                    <b>部门负责人</b>
+                    <span>{{ options.managers.length ? "已指定 " + options.managers.length + " 人" : "待指定" }}</span>
+                  </li>
+                  <li :class="{ ready: readyManagers.length }">
+                    <b>公盘角色</b>
+                    <span>{{ readyManagers.length ? readyManagers.length + " 人已具备" : "待分配" }}</span>
+                  </li>
+                  <li :class="{ ready: currentDelegation }">
+                    <b>目录委托</b>
+                    <span>{{ currentDelegation ? "已保存" : "待设置" }}</span>
+                  </li>
+                </ol>
                 <p v-for="manager in options.managers" :key="manager.employeeNo">
-                  部门负责人　{{ manager.name }}（{{ manager.employeeNo }}）{{
-                    manager.hasRole ? "" : " · 尚未分配公盘部门负责人角色"
-                  }}
+                  {{ manager.name }}（{{ manager.employeeNo }}） · {{ manager.hasRole ? "已有公盘角色" : "尚未分配公盘部门负责人角色" }}
                 </p>
-                <p v-if="!options.managers.length">
-                  还没有在任负责人。请在「系统设置 →
-                  管理配置」指定负责人，在「角色与权限」分配公盘部门负责人角色。
+                <p v-if="!options.managers.length" class="next-step">
+                  请先到「系统设置 → 管理配置」指定部门负责人，再到「角色与权限」分配公盘部门负责人角色。
                 </p>
-                <p v-else>权限随在任负责人变更。负责人可在委托范围内为员工授权。</p>
+                <p v-else-if="!readyManagers.length" class="next-step">请到「系统设置 → 角色与权限」分配公盘部门负责人角色。</p>
+                <p v-else-if="currentDelegation">已具备角色的负责人可进入本目录，点击「员工权限」分配具体操作。</p>
+                <p v-else>选择下方用途并保存，负责人就可以在本目录给员工分配对应操作。</p>
                 <p>
                   {{
                     target.zone === "DEPARTMENT_INTERNAL"
@@ -638,8 +691,8 @@ onMounted(load);
                 )
               "
             >
+              <strong>负责人要做什么？</strong>
               <div class="presets">
-                <strong>常用权限</strong>
                 <button
                   v-for="example in examples"
                   :key="example.title"
@@ -651,7 +704,7 @@ onMounted(load);
                   "
                   @click="selectedActions = [...example.actions]"
                 >
-                  {{ example.title }}
+                  <strong>{{ example.title }}</strong><span>{{ example.hint }}</span>
                 </button>
               </div>
               <details>
@@ -675,7 +728,7 @@ onMounted(load);
               <p class="summary" aria-live="polite">
                 {{
                   selectedActions.length
-                    ? "本次委托给负责人　" + selectedActions.map((a) => labels[a]).join("、")
+                    ? "本次将授予负责人" + selectedActions.map((a) => "「" + labels[a] + "」").join("、")
                     : "请先选择一项或多项权限"
                 }}
               </p>
@@ -715,13 +768,7 @@ onMounted(load);
                   loading-text="正在查找…"
                   no-data-text="没有找到在职员工"
                   :teleported="false"
-                  @change="
-                    effect = 'ALLOW';
-                    grantAction = '';
-                    reason = '';
-                    notice = '';
-                    error = '';
-                  "
+                  @change="changePerson"
                 >
                   <ElOption
                     v-for="user in people"
@@ -731,6 +778,14 @@ onMounted(load);
                   />
                 </ElSelect>
               </div>
+              <p v-if="person && !busy && !grantsUnavailable" class="staff-status">
+                <strong>{{ person.name }}的单独设置</strong>
+                <span v-if="!grants.length">这里没有个人设置。默认共享和上级权限仍适用。</span>
+                <span v-for="item in grants" :key="item.id" :class="{ denied: item.effect === 'DENY' }">
+                  {{ item.effect === 'DENY' ? '禁止' : item.delegationActive ? '允许' : '已失效' }}{{ labels[item.action] }}
+                </span>
+              </p>
+              <button v-if="grantsUnavailable && !busy" type="button" class="text-button" @click="changePerson">重新读取个人设置</button>
               <fieldset>
                 <legend>要设置哪项权限</legend>
                 <div class="choices">
@@ -782,7 +837,9 @@ onMounted(load);
               <div class="summary" :class="{ restrict: effect === 'DENY' }" aria-live="polite">
                 <strong v-if="person && grantAction">{{ grantSummary }}</strong>
                 <span v-else>{{ person ? "请选择一项权限" : "请先选择员工" }}</span>
-                <p v-if="duplicate">已有相同记录，无需重复保存。</p>
+                <p v-if="grantsUnavailable">{{ busy ? "正在核对个人设置…" : "读取个人设置失败，请重试后保存。" }}</p>
+                <p v-else-if="inactiveAllow && effect === 'ALLOW'">之前的允许记录已随委托失效，请联系 IT 核对原委托。</p>
+                <p v-else-if="duplicate">已有相同记录，无需重复保存。</p>
                 <p v-else-if="effect === 'DENY'">
                   这会限制员工原本可用的操作。只想取消曾经的授权，请在下方撤销对应记录。
                 </p>
@@ -791,7 +848,8 @@ onMounted(load);
               </div>
             </form>
             <section v-if="grants.length" class="manage-card flow-dialog-section">
-              <h3>{{ documentId ? "这份文件" : "当前目录" }}的个人设置</h3>
+              <h3>{{ documentId ? "这份文件" : "当前目录" }}的个人设置{{ person ? " · " + person.name : "" }}</h3>
+              <p v-if="moreGrants" class="muted">这里只列最近 100 条。请在上方按姓名或工号选择员工，查看该员工的设置。</p>
               <p class="muted">撤销只移除这一条设置。默认共享和上级目录的权限仍适用。</p>
               <table>
                 <thead>
@@ -808,7 +866,7 @@ onMounted(load);
                       {{ item.subjectName }}<br /><span class="muted">{{ item.subjectNo }}</span>
                     </td>
                     <td>{{ labels[item.action] }}</td>
-                    <td>{{ item.effect === "ALLOW" ? "允许" : "明确拒绝" }}</td>
+                    <td>{{ item.effect === "DENY" ? "明确禁止" : item.delegationActive ? "允许" : "允许已失效" }}</td>
                     <td>
                       <button
                         class="text-button"
@@ -836,6 +894,7 @@ onMounted(load);
                       >
                         撤销
                       </button>
+                      <span v-else class="muted">{{ item.delegationActive ? "无权撤销" : "原委托已撤销" }}</span>
                     </td>
                   </tr>
                 </tbody>
@@ -856,14 +915,14 @@ onMounted(load);
                 </tr>
               </thead>
               <tbody>
-                <tr v-if="!delegations.length">
+                <tr v-if="!displayedDelegations.length">
                   <td colspan="3" class="manage-empty">
                     <Icon name="people" :size="24" /><span>暂无有效委托</span
                     ><small>进入具体目录后，可配置部门负责人的管理范围。</small>
                   </td>
                 </tr>
                 <tr
-                  v-for="item in tab === 'manager' && currentDelegation ? [currentDelegation] : delegations"
+                  v-for="item in displayedDelegations"
                   :key="item.id"
                 >
                   <td>{{ item.departmentName }} / {{ item.folderName }}</td>
@@ -1148,9 +1207,66 @@ onMounted(load);
   gap: 12px;
   padding-block: 16px;
 }
-.manage-sheet .presets {
-  align-items: center;
+.manage-sheet .presets, .readiness {
+  margin: 8px 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 175px), 1fr));
+  gap: 8px;
 }
+.manage-sheet .presets button, .readiness li {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  white-space: normal;
+  height: auto;
+  padding: 10px 12px;
+  line-height: 1.5;
+  text-align: left;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.manage-sheet .readiness {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  counter-reset: setup;
+}
+.readiness b::before {
+  counter-increment: setup;
+  content: counter(setup);
+  display: inline-block;
+  margin-right: 6px;
+  color: var(--text-secondary);
+}
+.readiness li {
+  color: var(--text-secondary);
+  background: var(--surface);
+  border-radius: 6px;
+  border-left: 3px solid var(--line);
+}
+.readiness li.ready {
+  border-color: var(--brand);
+  color: var(--brand-hover);
+}
+.manage-sheet .presets button span, .readiness span {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--text-secondary);
+}
+.manage-sheet .owner-info .next-step {
+  margin: 5px 0;
+  font-weight: 600;
+}
+.manage-sheet .staff-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 5px 12px;
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+.staff-status .denied { color: var(--danger); }
 .manage-tabs,
 .presets {
   display: flex;
@@ -1316,6 +1432,19 @@ onMounted(load);
 }
 
 @media (max-width: 640px) {
+  .manage-sheet .owner-info { padding: 10px; }
+  .manage-sheet .readiness { gap: 4px; }
+  .manage-sheet .readiness li {
+    padding: 8px 2px;
+    text-align: center;
+    align-items: center;
+    font-size: 12px;
+    border-top: 3px solid var(--line);
+    border-left: 0;
+  }
+  .manage-sheet .readiness li.ready { border-top-color: var(--brand); }
+  .readiness b::before { display: none; }
+  .manage-sheet .presets button { padding: 7px 10px; }
   .manage-tabs {
     padding: 8px 12px;
     gap: 4px;
