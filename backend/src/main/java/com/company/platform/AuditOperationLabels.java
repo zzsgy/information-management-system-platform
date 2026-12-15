@@ -143,6 +143,7 @@ final class AuditOperationLabels {
         Map.entry("/imports/batches/{id}/rows", "导入校验明细"),
         Map.entry("/drive/folders", "公盘文件夹列表"),
         Map.entry("/drive/folders/{id}", "公盘文件夹"),
+        Map.entry("/drive/uploads/progress", "公盘批量上传进度"),
         Map.entry("/drive/documents", "公盘文件列表"),
         Map.entry("/drive/documents/{id}", "公盘文件资料"),
         Map.entry("/drive/documents/{id}/versions", "公盘文件版本"),
@@ -205,6 +206,8 @@ final class AuditOperationLabels {
         Map.entry("POST /drive/documents", "上传公盘文件"),
         Map.entry("POST /drive/documents/{id}/edit-sessions", "打开公盘文件在线编辑"),
         Map.entry("GET /drive/documents/{id}/download", "下载公盘文件"),
+        Map.entry("GET /drive/downloads/batch/check", "核对公盘批量下载"),
+        Map.entry("GET /drive/downloads/batch", "批量下载公盘文件"),
         Map.entry("POST /imports/batches", "创建批量导入预检")
     );
 

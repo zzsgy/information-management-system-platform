@@ -662,7 +662,7 @@ onMounted(load);
                 <p>
                   {{
                     target.zone === "DEPARTMENT_INTERNAL"
-                      ? "本部门普通员工默认可查看、下载和上传。"
+                      ? "本部门普通员工默认可查看、下载和上传，无需逐人授权。"
                       : "共享目录默认全公司可查看和下载。"
                   }}负责人默认可向本部门目录上传，明确限制另算。
                 </p>
@@ -748,6 +748,9 @@ onMounted(load);
             </form>
           </template>
           <template v-if="tab === 'employee'">
+            <p v-if="folder?.zone === 'DEPARTMENT_INTERNAL' && !documentId" class="guide">
+              本部门员工默认可以上传、查看和下载，已有的禁止设置优先。若提示文件已接收但等待检测，请 IT 核对「运维与保护 → 服务授权 → 公盘文件检测」。
+            </p>
             <p v-if="!canGrant" class="guide">
               当前没有可新增的个人权限。分配编辑权限需要开启文件协作，并由 IT 同时勾选编辑文件和管理在线协作。
             </p>

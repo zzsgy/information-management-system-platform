@@ -19,16 +19,18 @@ public class UploadService {
     private final StorageFiles files; private final Audit audit; private final TransactionTemplate transaction;
     /** 预览任务按固定阅读会话重新授权，不能套用上传权限。 */
     private final ControlledReadService reading;
+    private final DriveUploadFolders driveFolders;
     private final ObjectProvider<FileDomainJobs> domainJobs;
     private final Environment environment;
-    public UploadService(Sql db,IdentityService identity,StorageBoundaries boundaries,StorageFiles files,Audit audit,PlatformTransactionManager manager,ControlledReadService reading,ObjectProvider<FileDomainJobs> domainJobs,Environment environment) {
-        this.db=db; this.identity=identity; this.boundaries=boundaries; this.files=files; this.audit=audit; this.transaction=new TransactionTemplate(manager);this.reading=reading;this.domainJobs=domainJobs;this.environment=environment;
+    public UploadService(Sql db,IdentityService identity,StorageBoundaries boundaries,StorageFiles files,Audit audit,PlatformTransactionManager manager,ControlledReadService reading,ObjectProvider<FileDomainJobs> domainJobs,Environment environment,DriveUploadFolders driveFolders) {
+        this.db=db; this.identity=identity; this.boundaries=boundaries; this.files=files; this.audit=audit; this.transaction=new TransactionTemplate(manager);this.reading=reading;this.domainJobs=domainJobs;this.environment=environment;this.driveFolders=driveFolders;
     }
     /** API-STORAGE-001：按操作号去重，任何重放都重新检查上下文授权。 */
     @Transactional
     public Map<String,Object> create(Actor actor,Map<String,Object> body,UUID operation,UUID request) {
         UploadRules.Spec spec=UploadRules.spec(body); identity.lockActor(actor);
         boundaries.require(actor,spec.module(),spec.purpose(),spec.context(),"UPLOAD_CREATE",true);
+        if(spec.relativeFolder()!=null) driveFolders.resolve(actor,spec.context(),spec.relativeFolder(),false,request);
         files.get(); // 两个隔离路径未就绪时不生成看似可上传的会话。
         // 只串行化同一主体的同一操作号，不阻塞其他文件和其他用户。
         String key="CREATE:"+operation;
@@ -40,8 +42,8 @@ public class UploadService {
             return view(old);
         }
         UUID id=UUID.randomUUID();
-        db.update("INSERT INTO storage.upload_session(id,module,business_context_id,uploader_id,expected_sha256,expected_size,expected_media_type,idempotency_key,request_digest,expires_at,purpose,original_name) VALUES(?,?,?,?,?,?,?,?,?,CURRENT_TIMESTAMP+interval '24 hours',?,?)",
-            id,spec.module(),spec.context(),actor.userId(),spec.sha256(),spec.size(),spec.mediaType(),key,digest,spec.purpose(),spec.name());
+        db.update("INSERT INTO storage.upload_session(id,module,business_context_id,uploader_id,expected_sha256,expected_size,expected_media_type,idempotency_key,request_digest,expires_at,purpose,original_name,drive_relative_folder) VALUES(?,?,?,?,?,?,?,?,?,CURRENT_TIMESTAMP+interval '24 hours',?,?,?)",
+            id,spec.module(),spec.context(),actor.userId(),spec.sha256(),spec.size(),spec.mediaType(),key,digest,spec.purpose(),spec.name(),spec.relativeFolder());
         audit.event(actor.userId(),spec.module(),"UPLOAD",id,"UPLOAD_CREATE","SUCCEEDED",request);
         return view(db.required("SELECT * FROM storage.upload_session WHERE id=?",id));
     }
@@ -49,13 +51,30 @@ public class UploadService {
     public Map<String,Object> get(Actor actor,UUID id) {
         var row=session(actor,id,false); authorize(actor,row,"UPLOAD_READ",false); return view(row);
     }
+    /** 一次查询同一员工至多 100 份新文件，只返回仍有上传权的本人任务状态。 */
+    public List<Map<String,Object>> driveProgress(Actor actor,List<UUID> uploads) {
+        actor.require("DRIVE.ACCESS");
+        if(uploads.isEmpty() || uploads.size()>100) throw ApiFault.invalid("每次查询 1 至 100 份上传进度");
+        String ids="{"+String.join(",",uploads.stream().map(UUID::toString).toList())+"}";
+        boolean enabled=environment.getProperty(DeploymentSettings.FILE_WORKER_ENABLED,Boolean.class,false);
+        var rows=db.rows("""
+            SELECT s.id AS upload_id,j.id AS job_id,j.job_type,j.state,
+                   CASE WHEN j.error_code IS NULL AND j.state='PENDING' AND NOT ? THEN 'FILE_WORKER_DISABLED'
+                        ELSE j.error_code END AS error_code
+            FROM storage.upload_session s JOIN ops.job j ON j.id=s.job_id AND j.requester_id=s.uploader_id
+            WHERE s.uploader_id=? AND s.id=ANY(?::uuid[]) AND s.module='DRIVE' AND s.purpose='DRIVE_FILE'
+              AND drive.can_folder(?,s.business_context_id,'UPLOAD')
+            """,enabled,actor.userId(),ids,actor.userId());
+        return rows.stream().map(row->Sql.view(row,"upload_id,job_id,job_type,state,error_code")).toList();
+    }
+
     /** 分页查询本人尚待办理的公盘上传；目录、文档权限均按本次访问重新计算。 */
     public Map<String,Object> drivePending(Actor actor,int page) {
         actor.require("DRIVE.ACCESS");
         // 先按续办权限分页，再独立核对查看权。单文件授权不能暴露上级目录和所属部门。
         var rows=db.rows("""
             WITH pending AS (
-                SELECT s.id AS upload_id,s.purpose,s.business_context_id,s.original_name,s.expected_size,s.state,
+                SELECT s.id AS upload_id,s.purpose,s.business_context_id,s.original_name,s.drive_relative_folder,s.expected_size,s.state,
                        s.job_id,j.state AS job_state,j.error_code,s.created_at
                 FROM storage.upload_session s LEFT JOIN ops.job j ON j.id=s.job_id
                 WHERE s.module='DRIVE' AND s.uploader_id=?
@@ -66,7 +85,7 @@ public class UploadService {
                        OR (s.purpose='DRIVE_VERSION' AND drive.can_document(?,s.business_context_id,'EDIT')))
                 ORDER BY s.created_at DESC,s.id LIMIT 21 OFFSET ?
             )
-            SELECT p.*,d.name AS document_name,f.name AS folder_name,f.zone,dept.name AS department_name
+            SELECT p.*,d.name AS document_name,CASE WHEN f.id IS NOT NULL THEN concat_ws(' / ',f.name,p.drive_relative_folder) END AS folder_name,f.zone,dept.name AS department_name
             FROM pending p
             LEFT JOIN drive.document d ON p.purpose='DRIVE_VERSION' AND d.id=p.business_context_id
                 AND d.status='ACTIVE' AND drive.can_document(?,d.id,'VIEW')

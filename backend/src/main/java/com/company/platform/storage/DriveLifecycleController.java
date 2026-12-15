@@ -34,6 +34,25 @@ public class DriveLifecycleController {
     @PostMapping("/recycle/documents/{id}/restore") public Map<String,Object> restore(@PathVariable UUID id,@RequestBody Map<String,Object> body,HttpServletRequest request) {return ok(lifecycle.restore(context(request),id,body),request);}
     /** 保留期满后负责人可逻辑清理；绝不自动擦除历史和备份。 */
     @DeleteMapping("/recycle/documents/{id}") public Map<String,Object> purge(@PathVariable UUID id,@RequestBody Map<String,Object> body,HttpServletRequest request) {return ok(lifecycle.purge(context(request),id,body),request);}
+    /** 在当前公盘页面先显示整批授权或额度错误，避免让浏览器跳转到错误响应。 */
+    @GetMapping("/downloads/batch/check")
+    public Map<String,Object> checkBatch(@RequestParam List<UUID> versions,HttpServletRequest request) {
+        return ok(Sql.map("count",lifecycle.batchFiles(actor(request),versions).size()),request);
+    }
+
+    /** 按勾选顺序流式交付 1 至 50 份当前版本。直接访问也会先逐一核对权限。 */
+    @GetMapping("/downloads/batch")
+    public void downloadBatch(@RequestParam List<UUID> versions,HttpServletRequest request,HttpServletResponse response) throws IOException {
+        Actor actor=actor(request);
+        var files=lifecycle.batchFiles(actor,versions);
+        response.setContentType("application/zip");
+        response.setHeader("Cache-Control","no-store");
+        response.setHeader("X-Content-Type-Options","nosniff");
+        response.setHeader("Content-Disposition",ContentDisposition.attachment()
+                .filename("公盘文件-"+files.size()+"份.zip",StandardCharsets.UTF_8).build().toString());
+        lifecycle.streamBatch(actor,files,response.getOutputStream(),ApiController.requestId(request));
+    }
+
     /** 单区间续传200/206；无DOWNLOAD或撤权后均拒绝，下载原件不默认添加个人水印。 */
     @GetMapping("/documents/{id}/download") public void download(@PathVariable UUID id,@RequestParam(required=false) UUID versionId,HttpServletRequest request,HttpServletResponse response) throws IOException {
         Actor actor=actor(request);var object=lifecycle.download(actor,id,versionId);long size=((Number)object.get("byte_size")).longValue();

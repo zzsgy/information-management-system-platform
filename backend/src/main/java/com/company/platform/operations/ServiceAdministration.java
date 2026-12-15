@@ -12,6 +12,16 @@ import java.util.*;
 @Service
 public class ServiceAdministration {
     @org.springframework.beans.factory.annotation.Autowired private DeploymentDiagnostics diagnostics;
+    // 仅统计被服务授权挡住的公盘任务。新文件按目录归属，新版本按原发布部门，与实际检测一致。
+    private static final String WAITING_DRIVE_CHECKS = """
+        SELECT j.id,COALESCE(f.department_id,d.publishing_department_id) AS department_id
+        FROM ops.job j JOIN storage.upload_session u ON u.job_id=j.id
+        LEFT JOIN drive.folder f ON u.purpose='DRIVE_FILE' AND f.id=u.business_context_id
+        LEFT JOIN drive.document d ON u.purpose='DRIVE_VERSION' AND d.id=u.business_context_id
+        WHERE j.module='DRIVE' AND j.job_type='FILE_CHECK' AND j.state='PENDING'
+          AND u.state='CHECK_PENDING' AND u.module='DRIVE'
+          AND j.error_code IN ('SERVICE_IDENTITY_SCOPE_MISMATCH','SERVICE_IDENTITY_EXPIRED','SERVICE_IDENTITY_UNAVAILABLE')
+        """;
     private final Sql db;
     private final IdentityService identity;
     private final ServiceIdentities identities;
@@ -30,7 +40,13 @@ public class ServiceAdministration {
     public Map<String,Object> list(Actor actor) {
         authorize(actor);
         return Sql.map("items",db.rows("SELECT * FROM iam.service_binding ORDER BY id").stream().map(this::view).toList(),
-                "departments",db.rows("SELECT id,name FROM iam.department WHERE status='ACTIVE' ORDER BY name,id"));
+                "departments",db.rows("""
+                    SELECT dept.id,dept.name,count(w.id) AS "pendingDriveChecks"
+                    FROM iam.department dept LEFT JOIN (
+                    """ + WAITING_DRIVE_CHECKS + """
+                    ) w ON w.department_id=dept.id
+                    WHERE dept.status='ACTIVE' GROUP BY dept.id,dept.name ORDER BY dept.name,dept.id
+                    """));
     }
     public Map<String,Object> get(Actor actor,UUID id) {authorize(actor);return view(db.required("SELECT * FROM iam.service_binding WHERE id=?",id));}
 
@@ -65,6 +81,15 @@ public class ServiceAdministration {
         else db.update("INSERT INTO iam.service_identity(id,service_type,name,allowed_module,department_scope,allowed_actions,credential_ref,valid_until,status) VALUES(?,?,?,?,?::uuid[],?::varchar[],?,?,?)",
                 service,spec.get("type"),name,spec.get("module"),scope,actions,"server-configuration:"+binding.get("slot"),java.sql.Timestamp.from(until),status);
         db.update("UPDATE iam.service_binding SET service_identity_id=?,row_version=row_version+1,changed_by=?,changed_at=CURRENT_TIMESTAMP WHERE id=?",service,ctx.actor().userId(),id);
+        // 保存后让已覆盖的任务提前重试。仍由工作器重验员工、服务身份及文件，不能直接变成已通过。
+        if("DRIVE_SCANNER".equals(binding.get("slot")) && "ACTIVE".equals(status)) {
+            db.update("""
+                UPDATE ops.job SET next_run_at=NULL,error_code=NULL
+                WHERE state='PENDING' AND id IN (SELECT id FROM (
+                """ + WAITING_DRIVE_CHECKS + """
+                ) w WHERE w.department_id=ANY(?::uuid[]))
+                """,scope);
+        }
         return get(ctx.actor(),id);
     }
     /** 实测已保存的服务器检测配置；检查请求不携带程序参数或密钥。 */
@@ -96,6 +121,7 @@ public class ServiceAdministration {
         boolean compatible=row!=null&&spec.get("type").equals(row.get("service_type"))&&spec.get("module").equals(row.get("allowed_module"));
         return Sql.map("id",binding.get("id"),"slot",binding.get("slot"),"label",spec.get("label"),"rowVersion",binding.get("row_version"),
                 "identityVersion",row==null?0:row.get("row_version"),"configured",compatible,"name",compatible?row.get("name"):spec.get("label"),
+                "fileCheckAllowed",compatible && ((List<?>)row.get("allowed_actions")).contains("FILE_CHECK"),
                 "departmentIds",compatible?row.get("department_scope"):List.of(),"validUntil",compatible?row.get("valid_until"):null,
                 "status",compatible?row.get("status"):"ACTIVE","source",binding.get("service_identity_id")==null?"DEPLOYMENT":"MANAGED");
     }

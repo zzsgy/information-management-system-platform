@@ -1,6 +1,6 @@
 # 信息管理系统平台数据字典
 
-PostgreSQL 16 · Flyway V1 至 V110 · 110 项版本迁移 · 8 个模式
+PostgreSQL 16 · Flyway V1 至 V111 · 111 项版本迁移 · 8 个模式
 
 从 [平台数据库设计](platform-database.md) 进入业务关系说明。本文由 [目录导出脚本](../../scripts/platform/export_platform_schema.py) 生成，更新源代码后再生成。
 
@@ -16,9 +16,9 @@ PostgreSQL 16 · Flyway V1 至 V110 · 110 项版本迁移 · 8 个模式
 | [ops](#ops) | 34 | 290 | 0 | 0 | 137 | 84 | 25 | 23 |
 | [platform_meta](#platform_meta) | 2 | 13 | 0 | 0 | 3 | 3 | 0 | 0 |
 | [portal](#portal) | 60 | 450 | 1 | 8 | 259 | 124 | 1 | 2 |
-| [storage](#storage) | 5 | 67 | 0 | 0 | 42 | 15 | 4 | 4 |
+| [storage](#storage) | 5 | 68 | 0 | 0 | 43 | 15 | 4 | 4 |
 | [workflow](#workflow) | 9 | 99 | 0 | 0 | 55 | 24 | 9 | 5 |
-| 合计 | 182 | 1691 | 2 | 13 | 982 | 457 | 69 | 76 |
+| 合计 | 182 | 1692 | 2 | 13 | 983 | 457 | 69 | 76 |
 
 ## archive
 
@@ -5468,12 +5468,14 @@ IT维护的常用网站；只允许HTTP和HTTPS链接，不在服务端抓取
 | 20 | `created_at` | `timestamp with time zone` | 否 | `CURRENT_TIMESTAMP` | 创建时刻 |
 | 21 | `staging_purged_at` | `timestamp with time zone` | 是 | — | 终态上传全部分片的两份临时实体已清除的时刻，不影响原件和历史分片摘要 |
 | 22 | `staging_cleanup_after` | `timestamp with time zone` | 是 | — | 公盘终态分片至少保留24小时；历史终态从升级时刻起计算 |
+| 23 | `drive_relative_folder` | `text` | 是 | — | 本部门内部上传的公盘相对目录，仅作为目录名称序列，不作为服务器文件路径 |
 
 **约束**
 
 - `drive_version_module_check`　`CHECK ((((purpose)::text <> 'DRIVE_VERSION'::text) OR ((module)::text = 'DRIVE'::text)))`
 - `upload_session_check`　`CHECK (((((uploader_id IS NOT NULL))::integer + ((service_identity_id IS NOT NULL))::integer) = 1))`
 - `upload_session_check1`　`CHECK ((expires_at > created_at))`
+- `upload_session_check2`　`CHECK (((drive_relative_folder IS NULL) OR (((module)::text = 'DRIVE'::text) AND ((purpose)::text = 'DRIVE_FILE'::text))))`
 - `upload_session_expected_sha256_check`　`CHECK ((expected_sha256 ~ '^[0-9a-f]{64}$'::text))`
 - `upload_session_expected_size_check`　`CHECK ((expected_size > 0))`
 - `upload_session_job_id_fkey`　`FOREIGN KEY (job_id) REFERENCES ops.job(id)`
@@ -6034,3 +6036,4 @@ IT维护的常用网站；只允许HTTP和HTTPS链接，不在服务端抓取
 | V108 | [V108__production_trial_batches.sql](../../backend/src/main/resources/db/platform/V108__production_trial_batches.sql) | 4165295 |
 | V109 | [V109__production_material_workflow.sql](../../backend/src/main/resources/db/platform/V109__production_material_workflow.sql) | 1760992611 |
 | V110 | [V110__approval_management.sql](../../backend/src/main/resources/db/platform/V110__approval_management.sql) | 827471635 |
+| V111 | [V111__drive_upload_relative_folder.sql](../../backend/src/main/resources/db/platform/V111__drive_upload_relative_folder.sql) | -805222449 |

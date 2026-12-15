@@ -2,7 +2,7 @@
 
 由 [GenerateApiIndex.java](../../scripts/platform/GenerateApiIndex.java) 生成，重新生成与核验方法见[接口设计说明](platform-api.md)。
 
-以 HTTP 方法和完整路径计，共 39 个控制器、414 条映射，其中 402 条在 `/api/v1/` 下。同一方法的不同入口各列一行。仅列平台启动包，不含独立档案应用、静态文件和框架自动响应。
+以 HTTP 方法和完整路径计，共 39 个控制器、417 条映射，其中 405 条在 `/api/v1/` 下。同一方法的不同入口各列一行。仅列平台启动包，不含独立档案应用、静态文件和框架自动响应。
 
 花括号表示路径变量。输入栏摘录声明的查询参数与正文形式，通用请求头、业务校验和错误返回见接口设计说明。“见实现”表示参数由处理方法或服务读取，不能据此推断免验证。输出栏按控制器声明标识成功时的交付形式。点击方法名跳转到源码。说明摘自方法注释，权限以服务端实时检查为准。
 
@@ -25,7 +25,7 @@
 | [DriveAccessController](#driveaccesscontroller) | 8 |
 | [DriveController](#drivecontroller) | 7 |
 | [DriveFolderController](#drivefoldercontroller) | 5 |
-| [DriveLifecycleController](#drivelifecyclecontroller) | 11 |
+| [DriveLifecycleController](#drivelifecyclecontroller) | 13 |
 | [EvidenceController](#evidencecontroller) | 8 |
 | [HomeQuoteController](#homequotecontroller) | 1 |
 | [HomeQuotePreferencesController](#homequotepreferencescontroller) | 2 |
@@ -46,7 +46,7 @@
 | [ServiceAdministrationController](#serviceadministrationcontroller) | 6 |
 | [SlotReadiness](#slotreadiness) | 1 |
 | [TechnicalLibraryController](#technicallibrarycontroller) | 11 |
-| [UploadController](#uploadcontroller) | 8 |
+| [UploadController](#uploadcontroller) | 9 |
 
 ## AccountController
 
@@ -338,7 +338,9 @@
 | GET | `/api/v1/drive/recycle` | 查询参数表 | JSON | [recycleList](../../backend/src/main/java/com/company/platform/storage/DriveLifecycleController.java#L32) 回收站计数不包含无权恢复或清理对象。 |
 | POST | `/api/v1/drive/recycle/documents/{id}/restore` | JSON | JSON | [restore](../../backend/src/main/java/com/company/platform/storage/DriveLifecycleController.java#L34) 恢复仍按当前目录与独立RESTORE授权检查。 |
 | DELETE | `/api/v1/drive/recycle/documents/{id}` | JSON | JSON | [purge](../../backend/src/main/java/com/company/platform/storage/DriveLifecycleController.java#L36) 保留期满后负责人可逻辑清理。绝不自动擦除历史和备份。 |
-| GET | `/api/v1/drive/documents/{id}/download` | 查询 versionId | 直接响应 | [download](../../backend/src/main/java/com/company/platform/storage/DriveLifecycleController.java#L38) 单区间续传200/206。无DOWNLOAD或撤权后均拒绝，下载原件不默认添加个人水印。 |
+| GET | `/api/v1/drive/downloads/batch/check` | 查询 versions | JSON | [checkBatch](../../backend/src/main/java/com/company/platform/storage/DriveLifecycleController.java#L38) 在当前公盘页面先显示整批授权或额度错误，避免让浏览器跳转到错误响应。 |
+| GET | `/api/v1/drive/downloads/batch` | 查询 versions | 直接响应 | [downloadBatch](../../backend/src/main/java/com/company/platform/storage/DriveLifecycleController.java#L44) 按勾选顺序流式交付 1 至 50 份当前版本。直接访问也会先逐一核对权限。 |
+| GET | `/api/v1/drive/documents/{id}/download` | 查询 versionId | 直接响应 | [download](../../backend/src/main/java/com/company/platform/storage/DriveLifecycleController.java#L57) 单区间续传200/206。无DOWNLOAD或撤权后均拒绝，下载原件不默认添加个人水印。 |
 
 ## EvidenceController
 
@@ -649,10 +651,11 @@
 | 方法 | 完整路径 | 输入 | 输出 | 实现和说明 |
 | --- | --- | --- | --- | --- |
 | POST | `/api/v1/storage/upload-sessions` | JSON | JSON | [create](../../backend/src/main/java/com/company/platform/storage/UploadController.java#L17) 创建上传会话。需要本人会话、领域上传授权和实时写保护。 |
-| GET | `/api/v1/drive/uploads/pending` | 查询 page | JSON | [pending](../../backend/src/main/java/com/company/platform/storage/UploadController.java#L20) 公盘待办仅返回当前员工仍可续办的上传记录。 |
-| GET | `/api/v1/storage/upload-sessions/{uploadId}` | 见实现 | JSON | [get](../../backend/src/main/java/com/company/platform/storage/UploadController.java#L25) 读取本人会话和已收分片序号。不能读取内部路径或原件。 |
-| PUT | `/api/v1/storage/upload-sessions/{uploadId}/parts/{partNo}` | 请求流 | JSON | [part](../../backend/src/main/java/com/company/platform/storage/UploadController.java#L28) 接收一片 octet-stream。校验长度、范围和内容摘要，拒绝超过固定上限。 |
-| POST | `/api/v1/storage/upload-sessions/{uploadId}/complete` | JSON | JSON | [complete](../../backend/src/main/java/com/company/platform/storage/UploadController.java#L33) 完成接收并受理异步处理。202 只表示任务已登记。 |
-| DELETE | `/api/v1/storage/upload-sessions/{uploadId}` | 见实现 | JSON | [cancel](../../backend/src/main/java/com/company/platform/storage/UploadController.java#L36) 取消尚未提交的本人上传，不删除正式对象或历史。 |
-| GET | `/api/v1/jobs/{jobId}` | 见实现 | JSON | [job](../../backend/src/main/java/com/company/platform/storage/UploadController.java#L39) 查询本人后台任务，重查当前业务授权，不暴露内部处理地址。 |
-| POST | `/api/v1/jobs/{jobId}/retry` | 见实现 | JSON | [retry](../../backend/src/main/java/com/company/platform/storage/UploadController.java#L42) 仅本人、仍有原目录上传权且保护正常时重试检测技术失败，不放行可疑对象。 |
+| GET | `/api/v1/drive/uploads/progress` | 查询 uploads | JSON | [progress](../../backend/src/main/java/com/company/platform/storage/UploadController.java#L20) 批量上传合并查询进度，其他人的任务和已撤权的任务不返回。 |
+| GET | `/api/v1/drive/uploads/pending` | 查询 page | JSON | [pending](../../backend/src/main/java/com/company/platform/storage/UploadController.java#L25) 公盘待办仅返回当前员工仍可续办的上传记录。 |
+| GET | `/api/v1/storage/upload-sessions/{uploadId}` | 见实现 | JSON | [get](../../backend/src/main/java/com/company/platform/storage/UploadController.java#L30) 读取本人会话和已收分片序号。不能读取内部路径或原件。 |
+| PUT | `/api/v1/storage/upload-sessions/{uploadId}/parts/{partNo}` | 请求流 | JSON | [part](../../backend/src/main/java/com/company/platform/storage/UploadController.java#L33) 接收一片 octet-stream。校验长度、范围和内容摘要，拒绝超过固定上限。 |
+| POST | `/api/v1/storage/upload-sessions/{uploadId}/complete` | JSON | JSON | [complete](../../backend/src/main/java/com/company/platform/storage/UploadController.java#L38) 完成接收并受理异步处理。202 只表示任务已登记。 |
+| DELETE | `/api/v1/storage/upload-sessions/{uploadId}` | 见实现 | JSON | [cancel](../../backend/src/main/java/com/company/platform/storage/UploadController.java#L41) 取消尚未提交的本人上传，不删除正式对象或历史。 |
+| GET | `/api/v1/jobs/{jobId}` | 见实现 | JSON | [job](../../backend/src/main/java/com/company/platform/storage/UploadController.java#L44) 查询本人后台任务，重查当前业务授权，不暴露内部处理地址。 |
+| POST | `/api/v1/jobs/{jobId}/retry` | 见实现 | JSON | [retry](../../backend/src/main/java/com/company/platform/storage/UploadController.java#L47) 仅本人、仍有原目录上传权且保护正常时重试检测技术失败，不放行可疑对象。 |

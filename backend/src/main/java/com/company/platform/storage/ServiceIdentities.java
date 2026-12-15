@@ -47,6 +47,12 @@ public class ServiceIdentities {
             Map<String,Object> row=null;
             try{row=db.one("SELECT id,valid_until,status,service_type,allowed_module,cardinality(department_scope)>0 AS scoped,?=ANY(allowed_actions) AS action_allowed,valid_until<=CURRENT_TIMESTAMP AS expired,valid_until<=CURRENT_TIMESTAMP+interval '30 days' AS expiring FROM iam.service_identity WHERE id=?",service[2].equals("OFFICE")?"VIEW":"FILE_CHECK",UUID.fromString(configured));}catch(IllegalArgumentException ignored){/* 配置缺失也必须出现在检查结果中。 */}
             String state=row==null?"NOT_CONFIGURED":!"ACTIVE".equals(row.get("status"))?"DISABLED":!service[1].equals(row.get("allowed_module"))||!service[2].equals(row.get("service_type"))||!Boolean.TRUE.equals(row.get("scoped"))||!Boolean.TRUE.equals(row.get("action_allowed"))?"SCOPE_MISMATCH":Boolean.TRUE.equals(row.get("expired"))?"EXPIRED":Boolean.TRUE.equals(row.get("expiring"))?"EXPIRING":"READY";
+            // 范围非空不代表能处理全部已收文件，只在实际有任务因范围受阻时提醒 IT。
+            if("DRIVE".equals(service[1]) && "FILE_CHECK".equals(service[2]) && Set.of("READY","EXPIRING").contains(state)
+                    && Boolean.TRUE.equals(db.required("""
+                        SELECT EXISTS(SELECT 1 FROM ops.job WHERE module='DRIVE' AND job_type='FILE_CHECK'
+                            AND state='PENDING' AND error_code='SERVICE_IDENTITY_SCOPE_MISMATCH') AS blocked
+                        """).get("blocked"))) state="SCOPE_MISMATCH";
             result.add(Sql.map("name",service[3],"module",service[1],"state",state,"validUntil",row==null?null:row.get("valid_until")));
         }
         return result;

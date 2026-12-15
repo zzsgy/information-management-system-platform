@@ -10,7 +10,8 @@ import DriveManagement from "./DriveManagement.vue";
 import DateRangePreset from "./DateRangePreset.vue";
 import DocumentReader from "./DocumentReader.vue";
 import DrivePendingUploads from "./DrivePendingUploads.vue";
-import { driveAccept, driveFileSize, folderZones, publishDriveFile, uploadDrive } from "./driveUpload";
+import DriveTransferQueue from "./DriveTransferQueue.vue";
+import { driveAccept, driveFileSize, folderZones } from "./driveUpload";
 import { isDrivePreviewable } from "./drivePreview";
 
 /** 只接收服务端已投影的业务目录，不保存存储键或实体路径。 */
@@ -50,26 +51,30 @@ interface Preview {
   /** 处理状态。 */ state: string;
   /** 实际页数。 */ pageCount: number;
 }
+/** 列表允许勾选的下载权与单份详情的动作清单分开返回。 */
+interface ListedDocument extends Document { canDownload: boolean }
 /** 目录、文档和分页独立维护，当前层不加载整棵公司文件树。 */
 const folders = ref<Folder[]>([]),
   selected = ref<Folder | null>(null),
-  documents = ref<Document[]>([]),
+  documents = ref<ListedDocument[]>([]),
   trail = ref<Folder[]>([]),
   page = ref(1),
   total = ref(0);
 /** 用户主动操作与后台轮询区分，轮询不延长登录会话。 */
 const error = ref(""),
-  notice = ref(""),
-  busy = ref(false),
-  progress = ref<number | null>(0),
-  uploadLabel = ref("");
-/** 同一组件最多一个上传，文件选择器限制浏览器摘要内存规模。 */
+  notice = ref("");
+const transfers = ref<InstanceType<typeof DriveTransferQueue>>();
+const processing = computed(() => transfers.value?.processing ?? new Set<string>());
+const currentChecks = computed(() => transfers.value?.rows.filter(row =>
+  row.folderId === selected.value?.id && row.uploadId && processing.value.has(row.uploadId)) ?? []);
 const picker = ref<HTMLInputElement | null>(null);
+const directoryPicker = ref<HTMLInputElement | null>(null);
+const canUploadFolder = computed(() => selected.value?.zone === "DEPARTMENT_INTERNAL"
+  && selected.value.departmentId === profile.value?.user.departmentId && selected.value.canUpload);
 const choosingFolder = ref(false);
 const writableFolders = computed(() => folders.value.filter(folder => folder.canUpload));
 const publishedId = ref("");
 const dragging = ref(false);
-const uploadTarget = ref("");
 const fileList = ref<HTMLElement>();
 const pendingUploads = ref<InstanceType<typeof DrivePendingUploads>>();
 const detailId = ref(""),
@@ -119,7 +124,6 @@ const canManage = computed(
       (role) => ["PLATFORM", "DRIVE"].includes(role.module) && role.code === "IT_ADMIN",
     ),
 );
-const uploadAbort = new AbortController();
 /** 阅读会话元数据与连续阅读器分开，正文由阅读器按可见范围加载。 */
 const reading = ref<Document | null>(null),
   preview = ref<Preview | null>(null),
@@ -139,6 +143,7 @@ function listFolders(parentId?: string, page = 1) {
 }
 /** 先清除原目录内容，失败也不会把旧内容显示在新目录名下。 */
 async function open(folder: Folder | null) {
+  clearDownloads();
   const current = ++generation;
   choosingFolder.value = false;
   dragging.value = false;
@@ -261,11 +266,15 @@ async function load() {
   loading.value = true;
   listError.value = "";
   try {
-    const result = await api<Page<Document> & { folderCanUpload: boolean; folderCanGrant: boolean }>(
+    const result = await api<Page<ListedDocument> & { folderCanUpload: boolean; folderCanGrant: boolean }>(
       `/drive/documents?${query({ folderId: selected.value?.id, space: space.value, departmentId: sharedDepartment.value, ...applied.value, page: page.value, pageSize: 20 })}`,
     );
     if (current !== generation || request !== fileRequest || !alive) return;
     documents.value = result.items;
+    for (const doc of result.items) {
+      const picked = selections.value.get(doc.id);
+      if (picked && (!doc.canDownload || picked.id !== doc.currentVersion.id)) selections.value.delete(doc.id);
+    }
     total.value = result.total;
     if (selected.value) {
       selected.value.canUpload = result.folderCanUpload;
@@ -283,6 +292,7 @@ async function load() {
   }
 }
 function search() {
+  clearDownloads();
   applied.value = {
     ...filters.value,
     keyword: filters.value.keyword.trim(),
@@ -352,71 +362,91 @@ async function waitJob(id: string, current: number) {
     "阅读预览仍在处理中，请稍后重新打开。文件已发布，无需重新上传。",
   );
 }
+/** 勾选跨页保留，换目录或重新搜索时清空，避免下载上一处看不到的选择。 */
+const selections = ref(new Map<string, Document["currentVersion"]>());
+const selectable = computed(() => documents.value.filter(doc => doc.canDownload));
+const checkedOnPage = computed(() => selectable.value.filter(doc => selections.value.has(doc.id)).length);
+const selectedBytes = computed(() => Array.from(selections.value.values()).reduce((sum, version) => sum + version.byteSize, 0));
+const overPageLimit = computed(() => selections.value.size + selectable.value.length - checkedOnPage.value > 50);
+const downloading = ref(false);
+const downloadError = ref("");
+function clearDownloads() {
+  selections.value.clear();
+  downloadError.value = "";
+}
+function selectDownloads(items: ListedDocument[], checked: boolean) {
+  downloadError.value = "";
+  for (const doc of items) {
+    if (checked) selections.value.set(doc.id, doc.currentVersion);
+    else selections.value.delete(doc.id);
+  }
+}
+async function downloadSelected() {
+  const versions = Array.from(selections.value.values(), version => version.id).join(",");
+  const url = "/drive/downloads/batch";
+  downloading.value = true;
+  downloadError.value = "";
+  try {
+    await api(url + "/check?versions=" + versions);
+    if (!alive) return;
+    // 将流交给浏览器的下载管理器，避免把多份大文件拼进前端内存。
+    const link = document.createElement("a");
+    link.href = "/api/v1" + url + "?versions=" + versions;
+    link.download = "公盘文件.zip";
+    link.click();
+  } catch (failure) {
+    downloadError.value = (failure as Error).message;
+  } finally {
+    downloading.value = false;
+  }
+}
+
 function pickFile(event: Event) {
   const input = event.target as HTMLInputElement;
-  const file = input.files?.[0];
+  const files = Array.from(input.files ?? []);
   input.value = "";
-  if (file) void upload(file);
+  if (files.length) queueFiles(files);
 }
 function dropFile(event: DragEvent) {
   dragging.value = false;
-  const files = event.dataTransfer?.files;
-  if (files?.length !== 1) {
-    error.value = "请每次拖入一个文件，文件夹请打开后再选择文件。";
+  const data = event.dataTransfer;
+  if (!data) return;
+  if (Array.from(data.items).some(item => item.webkitGetAsEntry?.()?.isDirectory)) {
+    error.value = canUploadFolder.value ? "请点「上传文件夹」选择整个目录，以保留原来的层级。" : "请选择要上传的文件。本部门内部目录支持上传整个文件夹。";
     return;
   }
-  void upload(files[0]!);
+  if (data.files.length) queueFiles(Array.from(data.files));
 }
-/** 新上传与续办都可直接打开文件，不需要用户切换目录或重新搜索。 */
-async function showPublished(result: { id: string; name: string; folderId?: string; folderName?: string }) {
+function queueFiles(files: File[]) {
+  const folder = selected.value;
+  if (!folder?.canUpload || listError.value) return;
   error.value = "";
+  notice.value = "";
+  transfers.value?.add(files, folder);
+}
+/** 发布到子目录时补刷目录条，不能把员工从正在浏览的其他位置带走。 */
+async function showPublished(result: { id: string; name: string; folderId?: string; folderName?: string; rootId?: string; uploadId?: string }) {
+  if (result.uploadId) transfers.value?.resolved(result.uploadId, result);
   publishedId.value = result.id;
   notice.value = "已发布「" + result.name + "」" + (result.folderName ? "到「" + result.folderName + "」" : "") + "。";
   if (result.folderId && result.folderId === selected.value?.id) {
     if (filterSummary.value) notice.value += "当前列表有筛选条件。";
-    else page.value = 1;
+    else if (!selections.value.size) page.value = 1;
+  } else if (!recycle.value && selected.value && result.rootId === selected.value.id) {
+    const current = generation;
+    try {
+      const data = await listFolders(result.rootId);
+      if (alive && current === generation) {
+        folders.value = data.items;
+        moreFolders.value = data.hasNext;
+        folderPage.value = 1;
+        showAllFolders.value = true;
+      }
+    } catch {
+      error.value = "文件已发布，目录更新失败，请刷新目录。";
+    }
   }
   await load();
-}
-/** 发布始终绑定选文件时的目录，切换目录后进度仍显示原位置。 */
-async function upload(file: File) {
-  const folder = selected.value;
-  if (!folder?.canUpload || busy.value || listError.value) return;
-  uploadTarget.value = file.name + " → " + folder.name;
-  busy.value = true;
-  error.value = "";
-  notice.value = "";
-  progress.value = 0;
-  uploadLabel.value = "正在准备上传";
-  let completedUpload: string | undefined;
-  try {
-    completedUpload = await uploadDrive(
-      file,
-      folder.id,
-      "DRIVE_FILE",
-      (label, value) => {
-        uploadLabel.value = label;
-        progress.value = value;
-      },
-      uploadAbort.signal,
-    );
-    if (!alive) return;
-    uploadLabel.value = "正在发布文件";
-    progress.value = null;
-    const published = await publishDriveFile(completedUpload, folder.id, file.name, uploadAbort.signal);
-    if (alive) await showPublished({ ...published, folderId: folder.id, folderName: folder.name });
-  } catch (failure) {
-    if (!alive) return;
-    if (completedUpload && failure instanceof ApiError && failure.code === "DUPLICATE_RECORD" && pendingUploads.value) {
-      await pendingUploads.value.refresh(1, completedUpload);
-      return;
-    }
-    error.value = file.name + " · " + (failure as Error).message;
-  } finally {
-    busy.value = false;
-    uploadLabel.value = "";
-    if (alive && error.value) void pendingUploads.value?.refresh(1);
-  }
 }
 function closeReader() {
   readerGeneration++;
@@ -489,7 +519,6 @@ onMounted(() => {
 onUnmounted(() => {
   document.removeEventListener("keydown", handleShortcut);
   alive = false;
-  uploadAbort.abort();
   generation++;
   closeReader();
   if (refreshTimer) clearInterval(refreshTimer);
@@ -518,14 +547,11 @@ onUnmounted(() => {
     <span>{{ notice }}</span>
     <button v-if="publishedId" type="button" class="text-button" @click="detailId = publishedId">查看已发布文件</button>
   </div>
-  <div v-if="busy" class="drive-progress" role="status">
-    <strong>{{ uploadTarget }}</strong>
-    <span>{{ uploadLabel }} {{ progress === null ? "" : progress + "%" }}</span>
-    <progress :value="progress ?? undefined" max="100" />
-  </div>
+  <DriveTransferQueue ref="transfers" @published="showPublished" @open="detailId = $event"
+    @pending="pendingUploads?.refresh(1, $event)" />
   <div>
     <section class="panel drive-files" @dragover.prevent
-      @drop.prevent="!recycle && !busy && (error = selected?.canUpload ? '请将文件拖到「上传文件」区域。' : '请先进入有上传权限的目录。')">
+      @drop.prevent="!recycle && (error = selected?.canUpload ? '请将文件拖到「上传文件」区域。' : '请先进入有上传权限的目录。')">
       <DriveRecycle v-if="recycle" @changed="load" />
       <template v-else>
         <section class="drive-spaces" aria-label="资料空间">
@@ -574,11 +600,11 @@ onUnmounted(() => {
           </nav>
           <div class="drive-toolbar-actions">
             <span v-if="selected && !selected.canUpload && !loading && !listError" class="muted">无上传权限，请联系所属部门负责人</span>
-            <button type="button" class="secondary" :disabled="busy || loading" @click="open(selected)">
+            <button type="button" class="secondary" :disabled="loading" @click="open(selected)">
               <Icon name="history" :size="16" />刷新目录
             </button>
             <button v-if="!selected && writableFolders.length" type="button" class="primary"
-              :disabled="busy || loading" :aria-expanded="choosingFolder" @click="choosingFolder = !choosingFolder">
+              :disabled="loading" :aria-expanded="choosingFolder" @click="choosingFolder = !choosingFolder">
               <Icon name="upload" :size="16" />上传文件
             </button>
           </div>
@@ -592,16 +618,19 @@ onUnmounted(() => {
           <button v-if="moreFolders" type="button" class="text-button" @click="nextFolders">加载更多目录</button>
           <button type="button" class="text-button" @click="choosingFolder = false">取消</button>
         </div>
-        <div v-if="selected?.canUpload && !listError && !busy" class="drive-upload-strip"
+        <div v-if="selected?.canUpload && !listError" class="drive-upload-strip"
           :class="{ dragging }" @dragover.prevent="dragging = true" @dragleave="dragging = false" @drop.prevent.stop="dropFile">
           <button type="button" class="primary" :disabled="loading" @click="picker?.click()">
             <Icon name="upload" :size="16" />上传文件
           </button>
+          <button v-if="canUploadFolder" type="button" class="secondary" :disabled="loading" @click="directoryPicker?.click()">
+            <Icon name="folder" :size="16" />上传文件夹
+          </button>
           <div>
             <strong>{{ dragging ? '松开上传到' : '上传到' }}「{{ selected.name }}」</strong>
-            <span>{{ selected.zone === 'DEPARTMENT_INTERNAL' ? '默认向' + (selected.departmentName || '所属部门') + '内部开放' : '共享目录，默认全公司可查看' }}</span>
+            <span>{{ selected.zone === 'DEPARTMENT_INTERNAL' ? (selected.departmentName || '本部门') + '成员默认可上传、查看和下载' : '共享目录，默认全公司可查看' }}</span>
           </div>
-          <span class="drop-tip">或拖一个文件到这里 · 最大 5 GB</span>
+          <span class="drop-tip">可多选或拖入文件 · 单份最大 5 GB</span>
         </div>
         <div v-if="folders.length && !choosingFolder" class="drive-folder-strip" role="group" aria-label="浏览目录">
           <button v-for="folder in visibleFolders" :key="folder.id" type="button" class="drive-folder"
@@ -663,11 +692,30 @@ onUnmounted(() => {
         <input
           ref="picker"
           type="file"
+          multiple
           :accept="driveAccept"
           hidden
           @change="pickFile"
         />
-        <DrivePendingUploads ref="pendingUploads" @published="showPublished" @start="error = ''; notice = ''" />
+        <input ref="directoryPicker" type="file" webkitdirectory multiple hidden @change="pickFile" />
+        <DrivePendingUploads ref="pendingUploads" :processing="processing" @published="showPublished" @start="error = ''; notice = ''" />
+        <div v-if="!listError && (documents.length || selections.size)" class="download-bar">
+          <label>
+            <input type="checkbox" :checked="!!checkedOnPage && checkedOnPage === selectable.length"
+              :indeterminate="checkedOnPage > 0 && checkedOnPage < selectable.length"
+              :disabled="!selectable.length || downloading || loading || overPageLimit"
+              @change="selectDownloads(selectable, ($event.target as HTMLInputElement).checked)" />
+            全选本页
+          </label>
+          <span v-if="selections.size">已选 {{ selections.size }} 份 · {{ driveFileSize(selectedBytes) }}</span>
+          <span v-else class="muted">{{ selectable.length ? "勾选后可打包下载 · 最多 50 份" : "本页没有可下载的文件" }}</span>
+          <span v-if="overPageLimit" class="muted">最多选 50 份，请单独勾选或取消部分选择。</span>
+          <button v-if="selections.size" type="button" class="text-button" @click="clearDownloads" :disabled="downloading">取消选择</button>
+          <button type="button" class="secondary" :disabled="!selections.size || downloading || loading" @click="downloadSelected">
+            <Icon name="download" :size="16" />{{ downloading ? "正在核对权限" : "批量下载" }}
+          </button>
+          <span v-if="downloadError" class="form-error" role="alert">{{ downloadError }}</span>
+        </div>
         <div v-if="listError" class="drive-list-error" role="alert">
           <span>{{ listError }}</span>
           <button type="button" class="secondary" @click="open(selected)">重试</button>
@@ -686,9 +734,13 @@ onUnmounted(() => {
               </tr>
             </thead>
             <tbody>
-              <tr v-for="document in documents" :key="document.id">
+              <tr v-for="document in documents" :key="document.id" :class="{ picked: selections.has(document.id) }">
                 <td class="drive-name-cell">
                   <div class="drive-file-title">
+                    <input type="checkbox" :aria-label="'选择下载 ' + document.name" :checked="selections.has(document.id)"
+                      :title="document.canDownload ? '加入批量下载' : '此文件仅可查看，不可下载'"
+                      :disabled="!document.canDownload || downloading || loading || (!selections.has(document.id) && selections.size >= 50)"
+                      @change="selectDownloads([document], ($event.target as HTMLInputElement).checked)" />
                     <span class="drive-ext" :data-format="document.name.split('.').at(-1)?.toLowerCase()">{{
                       document.name.split(".").at(-1)?.toUpperCase()
                     }}</span
@@ -728,6 +780,9 @@ onUnmounted(() => {
               <tr v-if="!documents.length">
                 <td colspan="6" class="drive-empty">
                   <span v-if="loading" role="status">正在读取文件…</span>
+                  <EmptyState v-else-if="currentChecks.length" icon="upload"
+                    :title="currentChecks.some(task => task.stage === 'blocked') ? '文件已接收，等待服务恢复' : '正在处理已接收的文件'"
+                    hint="文件发布后会显示在这里，无需重复上传。" />
                   <template v-else-if="filterSummary">
                     <EmptyState icon="search" title="没有匹配的文件" hint="可以调整文件名、日期或搜索范围。" />
                     <button type="button" class="text-button" @click="resetSearch">清除筛选</button>
@@ -743,7 +798,7 @@ onUnmounted(() => {
           <button
             type="button"
             class="secondary list-refresh"
-            :disabled="busy || loading"
+            :disabled="loading"
             @click="load()"
           >
             刷新列表
@@ -1097,17 +1152,19 @@ onUnmounted(() => {
 .drive-upload-folders strong { width: 100%; }
 .drive-upload-folders button { white-space: normal; text-align: left; height: auto; max-width: 100%; }
 @media (pointer: coarse) { .drive-upload-strip .drop-tip { display: none; } }
-.drive-notice, .drive-progress { overflow-wrap: anywhere; }
-.drive-progress strong { margin-right: 12px; }
-.drive-progress {
-  margin: 12px 0 20px;
-  color: var(--ink);
+.drive-notice { overflow-wrap: anywhere; }
+.download-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; margin: 12px 0 8px; font-size: 13px; }
+.drive-files .download-bar label { display: inline-flex; flex-direction: row; align-items: center; gap: 8px; margin: 0 0 0 10px; cursor: pointer; }
+.download-bar .secondary { margin-left: auto; }
+.download-bar .form-error { width: 100%; }
+.drive-table tbody tr.picked { background: var(--brand-soft); }
+.download-bar input[type="checkbox"], .drive-file-title input[type="checkbox"] {
+  flex: 0 0 16px; width: 16px; height: 16px; min-height: 0; padding: 0; margin: 0; accent-color: var(--brand); cursor: pointer;
 }
-.drive-progress progress {
-  display: block;
-  width: 100%;
-  height: 6px;
-  margin-top: 8px;
-  accent-color: var(--brand);
+.drive-file-title input:disabled { cursor: not-allowed; }
+@media (max-width: 600px) {
+  .download-bar { gap: 6px 10px; }
+  .download-bar .muted:first-of-type { display: none; }
+  .drive-files .download-bar label { margin-left: 2px; }
 }
 </style>

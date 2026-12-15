@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, inject, nextTick, onMounted, onUnmounted, ref } from "vue";
 import { api, ApiError, mutate } from "./api";
-import { driveAccept, driveFileSize, folderZones, publishDriveFile, uploadDrive, waitDriveUpload } from "./driveUpload";
+import { driveAccept, driveCheckIssue, driveFileSize, folderZones, publishDriveFile, uploadDrive, waitDriveUpload } from "./driveUpload";
 
 /** 本人尚未发布的文件及版本；每次查询均由服务端按当前目录或文档授权过滤。 */
 interface PendingUpload {
@@ -20,9 +20,10 @@ interface PendingUpload {
   jobState?: string;
   errorCode?: string;
 }
+const props = defineProps<{ processing: ReadonlySet<string> }>();
 const emit = defineEmits<{
   start: [];
-  published: [result: { id: string; name: string; folderId?: string; folderName?: string }];
+  published: [result: { id: string; name: string; folderId?: string; folderName?: string; uploadId?: string; rootId?: string }];
 }>();
 const panel = ref<HTMLDetailsElement>();
 const renaming = ref<PendingUpload>();
@@ -62,9 +63,10 @@ async function refresh(next = page.value, conflictId?: string): Promise<void> {
       false,
     );
     page.value = next;
-    rows.value = data.items;
+    // 当前页面还会自动发布的任务已在上方展示，不能在这里重复办理。
+    rows.value = data.items.filter(row => !props.processing.has(row.uploadId));
     hasNext.value = data.hasNext;
-    if (!rows.value.length && next > 1) return await refresh(next - 1);
+    if (!data.items.length && next > 1) return await refresh(next - 1);
     if (!rows.value.some(row => row.uploadId === renaming.value?.uploadId)) renaming.value = undefined;
     if (conflictId) {
       const conflict = rows.value.find(row => row.uploadId === conflictId);
@@ -135,7 +137,7 @@ async function resume(row: PendingUpload, file?: File) {
       const name = renaming.value?.uploadId === row.uploadId
         ? stem.value.trim() + extension.value : row.originalName;
       const published = await publishDriveFile(row.uploadId, row.businessContextId, name, controller.signal);
-      emit("published", { ...published, folderId: row.businessContextId, folderName: row.folderName });
+      emit("published", { ...published, rootId: row.businessContextId, folderName: row.folderName, uploadId: row.uploadId });
     } else {
       const doc = await api<{
         name: string;
@@ -198,10 +200,11 @@ async function discard(row: PendingUpload) {
 </script>
 <template>
   <p v-if="refreshError" role="alert" class="form-error">{{ refreshError }}</p>
-  <details ref="panel" v-if="rows.length || message || error || refreshError" class="pending">
-    <summary>我的待处理上传<span v-if="page > 1"> · 第 {{ page }} 页</span><span v-else-if="rows.length">（{{ rows.length }}{{ hasNext ? "+" : "" }}）</span></summary>
+  <details ref="panel" v-if="rows.length || page > 1 || hasNext || message || error || refreshError" class="pending">
+    <summary>我的待处理上传<span v-if="rows.some(row => row.jobState === 'PENDING' && driveCheckIssue(row.errorCode))"> · 待 IT 处理</span><span v-if="page > 1"> · 第 {{ page }} 页</span><span v-else-if="rows.length">（{{ rows.length }}{{ hasNext ? "+" : "" }}）</span></summary>
     <p v-if="error" class="form-error" role="alert">{{ error }}</p>
     <p v-if="message" role="status">{{ message }}</p>
+    <p v-if="!rows.length && (hasNext || page > 1)" class="muted">本页文件正在上方处理，可翻页查看其他上传。</p>
     <ul>
       <li v-for="row in rows" :key="row.uploadId">
         <div class="destination">
@@ -210,11 +213,14 @@ async function discard(row: PendingUpload) {
           <span v-if="row.folderName">上传到 {{ [row.departmentName, folderZones[row.zone || ""], row.folderName].filter(Boolean).join(" / ") }}</span>
           <span v-else-if="row.purpose === 'DRIVE_FILE'" class="muted">发布到原上传目录</span>
           <span v-if="row.documentName">更新「{{ row.documentName }}」</span>
+          <span v-if="row.jobState === 'PENDING' && driveCheckIssue(row.errorCode)" class="form-error">
+            已接收，无需重传。{{ driveCheckIssue(row.errorCode) }} 任务编号：{{ row.jobId }}
+          </span>
         </div>
         <div class="actions">
           <span class="state" :class="{ failed: row.jobState === 'FAILED' }">{{
             row.state === 'OPEN' ? '未传完' : row.state === 'COMPLETE' ? '待发布' :
-            row.jobState === 'FAILED' ? '处理失败' : '处理中'
+            row.jobState === 'FAILED' ? '处理失败' : driveCheckIssue(row.errorCode) ? '待 IT 处理' : '处理中'
           }}</span>
           <template v-if="renaming?.uploadId !== row.uploadId">
             <button v-if="row.state === 'OPEN'" class="secondary" :disabled="busy" @click="choose(row)">选择原件续传</button>

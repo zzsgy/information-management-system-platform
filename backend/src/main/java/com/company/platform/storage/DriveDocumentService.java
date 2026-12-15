@@ -12,8 +12,9 @@ import java.util.*;
 public class DriveDocumentService {
     private final Sql db;private final IdentityService identity;private final DriveFilePolicy policy;private final StorageBoundaries boundaries;private final StorageFiles files;private final Audit audit;
     private final TransactionTemplate transaction;
-    public DriveDocumentService(Sql db,IdentityService identity,DriveFilePolicy policy,StorageBoundaries boundaries,StorageFiles files,Audit audit,PlatformTransactionManager manager) {
-        this.db=db;this.identity=identity;this.policy=policy;this.boundaries=boundaries;this.files=files;this.audit=audit;this.transaction=new TransactionTemplate(manager);
+    private final DriveUploadFolders driveFolders;
+    public DriveDocumentService(Sql db,IdentityService identity,DriveFilePolicy policy,StorageBoundaries boundaries,StorageFiles files,Audit audit,PlatformTransactionManager manager,DriveUploadFolders driveFolders) {
+        this.db=db;this.identity=identity;this.policy=policy;this.boundaries=boundaries;this.files=files;this.audit=audit;this.transaction=new TransactionTemplate(manager);this.driveFolders=driveFolders;
     }
     /** 文件校验在事务外，发布前再核验原目录、当前上传权、干净对象和保护状态。 */
     public Map<String,Object> publish(Actor actor,Map<String,Object> body,UUID operation,UUID request) {
@@ -35,10 +36,12 @@ public class DriveDocumentService {
             // 同一完整上传只能产生一个正式首版，兼容旧客户端和跨页重试使用不同操作号。
             var published=db.one("SELECT document_id FROM drive.document_version WHERE object_id=? AND source_type='LOCAL_UPLOAD' ORDER BY version_no LIMIT 1",object.get("id"));
             if(published!=null)return detail(actor,(UUID)published.get("document_id"));
-            var target=db.required("SELECT * FROM drive.folder WHERE id=? FOR SHARE",folder);
+            String path=(String)current.get("drive_relative_folder");
+            UUID destination=path==null?folder:driveFolders.resolve(actor,folder,path,true,request);
+            var target=db.required("SELECT * FROM drive.folder WHERE id=? FOR SHARE",destination);
             if(target.get("department_id")==null) throw ApiFault.denied(); // 公司共享根不能产生无发布部门的内容。
             UUID document=UUID.randomUUID(),version=UUID.randomUUID();String nameKey=Normalizer.normalize(name,Normalizer.Form.NFKC).toLowerCase(Locale.ROOT);
-            db.update("INSERT INTO drive.document(id,folder_id,publishing_department_id,uploaded_by,name,name_key) VALUES(?,?,?,?,?,?)",document,folder,target.get("department_id"),actor.userId(),name,nameKey);
+            db.update("INSERT INTO drive.document(id,folder_id,publishing_department_id,uploaded_by,name,name_key) VALUES(?,?,?,?,?,?)",document,destination,target.get("department_id"),actor.userId(),name,nameKey);
             db.update("INSERT INTO drive.document_version(id,document_id,version_no,object_id,source_type,created_by) VALUES(?,?,1,?,'LOCAL_UPLOAD',?)",version,document,object.get("id"),actor.userId());
             db.update("UPDATE drive.document SET current_version_id=? WHERE id=?",version,document);
             db.update("INSERT INTO storage.object_reference(id,object_id,owner_type,owner_id,reference_kind) VALUES(?,?,'DRIVE_VERSION',?,'BUSINESS')",UUID.randomUUID(),object.get("id"),version);
@@ -49,7 +52,7 @@ public class DriveDocumentService {
     }
     /** 正式版本必须来自本人、同一目录、同一模块并已完成真实检测。 */
     private Map<String,Object> cleanUpload(Actor actor,UUID folder,UUID upload) {
-        return db.required("SELECT o.* FROM storage.upload_session s JOIN storage.object o ON o.id=s.object_id WHERE s.id=? AND s.uploader_id=? AND s.module='DRIVE' AND s.purpose='DRIVE_FILE' AND s.business_context_id=? AND s.state='COMPLETE' AND o.state='READY' AND o.check_result_ref IS NOT NULL",upload,actor.userId(),folder);
+        return db.required("SELECT o.*,s.drive_relative_folder FROM storage.upload_session s JOIN storage.object o ON o.id=s.object_id WHERE s.id=? AND s.uploader_id=? AND s.module='DRIVE' AND s.purpose='DRIVE_FILE' AND s.business_context_id=? AND s.state='COMPLETE' AND o.state='READY' AND o.check_result_ref IS NOT NULL",upload,actor.userId(),folder);
     }
     /** 返回受权当前版本，不含实体路径、服务凭据和内部存储键。 */
     public Map<String,Object> detail(Actor actor,UUID document) {
@@ -79,11 +82,12 @@ public class DriveDocumentService {
         Collections.addAll(parameters,size,(page-1)*size);
         // 仅对当前页补充人员及目录信息；单文件授权不能顺带公开未授权的目录名。
         parameters.add(actor.userId());
-        var rows=db.rows(prefix+", listed AS (SELECT d.*,v.id AS version_id,v.version_no,o.media_type,o.byte_size,o.sha256"+where+" ORDER BY d.updated_at DESC,d.id LIMIT ? OFFSET ?) SELECT p.*,u.name AS uploaded_by_name,CASE WHEN drive.can_folder(?,p.folder_id,'VIEW') THEN f.name END AS folder_name FROM listed p JOIN iam.user_account u ON u.id=p.uploaded_by JOIN drive.folder f ON f.id=p.folder_id ORDER BY p.updated_at DESC,p.id",parameters.toArray());
+        parameters.add(actor.userId());
+        var rows=db.rows(prefix+", listed AS (SELECT d.*,v.id AS version_id,v.version_no,o.media_type,o.byte_size,o.sha256"+where+" ORDER BY d.updated_at DESC,d.id LIMIT ? OFFSET ?) SELECT p.*,u.name AS uploaded_by_name,CASE WHEN drive.can_folder(?,p.folder_id,'VIEW') THEN f.name END AS folder_name,drive.can_document(?,p.id,'DOWNLOAD') AS can_download FROM listed p JOIN iam.user_account u ON u.id=p.uploaded_by JOIN drive.folder f ON f.id=p.folder_id ORDER BY p.updated_at DESC,p.id",parameters.toArray());
         // 刷新文件列表时重取已打开目录的上传权，避免页面沿用委托变更前的判断。
         boolean folderCanUpload=folder!=null&&Boolean.TRUE.equals(db.required(
                 "SELECT drive.can_folder(?,?,'UPLOAD') AS allowed",actor.userId(),folder).get("allowed"));
-        return Sql.map("items",rows.stream().map(row->{var item=Sql.view(row,"id,folder_id,folder_name,publishing_department_id,uploaded_by,uploaded_by_name,name,current_version_id,status,row_version,collaboration_enabled,created_at,updated_at");item.put("currentVersion",Sql.map("id",row.get("version_id"),"versionNo",row.get("version_no"),"mediaType",row.get("media_type"),"byteSize",row.get("byte_size"),"sha256",row.get("sha256")));return item;}).toList(),"page",page,"pageSize",size,"total",total,"hasNext",(long)page*size<total,"folderCanUpload",folderCanUpload,
+        return Sql.map("items",rows.stream().map(row->{var item=Sql.view(row,"id,folder_id,folder_name,can_download,publishing_department_id,uploaded_by,uploaded_by_name,name,current_version_id,status,row_version,collaboration_enabled,created_at,updated_at");item.put("currentVersion",Sql.map("id",row.get("version_id"),"versionNo",row.get("version_no"),"mediaType",row.get("media_type"),"byteSize",row.get("byte_size"),"sha256",row.get("sha256")));return item;}).toList(),"page",page,"pageSize",size,"total",total,"hasNext",(long)page*size<total,"folderCanUpload",folderCanUpload,
                 "folderCanGrant",folder!=null && canGrant(actor,folder,false));
     }
     /** 只决定当前目录或文档是否展示个人授权入口。子目录管理、协作管理与个人授权相互独立。 */

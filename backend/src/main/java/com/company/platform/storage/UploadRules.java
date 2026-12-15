@@ -22,7 +22,8 @@ public final class UploadRules {
         /** 仅用于显示的原始名称。 */ String name,
         /** 声明的完整字节数。 */ long size,
         /** 声明的完整 SHA256。 */ String sha256,
-        /** 待检测的声明媒体类型。 */ String mediaType) { }
+        /** 待检测的声明媒体类型。 */ String mediaType,
+        /** 仅本部门内部新文件可携带的目录名称，不含文件名。 */ String relativeFolder) { }
     /** 校验结果是半开区间；实际字节流还需核对长度和摘要。 */
     public record Part(
         /** 起始字节。 */ long offset,
@@ -31,7 +32,7 @@ public final class UploadRules {
 
     /** 创建请求白名单、明确模块与用途、大小和名称；不静默修改文件名。 */
     public static Spec spec(Map<String,Object> body) {
-        Inputs.only(body,"module","businessContextId","originalName","expectedSize","expectedSha256","expectedMediaType","purpose");
+        Inputs.only(body,"module","businessContextId","originalName","expectedSize","expectedSha256","expectedMediaType","purpose","relativeFolder");
         String module=Inputs.choice(body.get("module"),"DRIVE","ARCHIVE","PLATFORM");
         String purpose=Inputs.choice(body.get("purpose"),"DRIVE_FILE","DRIVE_VERSION","ARCHIVE_PDF","EVIDENCE","IMPORT_XLSX","ARCHIVE_CHECKLIST","ARCHIVE_ATTACHMENT","ARCHIVE_REGISTRATION_CHECKLIST","PRODUCTION_RECORD");
         if(purpose.equals("PRODUCTION_RECORD")&&!module.equals("PLATFORM"))throw ApiFault.invalid("生产单据仅能在生产模块提交");
@@ -50,7 +51,20 @@ public final class UploadRules {
         if(!media.matches("[a-z0-9!#$&^_.+\\-]+/[a-z0-9!#$&^_.+\\-]+")) throw ApiFault.invalid("媒体类型格式不正确");
         long maximum=switch(purpose) { case "DRIVE_FILE","DRIVE_VERSION" -> 5368709120L; case "ARCHIVE_PDF","ARCHIVE_ATTACHMENT" -> 1073741824L; default -> 52428800L; };
         long size=positiveLong(body.get("expectedSize")); if(size>maximum) throw new ApiFault(413,"FILE_TOO_LARGE","文件超过该用途的大小上限");
-        return new Spec(module,Inputs.uuid(body.get("businessContextId")),purpose,name,size,sha(body.get("expectedSha256")),media);
+        return new Spec(module,Inputs.uuid(body.get("businessContextId")),purpose,name,size,sha(body.get("expectedSha256")),media,relativeFolder(body,purpose));
+    }
+    /** 浏览器提供的相对目录只用于公盘元数据，拒绝绝对路径、空层级和上级跳转。 */
+    private static String relativeFolder(Map<String,Object> body,String purpose) {
+        if(!body.containsKey("relativeFolder")) return null;
+        if(!purpose.equals("DRIVE_FILE")) throw ApiFault.invalid("仅公盘新文件支持上传文件夹");
+        String path=Inputs.text(body,"relativeFolder",128*129);
+        for(String part:path.split("/",-1)) {
+            String key=DriveLifecycle.nameKey(part);
+            if(part.isBlank() || part.length()>128 || key.length()>256 || key.equals(".") || key.equals("..")
+                || key.contains("\\") || key.contains("/") || part.chars().anyMatch(Character::isISOControl))
+                throw ApiFault.invalid("文件夹名称不合法，每级须为 1 至 128 个字符");
+        }
+        return path;
     }
     /** 只接受不超过 long 范围的正整数，不将小数截断。 */
     private static long positiveLong(Object value) {

@@ -1,17 +1,17 @@
 # 信息管理系统平台接口设计与联调说明
 
-更新于 2026-12-14。适用范围为 [PlatformApplication](../../backend/src/main/java/com/company/platform/PlatformApplication.java) 启动的后端及 [web/src/platform](../../web/src/platform) 页面。本文按办理顺序说明要调用哪些接口、谁能操作、成功后如何判断下一步。查具体路径、输入、输出及实现位置，请打开[全量接口清单](platform-endpoints.md)。
+更新于 2026-12-15。适用范围为 [PlatformApplication](../../backend/src/main/java/com/company/platform/PlatformApplication.java) 启动的后端及 [web/src/platform](../../web/src/platform) 页面。本文按办理顺序说明要调用哪些接口、谁能操作、成功后如何判断下一步。查具体路径、输入、输出及实现位置，请打开[全量接口清单](platform-endpoints.md)。
 
 ## 1. 接口范围
 
 | 入口 | 条数 | 谁在用 |
 | --- | ---: | --- |
-| `/api/v1/` | 402 | 平台页面、桌面待办等客户端。下文业务路径均省略这个前缀 |
+| `/api/v1/` | 405 | 平台页面、桌面待办等客户端。下文业务路径均省略这个前缀 |
 | `/internal/archive/` | 6 | 扫描端查询批次、上传分片、完成上传和提交回执，使用扫描服务的独立认证 |
 | `/integrations/onlyoffice/` | 4 | 文档服务获取公盘、档案或转换源文件，以及回传保存结果。按编辑或转换会话校验 |
 | `/` 和 `/_ims/ready` | 2 | 首页转发到 `/platform.html`。就绪检查用于部署切换，未就绪时返回 503 |
 
-39 个控制器共 414 条映射，按 HTTP 方法与路径模板的组合统计。一个方法支持两个地址时各计一次。带正则的路径变量算一条模板。独立档案应用、静态资源和框架自动处理的 HEAD、OPTIONS 不在统计内。接口清单按代码版本生成，现场实例可能处于更早版本。
+39 个控制器共 417 条映射，按 HTTP 方法与路径模板的组合统计。一个方法支持两个地址时各计一次。带正则的路径变量算一条模板。独立档案应用、静态资源和框架自动处理的 HEAD、OPTIONS 不在统计内。接口清单按代码版本生成，现场实例可能处于更早版本。
 
 ## 2. 通用调用约定
 
@@ -100,12 +100,16 @@
 
 [上传实现](../../web/src/platform/driveUpload.ts) 将单文件上限与每次传输大小分开。公盘单文件上限为 5 GiB，具体类型仍受校验。新文件按下列顺序处理。
 
-1. `POST /storage/upload-sessions` 传 `module=DRIVE`、`purpose=DRIVE_FILE`、目标目录 `businessContextId`、`originalName`、`expectedSize`、`expectedSha256` 和 `expectedMediaType=application/octet-stream`。新版本改用 `DRIVE_VERSION` 和原文档 ID。
-2. 读取 `uploadId, partSize, receivedParts`。按服务端分片大小，从 1 开始 `PUT /storage/upload-sessions/{uploadId}/parts/{partNo}`，发送字节、`Content-Range` 和 `X-Content-SHA256`。续传先查 `GET /drive/uploads/pending` 和上传会话，核对原文件摘要，跳过已收到的分片。
-3. `POST /storage/upload-sessions/{uploadId}/complete` 返回任务号。用 `GET /jobs/{jobId}` 查询检查结果。进度达到 100% 只说明数据已传完。
+1. `POST /storage/upload-sessions` 传 `module=DRIVE`、`purpose=DRIVE_FILE`、目标目录 `businessContextId`、`originalName`、`expectedSize`、`expectedSha256` 和 `expectedMediaType=application/octet-stream`。批量上传为每份文件建立会话。本部门内部上传文件夹可加 `relativeFolder`，例如 `年度协议/一月`。只传目录部分，使用正斜杠分隔。发布时仍传最初选择的目标目录 ID，服务器按会话记录在该目录下补齐子目录。新版本改用 `DRIVE_VERSION` 和原文档 ID，不传相对目录。
+2. 读取 `uploadId, partSize, receivedParts`。每个分片用服务端给出的大小，编号从 1 开始。网页同时最多传两片，使用 `PUT /storage/upload-sessions/{uploadId}/parts/{partNo}`，发送字节、`Content-Range` 和 `X-Content-SHA256`。续传先查 `GET /drive/uploads/pending` 和上传会话，核对原文件摘要，跳过已收到的分片。
+3. `POST /storage/upload-sessions/{uploadId}/complete` 返回任务号。收到回执后即可传下一份。公盘新文件用 `GET /drive/uploads/progress?uploads=…` 查询进度，参数为逗号分隔的上传会话 UUID，每组最多 100 份，只返回本人当前有权限的任务。单个任务也可以按 `GET /jobs/{jobId}` 查询。进度达到 100% 只说明数据已传完。待处理任务出现 `SERVICE_IDENTITY_SCOPE_MISMATCH` 时，由 IT 核对检测身份的部门范围和 `FILE_CHECK` 操作，员工保留原上传记录。
 4. 任务 `SUCCEEDED` 后，`POST /drive/documents` 传 `folderId, uploadSessionId, name`，以上传 ID 作为该次发布操作号。新增版本走 `POST /drive/documents/{id}/versions`。发布成功后刷新文件与版本列表。
 
+IT 在 `GET /admin/operations/service-configurations` 的 `departments[].pendingDriveChecks` 查看各启用部门因服务授权问题等待检测的公盘文件数。新文件按目标目录所属部门统计，新版本按原发布部门统计。`items[].fileCheckAllowed` 表示绑定身份是否包含文件检测操作。保存有效的公盘检测授权后，已覆盖部门的相关任务重新排队，仍需通过检测和发布校验。
+
 待处理列表的 `folderName, departmentName, zone, documentName` 均可为空。无目录查看权时隐藏位置信息。新文件发布遇到同名冲突（409，`DUPLICATE_RECORD`），保留原 `folderId`、`uploadSessionId` 及操作号，只改文件主名重新提交。已经成功的发布不能用同一操作号改名重放。
+
+文件列表的 `canDownload` 表示当前能否勾选下载。批量下载先请求 `GET /drive/downloads/batch/check?versions=…`，成功后用相同参数请求 `GET /drive/downloads/batch?versions=…`。传 1 至 50 个不同的当前版本 UUID，以逗号分隔。两个接口都会检查权限、版本和最近十分钟的下载量。权限或版本变化返回 403，超出额度返回 429。服务端逐份交付并审计，ZIP 内不含目录路径，同名文件按勾选顺序加序号。
 
 文件预览从 `POST /drive/documents/{id}/previews` 建立会话，再按预览 ID 查询状态和分页内容。在线编辑走 `POST /drive/documents/{id}/edit-sessions`，出现待确认保存结果时查 `GET /drive/save-receipts`。文件与目录回收列表分别是 `GET /drive/recycle`、`GET /drive/recycle/folders`。恢复与永久删除是不同请求，操作前核对目标类型及 ID。
 
@@ -182,7 +186,7 @@ java scripts/platform/GenerateApiIndex.java
 java scripts/platform/GenerateApiIndex.java --check
 ```
 
-[生成器](../../scripts/platform/GenerateApiIndex.java) 用 Java 语法树提取控制器声明中的方法、路径、参数和返回类型。本版另从编译包读取 Spring MVC 映射，对比 414 个方法与路径组合，差异为零。该检查覆盖入口，未逐个发送业务请求。新增自定义组合注解、动态路由、扫描包或返回格式时，需重新与编译结果比对。业务服务中动态读取的字段、权限及状态条件仍需结合源码和页面联调检查。
+[生成器](../../scripts/platform/GenerateApiIndex.java) 用 Java 语法树提取控制器声明中的方法、路径、参数和返回类型。本版使用生成器核对接口清单，上传进度、批量下载检查和 ZIP 下载已通过浏览器实际调用验证。该检查覆盖入口，未逐个发送业务请求。新增自定义组合注解、动态路由、扫描包或返回格式时，需重新与编译结果比对。业务服务中动态读取的字段、权限及状态条件仍需结合源码和页面联调检查。
 
 建议每次升级后用独立测试数据走一次以下场景，保存请求编号、对象 ID、最终状态与失败信息。
 

@@ -5,44 +5,46 @@ export class DriveHash {
     0x1f83d9ab, 0x5be0cd19,
   ]);
   private buffer = new Uint8Array(64);
+  private view = new DataView(this.buffer.buffer);
   private words = new Uint32Array(64);
   private used = 0;
   private bytes = 0;
   update(input: Uint8Array) {
     this.bytes += input.length;
     let offset = 0;
-    while (offset < input.length) {
-      const count = Math.min(64 - this.used, input.length - offset);
-      this.buffer.set(input.subarray(offset, offset + count), this.used);
-      this.used += count;
-      offset += count;
-      if (this.used === 64) {
-        this.block();
-        this.used = 0;
-      }
+    if (this.used > 0) {
+      offset = Math.min(64 - this.used, input.length);
+      this.buffer.set(input.subarray(0, offset), this.used);
+      this.used += offset;
+      if (this.used < 64) return;
+      this.block(this.view, 0);
+      this.used = 0;
     }
+    // 直接读取完整的 64 字节块，只有分片末尾不足一块时才复制到缓冲区。
+    const view = new DataView(input.buffer, input.byteOffset, input.byteLength);
+    for (; offset + 64 <= input.length; offset += 64) this.block(view, offset);
+    this.used = input.length - offset;
+    if (this.used) this.buffer.set(input.subarray(offset));
   }
   digest() {
     const bits = this.bytes * 8;
     this.buffer[this.used++] = 0x80;
     if (this.used > 56) {
       this.buffer.fill(0, this.used);
-      this.block();
+      this.block(this.view, 0);
       this.used = 0;
     }
     this.buffer.fill(0, this.used);
-    const view = new DataView(this.buffer.buffer);
-    view.setUint32(56, Math.floor(bits / 0x100000000));
-    view.setUint32(60, bits >>> 0);
-    this.block();
+    this.view.setUint32(56, Math.floor(bits / 0x100000000));
+    this.view.setUint32(60, bits >>> 0);
+    this.block(this.view, 0);
     return Array.from(this.state, (n) => n.toString(16).padStart(8, "0")).join(
       "",
     );
   }
-  private block() {
-    const view = new DataView(this.buffer.buffer),
-      w = this.words;
-    for (let i = 0; i < 16; i++) w[i] = view.getUint32(i * 4);
+  private block(view: DataView, offset: number) {
+    const w = this.words;
+    for (let i = 0; i < 16; i++) w[i] = view.getUint32(offset + i * 4);
     for (let i = 16; i < 64; i++) {
       const x = w[i - 15]!,
         y = w[i - 2]!;
@@ -52,16 +54,9 @@ export class DriveHash {
         (rotate(y, 17) ^ rotate(y, 19) ^ (y >>> 10)) +
         w[i - 7]!;
     }
-    let [a, b, c, d, e, f, g, h] = Array.from(this.state) as [
-      number,
-      number,
-      number,
-      number,
-      number,
-      number,
-      number,
-      number,
-    ];
+    // 每 MiB 有 16384 个块，压缩循环复用固定状态，不为每块创建数组和迭代器。
+    const s = this.state;
+    let a = s[0]!, b = s[1]!, c = s[2]!, d = s[3]!, e = s[4]!, f = s[5]!, g = s[6]!, h = s[7]!;
     for (let i = 0; i < 64; i++) {
       const t1 =
           (h +
@@ -83,8 +78,14 @@ export class DriveHash {
       b = a;
       a = (t1 + t2) >>> 0;
     }
-    for (const [i, value] of [a, b, c, d, e, f, g, h].entries())
-      this.state[i] = (this.state[i]! + value) >>> 0;
+    s[0] = s[0]! + a;
+    s[1] = s[1]! + b;
+    s[2] = s[2]! + c;
+    s[3] = s[3]! + d;
+    s[4] = s[4]! + e;
+    s[5] = s[5]! + f;
+    s[6] = s[6]! + g;
+    s[7] = s[7]! + h;
   }
 }
 function rotate(n: number, bits: number) {

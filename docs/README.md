@@ -23,7 +23,7 @@
 | [平台接口设计与联调说明](api/platform-api.md) | 核对业务调用顺序、身份校验、版本、请求与响应、错误处理及联调办法 |
 | [HTTP 接口清单](api/platform-endpoints.md) | 按控制器查 HTTP 方法和完整路径。由代码生成，维护方法见接口设计说明 |
 | [数据库设计](design/platform-database.md) | 从业务动作找到数据归属、关键关系、事务、权限和迁移要求 |
-| [数据字典](design/platform-schema.md) | 从 PostgreSQL 模式定位表、字段及约束。当前版本依据 V1 至 V110 迁移生成 |
+| [数据字典](design/platform-schema.md) | 从 PostgreSQL 模式定位表、字段及约束。当前版本依据 V1 至 V111 迁移生成 |
 | [网页设计语言](web-design-language.md) | 新建或改版页面时核对层级、控件、操作和视觉规范 |
 | [主题与界面字体](frontend/appearance.md) | 确认主题、字体、首页词和大屏配色各自如何保存，查阅随包字体来源与许可证 |
 | [平台操作体验跟踪](platform-usability.md) | 查看公盘、系统设置和文库的近期优化、两轮验证范围及后续观察项 |

@@ -10,6 +10,9 @@ import java.nio.ByteBuffer;
 import java.nio.file.StandardOpenOption;
 import java.text.Normalizer;
 import java.util.*;
+import java.util.zip.Deflater;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
 
 /** 公盘不可变版本、回收站与原件交付；逻辑清理不绕过对象引用或备份保留。 */
 @Service
@@ -120,6 +123,72 @@ public class DriveLifecycle {
         }
         audit.event(actor.userId(),"DRIVE","DOCUMENT",document,"DOWNLOAD_DELIVERED","SUCCEEDED",request);
     }
+    /** 一次下载只固定所选文件和版本。压缩包不包含任何父目录信息。 */
+    record BatchFile(UUID document,UUID version,String name,long bytes) {}
+
+    /** 打包前一次核对整批，避免把无权文件、已换版的文件或超限请求交给下载器。 */
+    List<BatchFile> batchFiles(Actor actor,List<UUID> versions) {
+        actor.require("DRIVE.ACCESS");
+        if(versions.isEmpty() || versions.size()>50 || new HashSet<>(versions).size()!=versions.size())
+            throw ApiFault.invalid("请勾选 1 至 50 份不同的文件");
+        security.requireAvailable(actor.userId(),"BULK_DOWNLOAD");
+        protection.requireReadable("DRIVE");
+        String ids="{"+String.join(",",versions.stream().map(UUID::toString).toList())+"}";
+        var rows=db.rows("""
+            SELECT d.id, d.name, v.id AS version_id, o.original_name, o.byte_size
+            FROM unnest(?::uuid[]) WITH ORDINALITY AS picked(version_id,seq)
+            JOIN drive.document_version v ON v.id=picked.version_id
+            JOIN drive.document d ON d.id=v.document_id AND d.current_version_id=v.id AND d.status='ACTIVE'
+            JOIN storage.object o ON o.id=v.object_id AND o.state='READY' AND o.check_result_ref IS NOT NULL
+            WHERE drive.can_document(?,d.id,'DOWNLOAD') ORDER BY picked.seq
+            """,ids,actor.userId());
+        if(rows.size()!=versions.size()) throw new ApiFault(403,"PERMISSION_DENIED","有文件已更新或当前无权下载，请刷新列表后重新选择");
+        // 与 V38 的十分钟去重规则一致。流传输期间仍逐份记录交付并执行实时限制。
+        if(db.count("""
+            SELECT count(*) FROM (
+                SELECT file_id FROM ops.security_signal
+                WHERE user_id=? AND kind='BULK_DOWNLOAD' AND occurred_at>CURRENT_TIMESTAMP-interval '10 minutes'
+                UNION SELECT document_id FROM drive.document_version WHERE id=ANY(?::uuid[])
+            ) files
+            """,actor.userId(),ids)>50)
+            throw new ApiFault(429,"SECURITY_RATE_LIMIT","本次选择加上近十分钟的下载超过 50 份，请减少选择或稍后重试");
+        Set<String> names=new HashSet<>();
+        List<BatchFile> result=new ArrayList<>();
+        for(var row:rows) {
+            String name=versionName((String)row.get("name"),(String)row.get("original_name"));
+            result.add(new BatchFile((UUID)row.get("id"),(UUID)row.get("version_id"),zipName(name,names),((Number)row.get("byte_size")).longValue()));
+        }
+        return result;
+    }
+
+    /** 不同目录可能有同名文件。只在 ZIP 内加序号，文件名不解释成路径。 */
+    private static String zipName(String name,Set<String> names) {
+        String plain=name.replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]","_");
+        int dot=plain.lastIndexOf('.');
+        String stem=dot>0?plain.substring(0,dot):plain,suffix=dot>0?plain.substring(dot):"";
+        String entry=plain;
+        for(int n=2;!names.add(nameKey(entry));n++) entry=stem+" ("+n+")"+suffix;
+        return entry;
+    }
+
+    /** 每个条目复用单件下载的原件校验、分块撤权检查与交付审计，不在内存中拼装整包。 */
+    void streamBatch(Actor actor,List<BatchFile> files,OutputStream output,UUID request) throws IOException {
+        try(var zip=new ZipOutputStream(new BufferedOutputStream(output,64*1024))) {
+            zip.setLevel(Deflater.NO_COMPRESSION);
+            try {
+                for(var file:files) {
+                    zip.putNextEntry(new ZipEntry(file.name()));
+                    stream(actor,file.document(),file.version(),0,file.bytes(),zip,request);
+                    zip.closeEntry();
+                }
+            } catch(IOException | RuntimeException failure) {
+                // 交付中断时不能让 close() 为残缺条目写入有效的 ZIP 目录。
+                output.close();
+                throw failure;
+            }
+        }
+    }
+
     /** 正式对象必须处于READY并有真实检测结果。 */
     private Map<String,Object> object(UUID document,UUID version) {return db.required("SELECT o.*,v.id AS version_id FROM drive.document_version v JOIN storage.object o ON o.id=v.object_id WHERE v.document_id=? AND v.id=? AND o.state='READY' AND o.check_result_ref IS NOT NULL",document,version);}
     /** 上传上下文固定本人、文档和版本用途，避免把其他目录文件拼接成新版本。 */

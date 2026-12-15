@@ -140,8 +140,8 @@ platform:
   file-worker:
     # 默认不启动处理器；部署完成检测器、服务身份和保护证据后显式启用。
     enabled: ${IMS_PLATFORM_WORKER_ENABLED:false}
-    # 单工作器每轮最多两件；毫秒，处理期间不占用HTTP请求线程。
-    delay-ms: ${IMS_PLATFORM_WORKER_DELAY_MS:3000}
+    # 每轮最多两件，间隔毫秒。公盘合并成功后同轮检测，不占用 HTTP 请求线程。
+    delay-ms: ${IMS_PLATFORM_WORKER_DELAY_MS:500}
   scanner:
     # 固定的本机检测程序、官方签名目录、私有临时目录；均使用绝对路径。
     executable: ${IMS_PLATFORM_SCANNER_EXE:}

@@ -2,6 +2,7 @@ package com.company.platform.storage;
 
 import com.company.platform.*;
 import com.company.platform.operations.DeploymentSettings;
+import com.company.platform.operations.ServiceAdministration;
 import com.company.platform.intake.ImportWorkbook;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
@@ -71,6 +72,8 @@ class DriveLifecycleIntegrationTest {
     @Autowired DriveStagingCleanup staging;
     @Autowired com.company.platform.operations.OperationsConsole operations;
     @Autowired DeploymentSettings deployment;
+    @Autowired ServiceAdministration serviceAdministration;
+    @Autowired ServiceIdentities services;
     @Autowired Commands commands;
     /** 每项测试创建独立部门、员工、委托、对象和阅读会话，不回收历史测试数据。 */
     private Actor admin,leader,staff;private UUID department,folder,delegation;private String leaderNo,staffNo,password;
@@ -122,10 +125,15 @@ class DriveLifecycleIntegrationTest {
     }
 
     private Map<String,Object> queueUpload(Actor actor,String name,String media,byte[] content) {
+        return queueUpload(actor,name,media,content,null);
+    }
+    private Map<String,Object> queueUpload(Actor actor,String name,String media,byte[] content,String path) {
         String hash=digest(content,"SHA-256");
         UUID request=UUID.randomUUID();
-        UUID upload=(UUID)uploads.create(actor,Sql.map("module","DRIVE","businessContextId",folder.toString(),"originalName",name,
-            "expectedSize",content.length,"expectedSha256",hash,"expectedMediaType",media,"purpose","DRIVE_FILE"),UUID.randomUUID(),request).get("uploadId");
+        var body=Sql.map("module","DRIVE","businessContextId",folder.toString(),"originalName",name,
+            "expectedSize",content.length,"expectedSha256",hash,"expectedMediaType",media,"purpose","DRIVE_FILE");
+        if(path!=null) body.put("relativeFolder",path);
+        UUID upload=(UUID)uploads.create(actor,body,UUID.randomUUID(),request).get("uploadId");
         uploads.part(actor,upload,1,"bytes 0-"+(content.length-1)+"/"+content.length,content.length,hash,new ByteArrayInputStream(content),request);
         UUID job=(UUID)uploads.complete(actor,upload,Sql.map("partCount",1,"finalSha256",hash),UUID.randomUUID(),request).get("jobId");
         return Sql.map("uploadId",upload,"jobId",job);
@@ -155,6 +163,60 @@ class DriveLifecycleIntegrationTest {
         UUID doc=published();assertNotNull(policy.requireDocument(staff,doc,"VIEW"));assertNotNull(policy.requireDocument(admin,doc,"DOWNLOAD"));
         for(String action:List.of("EDIT","DELETE","MOVE","RESTORE","PURGE"))assertThrows(ApiFault.class,()->policy.requireDocument(staff,doc,action));
         assertThrows(ApiFault.class,()->policy.requireDocument(admin,doc,"EDIT"));assertThrows(ApiFault.class,()->policy.requireFolder(staff,folder,"FOLDER_MANAGE"));
+    }
+
+    /** 未做个人授权也可上传。检测部门缺失时只修复服务范围，同一任务继续且仍须检测通过。 */
+    @Test void departmentScannerScopeRestoresReceivedUploadWithoutPersonalGrant() throws Exception {
+        folder=(UUID)access.folder(context(admin,"DRIVE_COLLECTION",ApiController.COLLECTION,"CREATE_FOLDER",null),
+            Sql.map("zone","DEPARTMENT_INTERNAL","departmentId",department.toString(),"name","采购部内部验收"+UUID.randomUUID())).get("id");
+        assertNotNull(policy.requireFolder(staff,folder,"UPLOAD"));
+        assertNotNull(policy.requireFolder(staff,folder,"DOWNLOAD"));
+        assertEquals(403,assertThrows(ApiFault.class,()->serviceAdministration.list(staff)).status);
+        UUID binding=(UUID)db.required("SELECT id FROM iam.service_binding WHERE slot='DRIVE_SCANNER'").get("id");
+        UUID scannerGroup=(UUID)db.required("SELECT id FROM ops.deployment_settings WHERE section='SCANNER'").get("id");
+        UUID other=(UUID)db.required("SELECT id FROM iam.department WHERE status='ACTIVE' AND id<>? LIMIT 1",department).get("id");
+        configureDriveScanner(binding, List.of(other));
+        var submission=queueUpload(staff,"内部采购.pdf","application/pdf",Files.readAllBytes(Path.of(System.getenv("IMS_DRIVE_TEST_PDF"))));
+        UUID job=(UUID)submission.get("jobId"), upload=(UUID)submission.get("uploadId");
+        configureDriveFileProcessing(scannerGroup,true,true);
+        try {
+            Instant until=Instant.now().plusSeconds(15);
+            while(!"SERVICE_IDENTITY_SCOPE_MISMATCH".equals(uploads.job(staff,job).get("errorCode")) && Instant.now().isBefore(until)) Thread.sleep(100);
+            assertEquals("SERVICE_IDENTITY_SCOPE_MISMATCH",uploads.job(staff,job).get("errorCode"));
+            assertEquals("PENDING",uploads.job(staff,job).get("state"));
+            assertEquals("CHECK_PENDING",uploads.get(staff,upload).get("state"));
+            assertEquals("SCOPE_MISMATCH",services.status().getFirst().get("state"));
+            var depts=(List<?>)serviceAdministration.list(admin).get("departments");
+            var current=depts.stream().map(v->(Map<?,?>)v).filter(row->department.equals(row.get("id"))).findFirst().orElseThrow();
+            assertEquals(1L,current.get("pendingDriveChecks"));
+            configureDriveScanner(binding,List.of(other));
+            assertEquals("SERVICE_IDENTITY_SCOPE_MISMATCH",uploads.job(staff,job).get("errorCode"));
+            configureDriveScanner(binding,List.of(other,department));
+            assertNull(uploads.job(staff,job).get("nextRunAt"));
+            until=Instant.now().plusSeconds(15);
+            while(!"SUCCEEDED".equals(uploads.job(staff,job).get("state")) && Instant.now().isBefore(until)) Thread.sleep(100);
+            assertEquals("SUCCEEDED",uploads.job(staff,job).get("state"));
+            assertEquals("CLEAN",db.required("SELECT result_code FROM storage.upload_session WHERE id=? AND job_id=?",upload,job).get("result_code"));
+            var published=documents.publish(staff,Sql.map("folderId",folder.toString(),"uploadSessionId",upload.toString(),
+                "name","内部采购.pdf"),UUID.randomUUID(),UUID.randomUUID());
+            UUID document=(UUID)published.get("id");
+            UUID version=(UUID)documents.detail(staff,document).get("currentVersionId");
+            assertEquals(version,lifecycle.download(staff,document,version).get("version_id"));
+            assertEquals(0,db.count("SELECT count(*) FROM drive.resource_grant WHERE subject_id=?",staff.userId()));
+        } finally {
+            configureDriveFileProcessing(scannerGroup,true,false);
+        }
+    }
+
+    /** 授权修复走 IT 的正常再验证和保存命令，避免直接改服务表跳过恢复逻辑。 */
+    private void configureDriveScanner(UUID binding,List<UUID> permitted) {
+        var prior=serviceAdministration.get(admin,binding);
+        var body=Sql.map("name","公盘检测范围验收","departmentIds",permitted.stream().map(UUID::toString).toList(),
+            "status","ACTIVE","validUntil",Instant.now().plus(Duration.ofDays(40)).toString(),
+            "identityVersion",prior.get("identityVersion"),"reason","隔离验证公盘文件检测范围");
+        var ctx=context(admin,"SERVICE_BINDING",binding,"CONFIGURE_SERVICE",((Number)prior.get("rowVersion")).intValue());
+        commands.run(ctx,body,"SERVICE_BINDING",binding,"CONFIGURE_SERVICE",()->serviceAdministration.authorize(admin),
+            ()->serviceAdministration.save(ctx,binding,body),id->serviceAdministration.get(admin,id));
     }
 
     /** 本部门普通员工可完成上传和发布，祖先拒绝、跨部门和共享分区仍按对象校验。 */
@@ -188,6 +250,83 @@ class DriveLifecycleIntegrationTest {
         assertEquals(false,documents.documents(staff,query).get("folderCanUpload"));
         assertEquals(403,assertThrows(ApiFault.class,()->upload(staff,content)).status);
     }
+    /** 仅在本部门发布成功时建目录；实测跨目录同名、逐份交付、下载撤权及待处理恢复。 */
+    @Test void directoryUploadAndBatchDownloadRespectEmployeeAccess() throws Exception {
+        byte[] pdf=Files.readAllBytes(Path.of(System.getenv("IMS_DRIVE_TEST_PDF")));
+        assertEquals(403,assertThrows(ApiFault.class,()->queueUpload(leader,"协议.pdf","application/pdf",pdf,"不能在共享区建目录")).status);
+        folder=(UUID)access.folder(context(admin,"DRIVE_COLLECTION",ApiController.COLLECTION,"CREATE_FOLDER",null),
+            Sql.map("zone","DEPARTMENT_INTERNAL","departmentId",department,"name","内部文件夹验收"+department)).get("id");
+        for(String invalid:List.of("../文件","/文件","甲//乙","甲\\乙","甲/..","甲/．","名".repeat(129)))
+            assertEquals(400,assertThrows(ApiFault.class,()->queueUpload(staff,"协议.pdf","application/pdf",pdf,invalid)).status);
+
+        List<UUID> versions=new ArrayList<>(), files=new ArrayList<>();
+        for(String path:List.of("合同/一月","合同/二月")) {
+            var queued=queueUpload(staff,"协议.pdf","application/pdf",pdf,path);
+            UUID job=(UUID)queued.get("jobId"),upload=(UUID)queued.get("uploadId");
+            assertEquals(List.of(),uploads.driveProgress(leader,List.of(upload)));
+            assertEquals(job,uploads.driveProgress(staff,List.of(upload)).getFirst().get("jobId"));
+            assembly.assemble(staff,job,UUID.randomUUID());
+            inspection.inspect(staff,job,UUID.randomUUID());
+            assertEquals("SUCCEEDED",uploads.driveProgress(staff,List.of(upload)).getFirst().get("state"));
+            assertTrue(uploads.drivePending(staff,1).get("items").toString().contains(path));
+            if(files.isEmpty())assertEquals(0,db.count("SELECT count(*) FROM drive.folder WHERE parent_id=?",folder));
+            var publish=Sql.map("folderId",folder,"uploadSessionId",upload,"name","协议.pdf");
+            var result=documents.publish(staff,publish,upload,UUID.randomUUID());
+            assertEquals(result.get("id"),documents.publish(staff,publish,upload,UUID.randomUUID()).get("id"));
+            UUID target=(UUID)result.get("folderId");
+            assertEquals("合同",db.required("SELECT p.name FROM drive.folder c JOIN drive.folder p ON p.id=c.parent_id WHERE c.id=? AND p.parent_id=?",target,folder).get("name"));
+            assertEquals(403,assertThrows(ApiFault.class,()->policy.requireFolder(staff,target,"FOLDER_MANAGE")).status);
+            assertEquals(403,assertThrows(ApiFault.class,()->policy.requireDocument(staff,(UUID)result.get("id"),"DELETE")).status);
+            assertEquals(false,result.get("canGrant"));
+            versions.add((UUID)result.get("currentVersionId")); files.add((UUID)result.get("id"));
+        }
+        assertEquals(1,db.count("SELECT count(*) FROM drive.folder WHERE parent_id=?",folder));
+        var out=new ByteArrayOutputStream();
+        UUID request=UUID.randomUUID();
+        new TransactionTemplate(manager).executeWithoutResult(tx -> {
+            db.update("""
+                INSERT INTO ops.security_signal(id,user_id,kind,file_id,request_id)
+                SELECT gen_random_uuid(),?,'BULK_DOWNLOAD',gen_random_uuid(),gen_random_uuid() FROM generate_series(1,49)
+                """,staff.userId());
+            assertEquals(1,lifecycle.batchFiles(staff,List.of(versions.getFirst())).size());
+            assertEquals(429,assertThrows(ApiFault.class,()->lifecycle.batchFiles(staff,versions)).status);
+            tx.setRollbackOnly();
+        });
+        lifecycle.streamBatch(staff,lifecycle.batchFiles(staff,versions),out,request);
+        try(var zip=new ZipInputStream(new ByteArrayInputStream(out.toByteArray()))) {
+            for(String entry:List.of("协议.pdf","协议 (2).pdf")) {
+                assertEquals(entry,zip.getNextEntry().getName());
+                assertArrayEquals(pdf,zip.readAllBytes());
+            }
+            assertNull(zip.getNextEntry());
+        }
+        assertEquals(2,db.count("SELECT count(*) FROM ops.audit_event WHERE request_id=? AND action='DOWNLOAD_DELIVERED'",request));
+        assertEquals(400,assertThrows(ApiFault.class,()->lifecycle.batchFiles(staff,List.of(versions.getFirst(),versions.getFirst()))).status);
+        assertEquals(403,assertThrows(ApiFault.class,()->lifecycle.batchFiles(staff,List.of(versions.getFirst(),UUID.randomUUID()))).status);
+        db.update("INSERT INTO drive.resource_grant(id,subject_id,resource_type,resource_id,action,effect,delegation_id,granted_by) VALUES(?,?,'DOCUMENT',?,'DOWNLOAD','DENY',?,?)",
+            UUID.randomUUID(),staff.userId(),files.getLast(),delegation,leader.userId());
+        assertEquals(403,assertThrows(ApiFault.class,()->lifecycle.batchFiles(staff,versions)).status);
+        assertEquals(1,lifecycle.batchFiles(staff,List.of(versions.getFirst())).size());
+    }
+
+    /** 上传之后、发布之前给某层设置禁止，不能在其下继续补目录。 */
+    @Test void directoryUploadRechecksDeniedSubfolderBeforePublication() throws Exception {
+        folder=(UUID)access.folder(context(admin,"DRIVE_COLLECTION",ApiController.COLLECTION,"CREATE_FOLDER",null),
+            Sql.map("zone","DEPARTMENT_INTERNAL","departmentId",department,"name","内部权限验收"+department)).get("id");
+        byte[] pdf=Files.readAllBytes(Path.of(System.getenv("IMS_DRIVE_TEST_PDF")));
+        var queued=queueUpload(staff,"单据.pdf","application/pdf",pdf,"原料/入库");
+        UUID job=(UUID)queued.get("jobId"),upload=(UUID)queued.get("uploadId"),child=UUID.randomUUID();
+        assembly.assemble(staff,job,UUID.randomUUID());
+        inspection.inspect(staff,job,UUID.randomUUID());
+        db.update("INSERT INTO drive.folder(id,parent_id,zone,department_id,folder_level,name,name_key) VALUES(?,?,'DEPARTMENT_INTERNAL',?,'CHILD','原料','原料')",child,folder,department);
+        db.update("INSERT INTO drive.resource_grant(id,subject_id,resource_type,resource_id,action,effect,delegation_id,granted_by) VALUES(?,?,'FOLDER',?,'UPLOAD','DENY',?,?)",
+            UUID.randomUUID(),staff.userId(),child,delegation,leader.userId());
+        var body=Sql.map("folderId",folder,"uploadSessionId",upload,"name","单据.pdf");
+        assertEquals(403,assertThrows(ApiFault.class,()->documents.publish(staff,body,upload,UUID.randomUUID())).status);
+        assertEquals(403,assertThrows(ApiFault.class,()->queueUpload(staff,"单据.pdf","application/pdf",pdf,"原料/入库")).status);
+        assertEquals(0,db.count("SELECT count(*) FROM drive.folder WHERE parent_id=?",child));
+    }
+
     /** 同操作号不会重复增加版本，异参重用和并发旧版本不能覆盖现有文档。 */
     @Test void renameUsesExpectedVersionAndStableOperation() throws Exception {
         UUID doc=published();var ctx=context(leader,"DRIVE_DOCUMENT",doc,"EDIT",1);var body=Sql.map("name","已更名.pdf","reason","验收重命名");

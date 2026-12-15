@@ -18,7 +18,7 @@ public class FileJobWorker {
     public FileJobWorker(Sql db,IdentityService identity,UploadAssembly assembly,FileInspectionService inspection,ControlledReadService reading,ObjectProvider<FileDomainJobs> domains) { this.db=db;this.identity=identity;this.assembly=assembly;this.inspection=inspection;this.reading=reading;this.domains=domains; }
     /** 每轮最多处理两件；行锁和租约负责多实例竞争，不在内存无限堆积。 */
     @org.springframework.beans.factory.annotation.Autowired private org.springframework.core.env.Environment environment;
-    @Scheduled(fixedDelayString="${platform.file-worker.delay-ms:3000}")
+    @Scheduled(fixedDelayString="${platform.file-worker.delay-ms:500}")
     public void tick() {
         run("job_type IN ('FILE_ASSEMBLY_CHECK','FILE_CHECK','ARCHIVE_PREVIEW','ARCHIVE_EXPORT')",2);
     }
@@ -29,13 +29,19 @@ public class FileJobWorker {
     }
     private void run(String jobFilter,int limit) {
         if(!environment.getProperty(DeploymentSettings.FILE_WORKER_ENABLED,Boolean.class,false))return;
-        for(var job:db.rows("SELECT id,job_type,requester_session_id FROM ops.job WHERE "+jobFilter
+        for(var job:db.rows("SELECT id,job_type,module,requester_session_id FROM ops.job WHERE "+jobFilter
             +" AND (state='PENDING' OR (state='RUNNING' AND lease_until<CURRENT_TIMESTAMP)) AND requester_session_id IS NOT NULL"
-            +" AND (next_run_at IS NULL OR next_run_at<=CURRENT_TIMESTAMP) ORDER BY id LIMIT ?",limit)) {
+            +" AND (next_run_at IS NULL OR next_run_at<=CURRENT_TIMESTAMP) ORDER BY pending_since,id LIMIT ?",limit)) {
             UUID request=UUID.randomUUID();
             try {
                 Actor actor=identity.background((UUID)job.get("requester_session_id"));
-                if(job.get("job_type").equals("FILE_ASSEMBLY_CHECK")) assembly.assemble(actor,(UUID)job.get("id"),request);
+                if(job.get("job_type").equals("FILE_ASSEMBLY_CHECK")) {
+                    UUID jobId=(UUID)job.get("id");
+                    assembly.assemble(actor,jobId,request);
+                    // 合并事务已提交，公盘可立即用同一任务再领取检测租约，崩溃时仍由下一轮接管。
+                    if("DRIVE".equals(job.get("module")) && environment.getProperty(DeploymentSettings.FILE_WORKER_ENABLED,Boolean.class,false))
+                        inspection.inspect(identity.background((UUID)job.get("requester_session_id")),jobId,request);
+                }
                 else if(job.get("job_type").equals("FILE_CHECK")) inspection.inspect(actor,(UUID)job.get("id"),request);
                 else if(job.get("job_type").equals("PREVIEW_METADATA")) reading.prepare(actor,(UUID)job.get("id"),request);
                 else {var handlers=domains.orderedStream().filter(handler->handler.jobType().equals(job.get("job_type"))).toList();if(handlers.size()!=1) throw SystemFailure.JOB_HANDLER_UNAVAILABLE.fault();handlers.getFirst().process(actor,(UUID)job.get("id"),request);}
