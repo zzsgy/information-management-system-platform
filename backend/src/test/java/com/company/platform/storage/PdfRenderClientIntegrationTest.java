@@ -1,6 +1,13 @@
 package com.company.platform.storage;
 
 import com.company.platform.*;
+import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.pdmodel.PDPage;
+import org.apache.pdfbox.pdmodel.PDPageContentStream;
+import org.apache.pdfbox.pdmodel.common.PDRectangle;
+import org.apache.pdfbox.pdmodel.graphics.image.JPEGFactory;
+import java.awt.Color;
+import java.awt.image.BufferedImage;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.junit.jupiter.api.io.TempDir;
@@ -27,6 +34,37 @@ class PdfRenderClientIntegrationTest {
         assertThrows(ApiFault.class,()->client.renderImagePage(sample,sha,2));
         Files.write(sample,new byte[]{1},StandardOpenOption.APPEND);assertThrows(ApiFault.class,()->client.renderImagePage(sample,sha,1));
     }
+    /** 模拟约 600 DPI 的整页彩色扫描件，在真实工作器堆上限下核对 120 DPI 预览及图像内容。 */
+    @Test void rendersHighResolutionColorScanWithinWorkerHeap() throws Exception {
+        Path source=temporary.resolve("整页彩色扫描.pdf");
+        try(PDDocument document=new PDDocument()) {
+            PDPage page=new PDPage(new PDRectangle(600,840));
+            document.addPage(page);
+            BufferedImage scan=new BufferedImage(5000,7000,BufferedImage.TYPE_3BYTE_BGR);
+            var graphics=scan.createGraphics();
+            try {
+                graphics.setColor(Color.WHITE);
+                graphics.fillRect(0,0,5000,7000);
+                graphics.setColor(Color.BLUE);
+                graphics.fillRect(500,500,1000,1000);
+            } finally { graphics.dispose(); }
+            try(var content=new PDPageContentStream(document,page)) {
+                content.drawImage(JPEGFactory.createFromImage(document,scan),0,0,600,840);
+            }
+            document.save(source.toFile());
+        }
+        String sha=HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(source)));
+        var client=new PdfRenderClient(Path.of(System.getenv("JAVA_HOME"),"bin","java.exe"),
+            Path.of(System.getenv("IMS_RENDERER_TEST_JAR")),temporary,Duration.ofSeconds(30));
+        assertEquals(1,client.pageCount(source,sha));
+        var preview=ImageIO.read(new ByteArrayInputStream(client.renderPage(source,sha,1,120)));
+        assertEquals(1000,preview.getWidth());
+        assertEquals(1400,preview.getHeight());
+        var mark=new Color(preview.getRGB(200,200));
+        assertTrue(mark.getBlue()>230 && mark.getRed()<25 && mark.getGreen()<25);
+        assertEquals(Color.WHITE.getRGB(),preview.getRGB(800,1200));
+    }
+
     /** 不向测试日志输出文件路径或文档正文。 */
     @Test void rendersIsolatedPageWithPerUserWatermarkAndRejectsBadDigest() throws Exception {
         Path fixture=Path.of(System.getenv("IMS_RENDERER_TEST_PDF")), worker=Path.of(System.getenv("IMS_RENDERER_TEST_JAR"));

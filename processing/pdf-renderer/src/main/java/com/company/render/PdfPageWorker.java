@@ -43,6 +43,8 @@ public final class PdfPageWorker {
             double width=box.getWidth()*dpi/72.0,height=box.getHeight()*dpi/72.0;
             if(!Double.isFinite(width) || !Double.isFinite(height) || width<=0 || height<=0 || width>10000 || height>10000 || Math.ceil(width)*Math.ceil(height)>MAX_PIXELS) throw new IOException("PDF 页面像素超过限制");
             PDFRenderer renderer=new PDFRenderer(document);
+            // 整页彩色扫描图可能远大于预览尺寸。解码时按目标尺寸采样，避免原图和颜色转换副本挤满工作器堆。
+            renderer.setSubsamplingAllowed(true);
             return renderer.renderImageWithDPI(page-1,dpi,ImageType.RGB);
         }
     }

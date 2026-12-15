@@ -19,7 +19,7 @@
 
 1. 依次执行 `npm ci`、`npm test`、`npm run build:platform`。网页入口是 `web/dist-platform/platform.html`。
 2. 构建 Windows 待办助手，执行 Maven 的 `-Pplatform clean verify`。平台包为 `backend/target-platform/archive-service-0.1.0.jar`，内含网页和待办助手下载资源。Maven 日志中的跳过项要单独检查。
-3. 单独构建 PDF 渲染程序 `processing/pdf-renderer/target/pdf-page-worker-0.1.0.jar`。需要预览时，核对服务账号可读取的实际程序路径与版本。
+3. PDF 预览程序独立于平台主包。将 `processing/pdf-renderer/target/pdf-page-worker-0.1.0.jar` 和同级的 `lib/` 完整放入服务器的新目录，确认服务账号可读。只替换平台主包不会更新另外配置的 PDF 预览程序。按[阅读与导出配置](service-configuration.md#更新-pdf-预览程序)切换和验收。
 
 开发机已有独立数据库、私有配置和证书后，在设置好 `JAVA_HOME` 的 PowerShell 7 终端启动。示例路径需改为该实例的实际配置文件。
 
