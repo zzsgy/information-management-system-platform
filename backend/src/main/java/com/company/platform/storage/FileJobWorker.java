@@ -23,7 +23,7 @@ public class FileJobWorker {
         run("job_type IN ('FILE_ASSEMBLY_CHECK','FILE_CHECK','ARCHIVE_PREVIEW','ARCHIVE_EXPORT')",2);
     }
     /** 公盘阅读单独领取，上传合并和文件检测繁忙时也能及时开始预览。 */
-    @Scheduled(fixedDelayString="${platform.file-worker.preview-delay-ms:500}")
+    @Scheduled(fixedDelayString="${platform.file-worker.preview-delay-ms:150}")
     public void previewTick() {
         run("job_type='PREVIEW_METADATA'",1);
     }

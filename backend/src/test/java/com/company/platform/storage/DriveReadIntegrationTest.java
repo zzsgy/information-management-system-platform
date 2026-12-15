@@ -48,6 +48,7 @@ class DriveReadIntegrationTest {
     @Autowired FileInspectionService inspection;@Autowired DriveDocumentService documents;@Autowired ControlledReadService reading;
     @Autowired DriveAccessService access;@Autowired DriveFilePolicy policy;@Autowired PlatformTransactionManager manager;
     @Autowired ConfigurableEnvironment environment;
+    @Autowired ReadingRuntime runtime;
     @Autowired OfficeGateway office;
     @Autowired DeploymentDiagnostics diagnostics;
     /** 每项测试创建独立部门、员工、委托、对象和阅读会话，不回收历史测试数据。 */
@@ -102,6 +103,25 @@ class DriveReadIntegrationTest {
     }
     private UUID published() throws Exception {UUID upload=upload(leader,Files.readAllBytes(Path.of(System.getenv("IMS_DRIVE_TEST_PDF"))));return (UUID)documents.publish(leader,Sql.map("folderId",folder.toString(),"uploadSessionId",upload.toString(),"name","已发布验收.pdf"),UUID.randomUUID(),UUID.randomUUID()).get("id");}
     private UUID preview(Actor actor,UUID document) {UUID job=(UUID)reading.create(actor,document,Map.of(),UUID.randomUUID(),UUID.randomUUID()).get("jobId");reading.prepare(actor,job,UUID.randomUUID());return Inputs.uuid(db.required("SELECT business_ref FROM ops.job WHERE id=?",job).get("business_ref"));}
+
+    /** 快速跳页占满进程名额时，新打开的 PDF 保持排队，名额释放后沿用原任务。 */
+    @Test void busyRendererDoesNotFailNewPreview() throws Exception {
+        UUID doc=published();
+        UUID job=(UUID)reading.create(staff,doc,Map.of(),UUID.randomUUID(),UUID.randomUUID()).get("jobId");
+        runtime.withClient(first->runtime.withClient(second->{
+            reading.prepare(staff,job,UUID.randomUUID());
+            return null;
+        }));
+        var pending=db.required("SELECT state,lease_owner,business_ref FROM ops.job WHERE id=?",job);
+        assertEquals("PENDING",pending.get("state"));
+        assertNull(pending.get("lease_owner"));
+        UUID preview=Inputs.uuid(pending.get("business_ref"));
+        assertEquals("PREVIEW_NOT_READY",assertThrows(ApiFault.class,()->reading.page(staff,preview,1,UUID.randomUUID())).code);
+        assertEquals(0,db.count("SELECT count(*) FROM ops.audit_event WHERE resource_id=? AND action='PAGE_AUTHORIZED'",preview));
+        reading.prepare(staff,job,UUID.randomUUID());
+        assertEquals("READY",reading.manifest(staff,preview).get("state"));
+        assertTrue(reading.page(staff,preview,1,UUID.randomUUID()).length>0);
+    }
 
     /** 实际扫描、正式发布、隔离PDF页数与PNG交付贯通，原件保持原摘要。 */
     @Test void cleanFilePublishesAndDeliversOnlyAuthorizedPng() throws Exception {

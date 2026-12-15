@@ -7,6 +7,7 @@ import java.security.*;
 import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.function.Supplier;
 
 /** 独立PDF子进程边界；仅领域受控阅读服务可调用，内部路径不进入HTTP响应。 */
 public final class PdfRenderClient {
@@ -28,15 +29,23 @@ public final class PdfRenderClient {
     public byte[] renderPage(Path source,String expectedHash,int page,int dpi) { return execute(source,expectedHash,List.of(Integer.toString(page),Integer.toString(dpi)),MAX_PAGE_BYTES); }
     /** 页数由同一隔离进程核验，禁止在主服务解析不可信PDF结构。 */
     public int pageCount(Path source,String expectedHash) {
-        byte[] output=execute(source,expectedHash,List.of("info"),4096);
+        return parsePageCount(execute(source,expectedHash,List.of("info"),4096));
+    }
+    /** 公盘由存储服务在解析前后独立复核两份原件，避免再读两遍主文件。 */
+    int drivePageCount(Supplier<Path> verifiedSource, boolean image) {
+        return parsePageCount(execute(verifiedSource,List.of(image ? "image-info" : "info"),4096));
+    }
+    byte[] drivePage(Supplier<Path> verifiedSource, boolean image, int page) {
+        String number=Integer.toString(page);
+        return execute(verifiedSource,image ? List.of("image-page",number) : List.of(number,"120"),MAX_PAGE_BYTES);
+    }
+    private int parsePageCount(byte[] output) {
         try { var data=Crypto.JSON.readValue(output,Map.class); return Inputs.integer(data.get("pageCount"),0,1,10000); }
         catch(RuntimeException e) { throw SystemFailure.RENDER_OUTPUT_INVALID.fault(e); }
     }
     /** 图片也在同一受限进程解析；TIFF多页保留页序，输出不携带原图元数据。 */
     public int imagePageCount(Path source,String expectedHash) {
-        byte[] output=execute(source,expectedHash,List.of("image-info"),4096);
-        try {var data=Crypto.JSON.readValue(output,Map.class);return Inputs.integer(data.get("pageCount"),0,1,10000);}
-        catch(RuntimeException failure) {throw SystemFailure.RENDER_OUTPUT_INVALID.fault(failure);}
+        return parsePageCount(execute(source,expectedHash,List.of("image-info"),4096));
     }
     public byte[] renderImagePage(Path source,String expectedHash,int page) {return execute(source,expectedHash,List.of("image-page",Integer.toString(page)),MAX_PAGE_BYTES);}
     /** 导出计划只写入服务私有目录；最多128MiB输出，失败不返回部分PDF。 */
@@ -49,16 +58,36 @@ public final class PdfRenderClient {
     /** 固定源摘要、受限进程与输出上限的公共执行边界。 */
     private byte[] execute(Path source,String expectedHash,List<String> arguments,int outputLimit) {
         UploadRules.sha(expectedHash);
+        validateSource(source);
+        Runnable verify=()->{
+            if(!Crypto.equal(fileHash(source),expectedHash)) throw SystemFailure.STORAGE_INTEGRITY_FAILED.fault();
+        };
+        verify.run();
+        return executeChecked(source,verify,arguments,outputLimit);
+    }
+    private void validateSource(Path source) {
         if(!source.isAbsolute() || !Files.isRegularFile(source,LinkOption.NOFOLLOW_LINKS)) throw SystemFailure.STORAGE_UNAVAILABLE.fault();
         if(!Files.isRegularFile(java,LinkOption.NOFOLLOW_LINKS) || !Files.isRegularFile(worker,LinkOption.NOFOLLOW_LINKS) || !Files.isDirectory(privateTemp,LinkOption.NOFOLLOW_LINKS)) throw SystemFailure.READING_RUNTIME_UNAVAILABLE.fault();
         try { if(Files.size(source)>1073741824L) throw new ApiFault(413,"FILE_TOO_LARGE","文档超过解析大小上限，请减少文件大小后重试"); } catch(IOException error) { throw SystemFailure.RENDER_FAILED.fault(error); }
         for(Path node=source;node!=null;node=node.getParent()) if(Files.isSymbolicLink(node)) throw SystemFailure.READING_RUNTIME_UNAVAILABLE.fault();
         for(Path trusted:List.of(java,worker,privateTemp)) for(Path node=trusted;node!=null;node=node.getParent()) if(Files.isSymbolicLink(node)) throw SystemFailure.READING_RUNTIME_UNAVAILABLE.fault();
-        if(!Crypto.equal(fileHash(source),expectedHash)) throw SystemFailure.STORAGE_INTEGRITY_FAILED.fault();
+    }
+    /** 校验器每次都重新读取文件。解析期间任一副本损坏或路径变化时丢弃输出。 */
+    private byte[] execute(Supplier<Path> verifiedSource,List<String> arguments,int outputLimit) {
+        Path source=verifiedSource.get();
+        validateSource(source);
+        return executeChecked(source,()->{
+            if(!source.equals(verifiedSource.get())) throw SystemFailure.STORAGE_INTEGRITY_FAILED.fault();
+        },arguments,outputLimit);
+    }
+    private byte[] executeChecked(Path source,Runnable recheck,List<String> arguments,int outputLimit) {
         Process process=null; ExecutorService reader=Executors.newSingleThreadExecutor();
         try {
             // 参数直接传递给操作系统，不经过 shell；子进程堆和运行时间有独立上限。
-            List<String> command=new ArrayList<>(List.of(java.toString(),"-Xmx256m","-Djava.awt.headless=true","-Djava.io.tmpdir="+privateTemp,"-jar",worker.toString(),source.toString()));
+            List<String> command=new ArrayList<>(List.of(java.toString(),"-Xmx256m"));
+            // 单页进程很快退出，减少启动阶段的编译开销。长时间运行的导出保留完整 JIT 优化。
+            if(!arguments.getFirst().equals("export")) command.add("-XX:TieredStopAtLevel=1");
+            command.addAll(List.of("-Djava.awt.headless=true","-Djava.io.tmpdir="+privateTemp,"-jar",worker.toString(),source.toString()));
             command.addAll(arguments);
             ProcessBuilder builder=new ProcessBuilder(command)
                 .directory(privateTemp.toFile()).redirectError(ProcessBuilder.Redirect.DISCARD);
@@ -76,7 +105,7 @@ public final class PdfRenderClient {
             if(!process.waitFor(deadline.toMillis(),TimeUnit.MILLISECONDS)) throw SystemFailure.RENDER_TIMEOUT.fault();
             if(process.exitValue()!=0) throw SystemFailure.RENDER_FAILED.fault();
             byte[] png=result.get(1,TimeUnit.SECONDS);
-            if(!Crypto.equal(fileHash(source),expectedHash)) throw SystemFailure.STORAGE_INTEGRITY_FAILED.fault();
+            recheck.run();
             return png;
         } catch(ApiFault fault) { throw fault; }
         catch(InterruptedException error) { Thread.currentThread().interrupt(); throw SystemFailure.RENDER_FAILED.fault(error); }

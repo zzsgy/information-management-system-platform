@@ -354,7 +354,7 @@ async function waitJob(id: string, current: number) {
 
     readingMessage.value = task.state === "RUNNING" ? "正在生成文档预览…" : "正在排队准备预览…";
     // 首次排队时间较短，快速确认就绪。长任务逐步降低查询频率。
-    const delay = attempt < 6 ? 300 : attempt < 20 ? 750 : 2000;
+    const delay = attempt < 4 ? 120 : attempt < 8 ? 300 : attempt < 20 ? 750 : 2000;
     await new Promise((resolve) => setTimeout(resolve, delay));
   }
   if (!alive || current !== readerGeneration) return null;
@@ -464,7 +464,7 @@ async function read(document: Document) {
   error.value = "";
   notice.value = "";
   try {
-    const task = await api<{ jobId: string; previewId?: string }>(
+    const task = await api<{ jobId: string; previewId?: string; preparingPreviewId?: string }>(
       `/drive/documents/${document.id}/previews`,
       {
         method: "POST",
@@ -472,6 +472,9 @@ async function read(document: Document) {
         body: JSON.stringify({ versionId: document.currentVersion.id }),
       },
     );
+    if (!alive || current !== readerGeneration) return;
+    if (task.preparingPreviewId)
+      preview.value = { previewId: task.preparingPreviewId, pageCount: 0, state: "PENDING" };
     const result = task.previewId ? { previewId: task.previewId } : await waitJob(task.jobId, current);
     if (
       current !== readerGeneration ||
@@ -853,9 +856,10 @@ onUnmounted(() => {
     :title="reading.name"
     :version="reading.currentVersion.versionNo"
     :page-count="preview?.pageCount || 0"
-    :page-path="`/drive/documents/${reading.id}/previews/${preview?.previewId}/pages`"
+    :page-path="preview ? `/drive/documents/${reading.id}/previews/${preview.previewId}/pages` : ''"
     :loading="readingBusy"
     :loading-message="readingMessage"
+    :prefetch-pages="reading.currentVersion.mediaType === 'application/pdf' ? 2 : 0"
     retry-page-errors
     @close="closeReader"
     @error="

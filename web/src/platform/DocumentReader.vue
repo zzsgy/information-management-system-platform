@@ -11,6 +11,7 @@ const props = defineProps<{
   loading: boolean;
   loadingMessage?: string;
   retryPageErrors?: boolean;
+  prefetchPages?: number;
 }>();
 const emit = defineEmits<{ close: []; error: [message: string] }>();
 const viewport = ref<HTMLElement>(),
@@ -27,49 +28,100 @@ const width = computed(() =>
     : (816 * Number(scale.value)) / 100,
 );
 const pages = new Map<number, HTMLElement>(),
-  nearby = new Set<number>(),
+  visible = new Set<number>(),
   controllers = new Map<number, AbortController>();
-const pending: number[] = [];
 let observer: IntersectionObserver,
   resize: ResizeObserver,
   active = true,
-  running = 0,
-  frame = 0;
+  frame = 0,
+  prefetchTimer = 0;
 let previousFocus: HTMLElement | null,
   previousOverflow = "";
 
-/** 按可见范围串行取页，给预览准备保留渲染名额；离开后释放正文。 */
-function drain() {
-  while (active && running < 1 && pending.length) {
-    // 先取当前阅读页，预取页让出网络和后台渲染名额。
-    const current = pending.indexOf(currentPage.value);
-    const number = current >= 0 ? pending.splice(current, 1)[0] : pending.shift()!;
-    if (!nearby.has(number) || images.value[number] || controllers.has(number))
-      continue;
-    delete pageErrors.value[number];
-    const controller = new AbortController();
-    controllers.set(number, controller);
-    running++;
-    void pageImage(`${props.pagePath}/${number}`, controller.signal)
-      .then((blob) => {
-        if (active && nearby.has(number) && !controller.signal.aborted)
-          images.value[number] = URL.createObjectURL(blob);
-      })
-      .catch((failure) => {
-        if (active && !controller.signal.aborted) {
-          const message = (failure as Error).message;
-          const retryable = failure instanceof ApiError &&
-            ["NETWORK_UNAVAILABLE", "READING_BUSY", "RENDER_TIMEOUT"].includes(failure.code);
-          if (props.retryPageErrors && retryable) pageErrors.value[number] = message;
-          else emit("error", message);
+/** 公盘只在阅读器打开期间保留视口前后各两页。档案沿用原来的可见范围。 */
+function inWindow(number: number) {
+  return visible.has(number) || (props.prefetchPages && Math.abs(currentPage.value - number) <= props.prefetchPages);
+}
+
+/** 忙碌通常是旧页仍在服务器渲染。仅当前可见页短暂退避，权限失败直接清屏。 */
+async function loadPage(number: number, preparing = false) {
+  const controller = new AbortController();
+  controllers.set(number, controller);
+  try {
+    for (let attempt = 0; active; attempt++) {
+      try {
+        const blob = await pageImage(`${props.pagePath}/${number}`, controller.signal);
+        if (active && inWindow(number)) images.value[number] = URL.createObjectURL(blob);
+        return;
+      } catch (failure) {
+        if (!active) return;
+        // 页数任务比第一页慢或没有空闲名额时，等清单就绪再走正常取页。
+        if (preparing && failure instanceof ApiError && failure.code === "PREVIEW_NOT_READY") return;
+        const retryable = failure instanceof ApiError && props.retryPageErrors &&
+          ["NETWORK_UNAVAILABLE", "READING_BUSY", "RENDER_TIMEOUT"].includes(failure.code);
+        if (!retryable) {
+          emit("error", (failure as Error).message);
+          return;
         }
-      })
-      .finally(() => {
-        controllers.delete(number);
-        running--;
-        drain();
-      });
+        if (!inWindow(number)) return;
+        if (failure.code === "READING_BUSY" && visible.has(number) && attempt < 3) {
+          await new Promise(resolve => setTimeout(resolve, 200 * (attempt + 1)));
+          if (!visible.has(number)) return;
+          continue;
+        }
+        pageErrors.value[number] = failure.message;
+        return;
+      }
+    }
+  } finally {
+    controllers.delete(number);
+    drain();
   }
+}
+
+function missing(number: number) {
+  return !images.value[number] && !controllers.has(number) && !pageErrors.value[number];
+}
+
+/** 取消 HTTP 并不能终止已启动的隔离进程。保留在途计数，只允许新阅读页越过一个旧请求。 */
+function drain() {
+  clearTimeout(prefetchTimer);
+  if (!active || !visible.size) return;
+  const current = currentPage.value;
+  if (visible.has(current) && missing(current) && controllers.size < (props.prefetchPages ? 2 : 1)) {
+    // 合并快速滚动经过的中间页，避免它们同时占满两个渲染名额。
+    if (props.prefetchPages && current > 1)
+      prefetchTimer = window.setTimeout(() => void loadPage(current), 80);
+    else void loadPage(current);
+    return;
+  }
+  if (controllers.size) return;
+  for (const number of visible) {
+    if (missing(number)) {
+      void loadPage(number);
+      return;
+    }
+  }
+  if (!props.prefetchPages || !images.value[current]) return;
+  // 阅读位置稳定后再顺序预取，快速跳页时不为途经的页面启动渲染。
+  for (let next = current + 1; next <= Math.min(props.pageCount, current + props.prefetchPages); next++) {
+    if (missing(next)) {
+      prefetchTimer = window.setTimeout(() => void loadPage(next), 140);
+      break;
+    }
+  }
+}
+
+function updateWindow() {
+  for (const number of Object.keys(images.value).map(Number)) {
+    if (inWindow(number)) continue;
+    URL.revokeObjectURL(images.value[number]);
+    delete images.value[number];
+  }
+  for (const number of Object.keys(pageErrors.value).map(Number)) {
+    if (!inWindow(number)) delete pageErrors.value[number];
+  }
+  drain();
 }
 function observePages() {
   if (!observer) return;
@@ -88,12 +140,17 @@ function updatePage() {
     const line =
       viewport.value.getBoundingClientRect().top +
       Math.min(200, viewport.value.clientHeight / 3);
-    let number = 1;
-    for (const [index, element] of pages) {
-      if (element.getBoundingClientRect().top > line) break;
-      number = index;
+    // 页框按文档顺序排列，长文档跳到末页时无需逐一读取前面数千个元素的布局。
+    let number = 1, end = props.pageCount;
+    while (number < end) {
+      const middle = Math.ceil((number + end) / 2);
+      if (pages.get(middle)!.getBoundingClientRect().top <= line) number = middle;
+      else end = middle - 1;
     }
-    currentPage.value = number;
+    if (currentPage.value !== number) {
+      currentPage.value = number;
+      updateWindow();
+    }
   });
 }
 /** 页码输入是唯一的数值入口；定位后仍可继续上下滚动。 */
@@ -109,6 +166,8 @@ function jump(event: Event) {
   input.value = String(number);
   pages.get(number)?.scrollIntoView({ block: "start" });
   currentPage.value = number;
+  clearTimeout(prefetchTimer);
+  if (visible.has(number)) updateWindow();
 }
 async function zoom(value: string) {
   const number = currentPage.value;
@@ -150,6 +209,10 @@ function keys(event: KeyboardEvent) {
     first?.focus();
   }
 }
+// 只有公盘原生 PDF 在准备期间提供了受控读页地址。清单就绪前不展示图像。
+watch(() => props.pagePath, path => {
+  if (path && props.loading && props.prefetchPages) void loadPage(1, true);
+});
 watch(
   () => props.pageCount,
   async () => {
@@ -167,20 +230,14 @@ onMounted(() => {
       for (const entry of entries) {
         const number = Number((entry.target as HTMLElement).dataset.page);
         if (entry.isIntersecting) {
-          nearby.add(number);
-          pending.push(number);
-        } else {
-          nearby.delete(number);
-          controllers.get(number)?.abort();
-          if (images.value[number]) {
-            URL.revokeObjectURL(images.value[number]);
-            delete images.value[number];
-          }
+          visible.add(number);
+          delete pageErrors.value[number];
         }
+        else visible.delete(number);
       }
-      drain();
+      updateWindow();
     },
-    { root: viewport.value, rootMargin: "600px 0px" },
+    { root: viewport.value, rootMargin: props.prefetchPages ? "0px" : "600px 0px" },
   );
   // 内容盒已经扣除桌面和窄屏各自的内边距，“适合宽度”直接使用正文可用空间。
   resize = new ResizeObserver(([entry]) => {
@@ -194,6 +251,7 @@ onUnmounted(() => {
   observer.disconnect();
   resize.disconnect();
   cancelAnimationFrame(frame);
+  clearTimeout(prefetchTimer);
   for (const controller of controllers.values()) controller.abort();
   for (const url of Object.values(images.value)) URL.revokeObjectURL(url);
   document.body.style.overflow = previousOverflow;
@@ -309,7 +367,7 @@ onUnmounted(() => {
           />
           <div v-else-if="pageErrors[number]" class="reader-page-loading reader-page-error" role="status">
             <span>{{ pageErrors[number] }}</span>
-            <button class="secondary" @click="pending.unshift(number); drain()">重试这一页</button>
+            <button class="secondary" @click="delete pageErrors[number]; drain()">重试这一页</button>
           </div>
           <span v-else class="reader-page-loading">第 {{ number }} 页 · 正在加载</span>
           <figcaption>{{ number }} / {{ pageCount }}</figcaption>
