@@ -13,7 +13,9 @@ public class DriveDocumentService {
     private final Sql db;private final IdentityService identity;private final DriveFilePolicy policy;private final StorageBoundaries boundaries;private final StorageFiles files;private final Audit audit;
     private final TransactionTemplate transaction;
     private final DriveUploadFolders driveFolders;
-    public DriveDocumentService(Sql db,IdentityService identity,DriveFilePolicy policy,StorageBoundaries boundaries,StorageFiles files,Audit audit,PlatformTransactionManager manager,DriveUploadFolders driveFolders) {
+    private final DrivePdfPages pdfPages;
+    public DriveDocumentService(Sql db,IdentityService identity,DriveFilePolicy policy,StorageBoundaries boundaries,StorageFiles files,Audit audit,PlatformTransactionManager manager,DriveUploadFolders driveFolders,DrivePdfPages pdfPages) {
+        this.pdfPages=pdfPages;
         this.db=db;this.identity=identity;this.policy=policy;this.boundaries=boundaries;this.files=files;this.audit=audit;this.transaction=new TransactionTemplate(manager);this.driveFolders=driveFolders;
     }
     /** 文件校验在事务外，发布前再核验原目录、当前上传权、干净对象和保护状态。 */
@@ -84,6 +86,7 @@ public class DriveDocumentService {
         parameters.add(actor.userId());
         parameters.add(actor.userId());
         var rows=db.rows(prefix+", listed AS (SELECT d.*,v.id AS version_id,v.version_no,o.media_type,o.byte_size,o.sha256"+where+" ORDER BY d.updated_at DESC,d.id LIMIT ? OFFSET ?) SELECT p.*,u.name AS uploaded_by_name,CASE WHEN drive.can_folder(?,p.folder_id,'VIEW') THEN f.name END AS folder_name,drive.can_document(?,p.id,'DOWNLOAD') AS can_download FROM listed p JOIN iam.user_account u ON u.id=p.uploaded_by JOIN drive.folder f ON f.id=p.folder_id ORDER BY p.updated_at DESC,p.id",parameters.toArray());
+        if(folder!=null) pdfPages.offer(rows);
         // 刷新文件列表时重取已打开目录的上传权，避免页面沿用委托变更前的判断。
         boolean folderCanUpload=folder!=null&&Boolean.TRUE.equals(db.required(
                 "SELECT drive.can_folder(?,?,'UPLOAD') AS allowed",actor.userId(),folder).get("allowed"));

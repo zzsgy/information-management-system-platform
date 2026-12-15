@@ -113,7 +113,13 @@ IT 在 `GET /admin/operations/service-configurations` 的 `departments[].pending
 
 文件预览从 `POST /drive/documents/{id}/previews` 建立会话，再按预览 ID 查询状态和分页内容。在线编辑走 `POST /drive/documents/{id}/edit-sessions`，出现待确认保存结果时查 `GET /drive/save-receipts`。文件与目录回收列表分别是 `GET /drive/recycle`、`GET /drive/recycle/folders`。恢复与永久删除是不同请求，操作前核对目标类型及 ID。
 
-新建公盘 PDF 预览时，若响应包含 `preparingPreviewId`，客户端可在轮询任务的同时请求该会话的 `pages/1`。服务端只在渲染有空余名额时提前处理，交付前要求会话已就绪且当前用户仍有查看权。收到 `PREVIEW_NOT_READY` 时，等待任务成功再正常取页。其他格式和其余页码仍按就绪清单加载。
+公盘 PDF 已有首页时，创建预览可直接返回 `SUCCEEDED` 和本人 `previewId`。若响应包含 `preparingPreviewId`，客户端可在轮询任务的同时请求该会话的 `pages/1`。交付前要求会话已就绪且当前用户仍有查看权。收到 `PREVIEW_NOT_READY` 时，等待任务成功再正常取页。
+
+`GET /drive/documents/{id}/previews/{previewId}/pages/{number}` 支持 `quality=normal|quick|thumb|hd`。默认返回标准 PNG，快速页和缩略图优先返回 JPEG，已有标准页但缺少小图时返回 PNG。缩略图缺页时返回 `PREVIEW_NOT_READY`。高清页由隔离处理程序按需生成。原件阅读仅向有下载权的用户提供入口，使用带版本号的下载接口和 HTTP Range。
+
+平台 IT 可通过 `GET /admin/operations/service-configurations/pdf-progress` 查看当前版本总量、完成量、页数、字节数、运行任务、等待重试数量和错误码。开关 `platform.reading.prebuild` 属于 `READING` 配置组，默认启用，沿用部署配置的保存授权和重新验证。
+
+公盘页图成功响应通过 `Server-Timing` 返回毫秒耗时。`access` 表示用户和文档核验，`verify` 表示原件校验，`render` 表示生成页面，复用页图时显示 `cached`，`delivery` 表示交付复核与回执。服务端处理达到 2 秒会按请求编号记录分段耗时，不含正文和路径。阅读器对等待达到 2 秒的当前 PDF 页在底部显示实际等待、接收和显示时间，浏览器能读取分段时一并标明其中较慢的服务端步骤。
 
 ## 4. 生产中心、经营大屏与岗位办理
 

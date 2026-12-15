@@ -52,12 +52,14 @@ public class DriveController {
     }
     /** 只有本人固定会话可取得页数和准备结果。 */
     @GetMapping("/documents/{documentId}/previews/{id}") public Map<String,Object> manifest(@PathVariable String documentId,@PathVariable String id,HttpServletRequest request) {return ok(manifestFor(actor(request),Inputs.uuid(documentId),Inputs.uuid(id)),request);}
-    /** 每页重新核权，返回受限PNG；无原PDF下载路由。 */
-    @GetMapping(value="/documents/{documentId}/previews/{id}/pages/{number}",produces="image/png")
-    public ResponseEntity<byte[]> page(@PathVariable String documentId,@PathVariable String id,@PathVariable String number,HttpServletRequest request) {
-        manifestFor(actor(request),Inputs.uuid(documentId),Inputs.uuid(id));
-        byte[] page=reading.page(actor(request),Inputs.uuid(id),Inputs.integer(number,0,1,10000),ApiController.requestId(request));
-        return ResponseEntity.ok().contentType(MediaType.IMAGE_PNG).cacheControl(CacheControl.noStore()).header("X-Content-Type-Options","nosniff").header("Content-Disposition","inline; filename=page.png").body(page);
+    /** 仅本人已授权会话可取固定版本页图，未准备的缩略图返回 409，不提供原件地址。 */
+    @GetMapping("/documents/{documentId}/previews/{id}/pages/{number}")
+    public ResponseEntity<byte[]> page(@PathVariable String documentId,@PathVariable String id,@PathVariable String number,
+            @RequestParam(defaultValue="normal") String quality,HttpServletRequest request) {
+        var page=reading.deliver(actor(request),Inputs.uuid(documentId),Inputs.uuid(id),Inputs.integer(number,0,1,10000),
+            ApiController.requestId(request),Inputs.choice(quality,"normal","thumb","quick","hd"));
+        return ResponseEntity.ok().contentType(page.jpeg()?MediaType.IMAGE_JPEG:MediaType.IMAGE_PNG).cacheControl(CacheControl.noStore()).header("X-Content-Type-Options","nosniff")
+            .header("Server-Timing",page.timing()).header("Content-Disposition","inline; filename=page."+(page.jpeg()?"jpg":"png")).body(page.image());
     }
     /** 路径中的文档也必须与预览固定来源一致，不能替换成无关文档标识。 */
     private Map<String,Object> manifestFor(Actor actor,UUID document,UUID preview) {var result=reading.manifest(actor,preview);if(!document.equals(result.get("documentId"))) throw ApiFault.hidden();return result;}

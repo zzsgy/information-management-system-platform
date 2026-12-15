@@ -1,6 +1,7 @@
 package com.company.platform.operations;
 
 import com.company.platform.*;
+import com.company.platform.storage.DrivePdfBuilder;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.web.bind.annotation.*;
 import java.util.*;
@@ -12,7 +13,15 @@ public class ServiceAdministrationController {
     private final ServiceAdministration service;
     private final Commands commands;
     private final DeploymentSettings deployment;
-    public ServiceAdministrationController(ServiceAdministration service,Commands commands,DeploymentSettings deployment){this.service=service;this.commands=commands;this.deployment=deployment;}
+    private final DrivePdfBuilder previews;
+    public ServiceAdministrationController(ServiceAdministration service,Commands commands,DeploymentSettings deployment,DrivePdfBuilder previews){
+        this.service=service;this.commands=commands;this.deployment=deployment;this.previews=previews;
+    }
+    /** 仅现任平台 IT 可读公盘预览总量，不返回其他部门的文件明细。 */
+    @GetMapping("/pdf-progress") public Object pdfProgress(HttpServletRequest request) {
+        service.authorize(actor(request));
+        return ok(previews.progress(),request);
+    }
     /** 仅IT可下载公开安装脚本；包内不含当前数据库密码、路径或任何密钥。 */
     @GetMapping("/deployment-agent.zip") public org.springframework.http.ResponseEntity<byte[]> agent(HttpServletRequest r)throws java.io.IOException {
         service.authorize(actor(r));var output=new java.io.ByteArrayOutputStream();

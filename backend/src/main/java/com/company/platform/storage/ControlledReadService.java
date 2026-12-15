@@ -15,7 +15,7 @@ import java.util.concurrent.Semaphore;
 public class ControlledReadService {
     /** 当前身份、领域授权及保护提供者，所有结果都只在本次请求内使用。 */
     private final Sql db; private final IdentityService identity; private final DriveFilePolicy policy; private final StorageBoundaries boundaries;
-    /** 原件仅在内部路径访问；页面在内存交付，不写公开目录或缓存。 */
+    /** 原件仅在内部路径访问，预生成的公盘页图只保存在服务私有目录。 */
     private final StorageFiles files; private final ReadingRuntime runtime; private final DeliveryReceipts receipts; private final Audit audit;
     private final OfficeConversions conversions;
     private final Environment environment;
@@ -26,7 +26,9 @@ public class ControlledReadService {
         "application/vnd.openxmlformats-officedocument.wordprocessingml.document","application/vnd.openxmlformats-officedocument.spreadsheetml.sheet","application/vnd.openxmlformats-officedocument.presentationml.presentation");
     /** 文件IO在短事务外执行，最多两个隔离渲染进程保护主服务资源。 */
     private final TransactionTemplate transaction;
-    public ControlledReadService(Sql db,IdentityService identity,DriveFilePolicy policy,StorageBoundaries boundaries,StorageFiles files,ReadingRuntime runtime,DeliveryReceipts receipts,Audit audit,OfficeConversions conversions,PlatformTransactionManager manager,Environment environment) {
+    private final DrivePdfPages pdfPages;
+    public ControlledReadService(Sql db,IdentityService identity,DriveFilePolicy policy,StorageBoundaries boundaries,StorageFiles files,ReadingRuntime runtime,DeliveryReceipts receipts,Audit audit,OfficeConversions conversions,PlatformTransactionManager manager,Environment environment,DrivePdfPages pdfPages) {
+        this.pdfPages=pdfPages;
         this.db=db;this.identity=identity;this.policy=policy;this.boundaries=boundaries;this.files=files;this.runtime=runtime;this.receipts=receipts;this.audit=audit;this.conversions=conversions;this.transaction=new TransactionTemplate(manager);this.environment=environment;
     }
     /** 固定已发布版本创建15分钟阅读会话；Office转换与图片解析都在后台，202不声称成功。 */
@@ -61,9 +63,20 @@ public class ControlledReadService {
             db.update("INSERT INTO ops.job(id,job_type,module,requester_id,business_ref,input_version,authorization_version,idempotency_key,state,requester_session_id) VALUES(?,'PREVIEW_METADATA','DRIVE',?,?,?,?,?,'PENDING',?)",job,actor.userId(),preview.toString(),1,actor.authVersion(),key,actor.sessionId());
             db.update("UPDATE storage.preview_session SET job_id=? WHERE id=?",job,preview);
             audit.event(actor.userId(),"DRIVE","DOCUMENT",document,"PREVIEW_REQUESTED","SUCCEEDED",request);
+            boolean pdf="application/pdf".equals(media);
+            boolean early=pdf && pdfPages.open(version);
+            // 预生成结果已绑定已检测的不可变版本，仍为每个员工独立建立会话和审计。
+            var built=pdf?db.one("""
+                SELECT b.page_count FROM drive.pdf_preview b JOIN drive.pdf_page p USING(version_id)
+                WHERE b.version_id=? AND b.source_sha=? AND p.page_no=1 AND b.last_error IS NULL
+                """,version,object.get("sha256")):null;
+            if(built!=null) {
+                db.update("UPDATE storage.preview_session SET state='READY',page_count=? WHERE id=?",built.get("page_count"),preview);
+                db.update("UPDATE ops.job SET state='SUCCEEDED' WHERE id=?",job);
+                audit.event(actor.userId(),"DRIVE","PREVIEW",preview,"PREVIEW_READY","SUCCEEDED",request);
+            }
             var result=task(db.required("SELECT * FROM ops.job WHERE id=?",job));
-            // 只给原生 PDF 建议提前请求第一页，页数任务仍须完成才能交付。
-            if("application/pdf".equals(media) && environment.getProperty(DeploymentSettings.FILE_WORKER_ENABLED,Boolean.class,false))
+            if(built==null && early && environment.getProperty(DeploymentSettings.FILE_WORKER_ENABLED,Boolean.class,false))
                 result.put("preparingPreviewId",preview);
             return result;
         });
@@ -86,8 +99,15 @@ public class ControlledReadService {
                 UUID rendered=conversions.previewPdf(actor,(UUID)fixed.get("document_id"),(UUID)fixed.get("version_id"),request);
                 fixed.put("render_object_id",rendered);
             }
-            int pages=runtime.withClient(renderer->renderer.drivePageCount(
-                ()->renderInput(fixed),IMAGE_MEDIA.contains(fixed.get("media_type"))));
+            var first=cached(fixed,1);
+            int pages;
+            if(first!=null) {
+                pdfPages.checkSource(fixed,first,1);
+                pages=first.count();
+            } else {
+                pages=runtime.withClient(renderer->renderer.drivePageCount(
+                    ()->renderInput(fixed),IMAGE_MEDIA.contains(fixed.get("media_type"))));
+            }
             transaction.executeWithoutResult(status->{
                 identity.lockActor(actor);bound(actor,preview,false);
                 if(db.update("UPDATE ops.job SET state='SUCCEEDED',lease_owner=NULL,lease_until=NULL,error_code=NULL WHERE id=? AND lease_owner=? AND state='RUNNING' AND lease_until>CURRENT_TIMESTAMP",jobId,lease)!=1) throw ApiFault.conflict("阅读任务租约失效");
@@ -108,9 +128,29 @@ public class ControlledReadService {
     public Map<String,Object> manifest(Actor actor,UUID preview) {
         var row=bound(actor,preview,false);return Sql.map("previewId",preview,"documentId",row.get("document_id"),"versionId",row.get("version_id"),"state",row.get("state"),"pageCount",row.get("page_count"),"expiresAt",row.get("expires_at"),"jobId",row.get("job_id"));
     }
+    /** 只有无水印的公盘原生 PDF 可复用渲染结果，图片和 Office 转换仍走原路径。 */
+    private DrivePdfPages.Page cached(Map<String,Object> fixed,int page) {
+        return "application/pdf".equals(fixed.get("media_type"))
+            ?pdfPages.get((UUID)fixed.get("version_id"),(String)fixed.get("sha256"),page):null;
+    }
+
+    /** 接口只返回本次耗时，计时不包含文件名、存储路径或用户标识。 */
+    record Delivery(byte[] image,String timing,boolean jpeg) { }
     /** 每次交付前再次锁定会话并重验业务权；渲染期间撤权、换版或坏副本都拒绝交付。 */
     public byte[] page(Actor actor,UUID preview,int page,UUID request) {
+        return deliver(actor,null,preview,page,request).image();
+    }
+
+    Delivery deliver(Actor actor,UUID document,UUID preview,int page,UUID request) {
+        return deliver(actor,document,preview,page,request,"normal");
+    }
+
+    /** 缩略图和快速预览与标准页共享逐页授权。高清仅在放大时按需渲染。 */
+    Delivery deliver(Actor actor,UUID document,UUID preview,int page,UUID request,String quality) {
+        long started=System.nanoTime();
         var fixed=bound(actor,preview,false);
+        if(document!=null && !document.equals(fixed.get("document_id"))) throw ApiFault.hidden();
+        long authorized=System.nanoTime();
         boolean preparing=!"READY".equals(fixed.get("state"));
         if(preparing) {
             if(page!=1 || !"PENDING".equals(fixed.get("state")) || !"application/pdf".equals(fixed.get("media_type"))
@@ -120,14 +160,52 @@ public class ControlledReadService {
             throw new ApiFault(416,"PAGE_OUT_OF_RANGE","页码超出范围");
         }
         try {
-            byte[] image=runtime.withClient(renderer->renderer.drivePage(
-                ()->renderInput(fixed),IMAGE_MEDIA.contains(fixed.get("media_type")),page));
-            transaction.executeWithoutResult(status->{
+            boolean pdf="application/pdf".equals(fixed.get("media_type"));
+            boolean hd=pdf && "hd".equals(quality);
+            var saved=hd?null:cached(fixed,page);
+            byte[] image;
+            boolean jpeg=false;
+            String stamp=null;
+            // 工作器同步调用同一输入校验两次，单独累计磁盘与摘要耗时。
+            var verification=new org.springframework.util.StopWatch();
+            if(saved!=null) {
+                verification.start();
+                pdfPages.checkSource(fixed,saved,page);
+                verification.stop();
+                byte[] small=switch(quality){
+                    case "thumb" -> saved.images().thumb();
+                    case "quick" -> saved.images().quick();
+                    default -> null;
+                };
+                jpeg=small!=null && small.length>0;
+                image=jpeg?small:saved.png();
+            } else {
+                if("thumb".equals(quality)) throw SystemFailure.PREVIEW_NOT_READY.fault();
+                if(pdf) stamp=files.get().pdfStamp((String)fixed.get("storage_key"),((Number)fixed.get("byte_size")).longValue());
+                image=runtime.withClient(renderer->renderer.drivePage(
+                    ()->{
+                        verification.start();
+                        Path input=renderInput(fixed);
+                        verification.stop();
+                        return input;
+                    },IMAGE_MEDIA.contains(fixed.get("media_type")),page,hd?150:120));
+            }
+            long rendered=System.nanoTime();
+            int pages=transaction.execute(status->{
                 identity.lockActor(actor);var current=bound(actor,preview,true);
                 UUID receipt=receipts.persist(actor,(UUID)current.get("object_id"),(UUID)current.get("version_id"),page,request);
                 audit.event(actor.userId(),"DRIVE","PREVIEW",preview,"PAGE_AUTHORIZED","SUCCEEDED",receipt);
+                return ((Number)current.get("page_count")).intValue();
             });
-            return image;
+            if(saved==null && pdf && !hd) pdfPages.remember(fixed,page,pages,stamp,image,request);
+            long done=System.nanoTime();
+            long verify=verification.getTotalTimeNanos();
+            String timing="access;dur="+(authorized-started)/1_000_000+", verify;dur="+verify/1_000_000
+                +", "+(saved==null?"render":"cached")+";dur="+(rendered-authorized-verify)/1_000_000
+                +", delivery;dur="+(done-rendered)/1_000_000;
+            if(done-started>=2_000_000_000L)
+                org.slf4j.LoggerFactory.getLogger(getClass()).warn("公盘读页较慢，请求 {}，分段耗时（毫秒） {}",request,timing);
+            return new Delivery(image,timing,jpeg);
         } finally { if(preparing) firstPage.release(); }
     }
     /** 任务查询复用同一授权，返回允许客户端跳转的受控预览标识。 */
@@ -149,7 +227,11 @@ public class ControlledReadService {
         if(ready && !"READY".equals(row.get("state"))) throw SystemFailure.PREVIEW_NOT_READY.fault();return row;
     }
     /** 仅内部受控存储产生可信路径，外部API不接受路径参数。 */
-    private Path source(Map<String,Object> row) { return files.get().verifiedPrimary((String)row.get("storage_key"),((Number)row.get("byte_size")).longValue(),(String)row.get("sha256")); }
+    private Path source(Map<String,Object> row) {
+        String key=(String)row.get("storage_key"),sha=(String)row.get("sha256");
+        long size=((Number)row.get("byte_size")).longValue();
+        return "application/pdf".equals(row.get("media_type"))?files.get().verifiedPdf(key,size,sha):files.get().verifiedPrimary(key,size,sha);
+    }
     /** 渲染前后均核验原件与派生 PDF 的双副本，不能用正常的派生文件掩盖原件损坏。 */
     private Path renderInput(Map<String,Object> row) {
         Path original=source(row);

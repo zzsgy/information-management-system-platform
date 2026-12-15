@@ -2,6 +2,8 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import Icon from "../preview/PlatformIcon.vue";
 import { ApiError, pageImage } from "./api";
+import PdfThumbnails from "./PdfThumbnails.vue";
+import type { openOriginal } from "./drivePdfSource";
 
 const props = defineProps<{
   title: string;
@@ -12,13 +14,26 @@ const props = defineProps<{
   loadingMessage?: string;
   retryPageErrors?: boolean;
   prefetchPages?: number;
+  /** 只有公盘可下载原件的当前版本才提供。 */
+  originalSource?: { url: string; size: number };
 }>();
 const emit = defineEmits<{ close: []; error: [message: string] }>();
 const viewport = ref<HTMLElement>(),
   closeButton = ref<HTMLButtonElement>();
+// 只在当前 PDF 页等待超过两秒时显示本地计时，便于区分页面排队、服务端和传输耗时。
+const showThumbnails = ref(false), direct = ref(false), switching = ref(false);
+let original: ReturnType<typeof openOriginal> | undefined;
+let direction = 1;
+let readingSince = performance.now();
+const slowPage = ref("");
 const currentPage = ref(1),
   scale = ref(window.matchMedia("(max-width: 760px)").matches ? "width" : "100"),
   viewportWidth = ref(1000);
+watch(currentPage, (next, previous) => {
+  direction = next < previous ? -1 : 1;
+  readingSince = performance.now();
+  slowPage.value = "";
+}, { flush: "sync" });
 const images = ref<Record<number, string>>({}),
   ratios = ref<Record<number, string>>({}),
   pageErrors = ref<Record<number, string>>({});
@@ -43,18 +58,83 @@ function inWindow(number: number) {
   return visible.has(number) || (props.prefetchPages && Math.abs(currentPage.value - number) <= props.prefetchPages);
 }
 
+const highResolution = computed(() => props.prefetchPages && width.value > 1020);
+function display(number: number, blob: Blob) {
+  const old = images.value[number];
+  images.value[number] = URL.createObjectURL(blob);
+  if (old) URL.revokeObjectURL(old);
+}
+
+/** 改变读取方式时释放旧页面，避免后台返回的旧图覆盖新模式。 */
+function reloadPages() {
+  clearTimeout(prefetchTimer);
+  for (const controller of controllers.values()) controller.abort();
+  for (const url of Object.values(images.value)) URL.revokeObjectURL(url);
+  images.value = {};
+  pageErrors.value = {};
+  drain();
+}
+async function toggleOriginal() {
+  switching.value = true;
+  try {
+    if (original) {
+      void original.close();
+      original = undefined;
+    } else if (props.originalSource) {
+      const module = await import("./drivePdfSource");
+      if (!active) return;
+      original = module.openOriginal(props.originalSource);
+    }
+    readingSince = performance.now();
+    slowPage.value = "";
+    direct.value = Boolean(original);
+    reloadPages();
+  } catch {
+    slowPage.value = "原件阅读加载失败，继续使用预览";
+  } finally { switching.value = false; }
+}
+watch(highResolution, () => {
+  if (active && !props.loading) {
+    readingSince = performance.now();
+    slowPage.value = "";
+    reloadPages();
+  }
+});
+
 /** 忙碌通常是旧页仍在服务器渲染。仅当前可见页短暂退避，权限失败直接清屏。 */
 async function loadPage(number: number, preparing = false) {
   const controller = new AbortController();
   controllers.set(number, controller);
   try {
-    for (let attempt = 0; active; attempt++) {
+    for (let attempt = 0; active && !controller.signal.aborted; attempt++) {
       try {
-        const blob = await pageImage(`${props.pagePath}/${number}`, controller.signal);
-        if (active && inWindow(number)) images.value[number] = URL.createObjectURL(blob);
+        const signal = controller.signal;
+        const url = `${props.pagePath}/${number}`;
+        const quick = props.prefetchPages && number === currentPage.value && !highResolution.value;
+        const query = highResolution.value ? "?quality=hd" : quick ? "?quality=quick" : "";
+        const blob = original
+          ? await original.render(number, highResolution.value ? 1800 : 1200, signal)
+          : await pageImage(url + query, signal);
+        if (!active || signal.aborted || !inWindow(number)) return;
+        display(number, blob);
+        // 快速图立即可读；停留后原位替换标准图，快速跳过的页面不再拉取大图。
+        if (blob.type === "image/jpeg") {
+          await new Promise(resolve => setTimeout(resolve, 150));
+          if (!active || signal.aborted || !inWindow(number)) return;
+          const full = await pageImage(url, signal);
+          if (active && !signal.aborted && inWindow(number)) display(number, full);
+        }
         return;
       } catch (failure) {
-        if (!active) return;
+        if (!active || controller.signal.aborted) return;
+        if (original) {
+          void original.close();
+          original = undefined;
+          direct.value = false;
+          reloadPages();
+          slowPage.value = "原件阅读不可用，已恢复受控预览";
+          return;
+        }
         // 页数任务比第一页慢或没有空闲名额时，等清单就绪再走正常取页。
         if (preparing && failure instanceof ApiError && failure.code === "PREVIEW_NOT_READY") return;
         const retryable = failure instanceof ApiError && props.retryPageErrors &&
@@ -104,7 +184,9 @@ function drain() {
   }
   if (!props.prefetchPages || !images.value[current]) return;
   // 阅读位置稳定后再顺序预取，快速跳页时不为途经的页面启动渲染。
-  for (let next = current + 1; next <= Math.min(props.pageCount, current + props.prefetchPages); next++) {
+  for (let step = 1; step <= props.prefetchPages; step++) {
+    const next = current + direction * step;
+    if (next < 1 || next > props.pageCount) break;
     if (missing(next)) {
       prefetchTimer = window.setTimeout(() => void loadPage(next), 140);
       break;
@@ -164,6 +246,9 @@ function jump(event: Event) {
     ),
   );
   input.value = String(number);
+  goToPage(number);
+}
+function goToPage(number: number) {
   pages.get(number)?.scrollIntoView({ block: "start" });
   currentPage.value = number;
   clearTimeout(prefetchTimer);
@@ -190,6 +275,25 @@ function stepZoom(direction: number) {
 function dimensions(event: Event, number: number) {
   const image = event.target as HTMLImageElement;
   ratios.value[number] = `${image.naturalWidth} / ${image.naturalHeight}`;
+  const now = performance.now();
+  if (!props.prefetchPages || currentPage.value !== number || now - readingSince < 2000) return;
+  const url = new URL(`/api/v1${props.pagePath}/${number}`, location.origin);
+  const entry = performance.getEntriesByType("resource").filter(row => row.name.split("?")[0] === url.href).at(-1) as PerformanceResourceTiming | undefined;
+  const seconds = (ms: number) => (ms / 1000).toFixed(1) + " 秒";
+  const parts = [`第 ${number} 页用时 ${seconds(now - readingSince)}`];
+  if (entry && entry.responseStart >= readingSince) {
+    const start = Math.max(readingSince, entry.startTime);
+    parts.push("取页前 " + seconds(start - readingSince));
+    const server: string[] = [];
+    const labels: Record<string, string> = { access: "授权", verify: "文件校验", render: "生成页面", delivery: "交付复核" };
+    for (const { name, duration } of entry.serverTiming ?? []) {
+      if (labels[name] && duration >= 200) server.push(labels[name] + " " + seconds(duration));
+    }
+    const detail = server.length ? "（其中" + server.join("，") + "）" : "";
+    parts.push("等待响应 " + seconds(entry.responseStart - start) + detail);
+    parts.push("接收与显示 " + seconds(now - entry.responseStart));
+  }
+  slowPage.value = parts.join(" · ");
 }
 function keys(event: KeyboardEvent) {
   if (event.key === "Escape") emit("close");
@@ -248,6 +352,7 @@ onMounted(() => {
 });
 onUnmounted(() => {
   active = false;
+  void original?.close();
   observer.disconnect();
   resize.disconnect();
   cancelAnimationFrame(frame);
@@ -282,7 +387,13 @@ onUnmounted(() => {
       </button>
     </header>
     <div class="reader-toolbar" aria-label="阅读工具栏">
-      <span class="reader-mode"><Icon name="file" :size="16" />连续阅读</span>
+      <button v-if="prefetchPages" class="reader-option" :aria-pressed="showThumbnails" :disabled="loading"
+        @click="showThumbnails = !showThumbnails">缩略图</button>
+      <span v-else class="reader-mode"><Icon name="file" :size="16" />连续阅读</span>
+      <button v-if="originalSource" class="reader-option" :disabled="loading || switching" :aria-pressed="direct"
+        title="使用下载权限分段读取原始 PDF，计入下载记录" @click="toggleOriginal">
+        {{ direct ? "返回预览" : "原件阅读" }}
+      </button>
       <div class="reader-position">
         <span>页码</span
         ><input
@@ -338,6 +449,9 @@ onUnmounted(() => {
         </button>
       </div>
     </div>
+    <div class="reader-body">
+    <PdfThumbnails v-if="showThumbnails && !loading" :path="pagePath" :current="currentPage"
+      :count="pageCount" @select="goToPage" @error="emit('error', $event)" />
     <main
       ref="viewport"
       class="reader-viewport"
@@ -374,8 +488,9 @@ onUnmounted(() => {
         </figure>
       </div>
     </main>
+    </div>
     <footer class="reader-status">
-      <span>上下滚动，连续浏览文档</span
+      <span>{{ slowPage || "上下滚动，连续浏览文档" }}</span
       ><span>{{
         pageCount ? `第 ${currentPage} 页，共 ${pageCount} 页` : "正在准备"
       }}</span>
@@ -505,7 +620,14 @@ onUnmounted(() => {
   opacity: 0.35;
   cursor: default;
 }
+.reader-body { flex: 1; min-height: 0; display: flex; }
+.reader-option {
+  border: 1px solid var(--line); background: var(--surface); color: var(--ink);
+  padding: 6px 12px; border-radius: 6px; cursor: pointer; font-size: 13px;
+}
+.reader-option[aria-pressed="true"] { background: var(--brand-soft); color: var(--brand); border-color: var(--brand); }
 .reader-viewport {
+  min-width: 0;
   flex: 1;
   min-height: 0;
   overflow: auto;

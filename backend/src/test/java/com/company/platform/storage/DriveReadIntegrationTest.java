@@ -49,6 +49,8 @@ class DriveReadIntegrationTest {
     @Autowired DriveAccessService access;@Autowired DriveFilePolicy policy;@Autowired PlatformTransactionManager manager;
     @Autowired ConfigurableEnvironment environment;
     @Autowired ReadingRuntime runtime;
+    @Autowired DrivePdfPages pdfPages;
+    @Autowired DrivePdfBuilder builder;
     @Autowired OfficeGateway office;
     @Autowired DeploymentDiagnostics diagnostics;
     /** 每项测试创建独立部门、员工、委托、对象和阅读会话，不回收历史测试数据。 */
@@ -102,7 +104,7 @@ class DriveReadIntegrationTest {
         UUID job=(UUID)uploads.complete(actor,id,Sql.map("partCount",1,"finalSha256",hash),UUID.randomUUID(),request).get("jobId");assembly.assemble(actor,job,request);inspection.inspect(actor,job,request);return id;
     }
     private UUID published() throws Exception {UUID upload=upload(leader,Files.readAllBytes(Path.of(System.getenv("IMS_DRIVE_TEST_PDF"))));return (UUID)documents.publish(leader,Sql.map("folderId",folder.toString(),"uploadSessionId",upload.toString(),"name","已发布验收.pdf"),UUID.randomUUID(),UUID.randomUUID()).get("id");}
-    private UUID preview(Actor actor,UUID document) {UUID job=(UUID)reading.create(actor,document,Map.of(),UUID.randomUUID(),UUID.randomUUID()).get("jobId");reading.prepare(actor,job,UUID.randomUUID());return Inputs.uuid(db.required("SELECT business_ref FROM ops.job WHERE id=?",job).get("business_ref"));}
+    private UUID preview(Actor actor,UUID document) {var task=reading.create(actor,document,Map.of(),UUID.randomUUID(),UUID.randomUUID());UUID job=(UUID)task.get("jobId");if("PENDING".equals(task.get("state")))reading.prepare(actor,job,UUID.randomUUID());return Inputs.uuid(db.required("SELECT business_ref FROM ops.job WHERE id=?",job).get("business_ref"));}
 
     /** 快速跳页占满进程名额时，新打开的 PDF 保持排队，名额释放后沿用原任务。 */
     @Test void busyRendererDoesNotFailNewPreview() throws Exception {
@@ -123,6 +125,55 @@ class DriveReadIntegrationTest {
         assertTrue(reading.page(staff,preview,1,UUID.randomUUID()).length>0);
     }
 
+    /** 后台生成不能创建用户阅读会话或伪造已授权交付。 */
+    @Test void folderWarmupDoesNotDeliverPages() throws Exception {
+        UUID doc=published();
+        var current=db.required("SELECT v.id,o.sha256 FROM drive.document d JOIN drive.document_version v ON v.id=d.current_version_id JOIN storage.object o ON o.id=v.object_id WHERE d.id=?",doc);
+        UUID version=(UUID)current.get("id");
+        String sha=(String)current.get("sha256");
+        environment.getPropertySources().addFirst(new MapPropertySource("drive-warm-test",
+            Map.of(DeploymentSettings.FILE_WORKER_ENABLED,true)));
+        try {
+            documents.documents(staff,Map.of("folderId",folder.toString()));
+            Instant deadline=Instant.now().plusSeconds(10);
+            while(pdfPages.get(version,sha,1)==null && Instant.now().isBefore(deadline)) {
+                Thread.sleep(100);
+                builder.warm();
+            }
+            assertNotNull(pdfPages.get(version,sha,1));
+            assertNull(pdfPages.get(version,sha,2));
+            assertEquals(0,db.count("SELECT count(*) FROM storage.preview_session WHERE document_id=?",doc));
+        } finally {environment.getPropertySources().remove("drive-warm-test");}
+        var session=reading.create(staff,doc,Map.of(),UUID.randomUUID(),UUID.randomUUID());
+        assertEquals("SUCCEEDED",session.get("state"));
+        UUID id=(UUID)session.get("previewId");
+        assertTrue(reading.deliver(staff,doc,id,1,UUID.randomUUID()).timing().contains("cached;dur="));
+        var quick=reading.deliver(staff,doc,id,1,UUID.randomUUID(),"quick");
+        if(runtime.get().supportsBook()) {
+            assertTrue(quick.jpeg());
+            assertTrue(reading.deliver(staff,doc,id,1,UUID.randomUUID(),"thumb").jpeg());
+        }
+        // 损坏预览时只能重建，不能把损坏的缓存交给浏览器。
+        var key=db.required("SELECT storage_key FROM drive.pdf_page WHERE version_id=? AND page_no=1",version).get("storage_key");
+        Files.write(pdfPages.root().resolve(key.toString()),new byte[]{1},StandardOpenOption.APPEND);
+        assertTrue(reading.deliver(staff,doc,id,1,UUID.randomUUID()).timing().contains("render;dur="));
+    }
+    /** 缓存命中不需要新的进程名额，仍要匹配文档并按每次交付留下回执。 */
+    @Test void cachedPagesStillRequireCurrentAuthorization() throws Exception {
+        UUID doc=published(),id=preview(staff,doc);
+        var first=reading.deliver(staff,doc,id,1,UUID.randomUUID());
+        assertTrue(first.timing().contains("render;dur="));
+        runtime.withClient(one->runtime.withClient(two->{
+            var next=reading.deliver(staff,doc,id,1,UUID.randomUUID());
+            assertTrue(next.timing().contains("cached;dur="));
+            assertArrayEquals(first.image(),next.image());
+            assertEquals(404,assertThrows(ApiFault.class,()->reading.deliver(staff,UUID.randomUUID(),id,1,UUID.randomUUID())).status);
+            return null;
+        }));
+        assertEquals(2,db.count("SELECT count(*) FROM ops.audit_event WHERE resource_id=? AND action='PAGE_AUTHORIZED'",id));
+        evidence("NORMAL",true);
+        assertEquals(503,assertThrows(ApiFault.class,()->reading.page(staff,id,1,UUID.randomUUID())).status);
+    }
     /** 实际扫描、正式发布、隔离PDF页数与PNG交付贯通，原件保持原摘要。 */
     @Test void cleanFilePublishesAndDeliversOnlyAuthorizedPng() throws Exception {
         UUID doc=published(),id=preview(staff,doc);var manifest=reading.manifest(staff,id);assertEquals("READY",manifest.get("state"));assertTrue(((Number)manifest.get("pageCount")).intValue()>0);
@@ -235,6 +286,7 @@ class DriveReadIntegrationTest {
     @Test void revokedGrantInvalidatesExistingPreviewAndUploadRights() throws Exception {
         UUID grant=(UUID)access.grant(context(leader,"FOLDER",folder,"CREATE_GRANT",null),Sql.map("subjectId",staff.userId().toString(),"resourceType","FOLDER","resourceId",folder.toString(),"action","UPLOAD","effect","ALLOW","delegationId",delegation.toString(),"reason","合成验收个人上传")).get("id");
         staff=login(staffNo,password);UUID doc=published(),id=preview(staff,doc);Actor old=staff;
+        reading.page(old,id,1,UUID.randomUUID());
         access.revokeGrant(context(leader,"DRIVE_GRANT",grant,"REVOKE_GRANT",1),grant);
         assertEquals(401,assertThrows(ApiFault.class,()->reading.page(old,id,1,UUID.randomUUID())).status);
         staff=login(staffNo,password);assertEquals(403,assertThrows(ApiFault.class,()->policy.requireFolder(staff,folder,"UPLOAD")).status);
@@ -250,8 +302,26 @@ class DriveReadIntegrationTest {
     @Test void secondaryReplicaCorruptionBlocksPageDelivery() throws Exception {
         UUID doc=published(),id=preview(staff,doc);var object=db.required("SELECT o.* FROM storage.preview_session p JOIN storage.object o ON o.id=p.object_id WHERE p.id=?",id);
         Path secondary=Path.of(System.getenv("IMS_PLATFORM_STORAGE_SECONDARY")).resolve((String)object.get("storage_key"));assertTrue(secondary.normalize().startsWith(Path.of(System.getenv("IMS_DRIVE_TEST_ROOT"))));
+        reading.page(staff,id,1,UUID.randomUUID());
         Files.write(secondary,new byte[]{1},StandardOpenOption.APPEND);
-        assertEquals(503,assertThrows(ApiFault.class,()->reading.page(staff,id,1,UUID.randomUUID())).status);assertEquals(0,db.count("SELECT count(*) FROM ops.audit_event WHERE resource_id=? AND action='PAGE_AUTHORIZED'",id));
+        assertEquals(503,assertThrows(ApiFault.class,()->reading.page(staff,id,1,UUID.randomUUID())).status);assertEquals(1,db.count("SELECT count(*) FROM ops.audit_event WHERE resource_id=? AND action='PAGE_AUTHORIZED'",id));
+    }
+    /** 暂停后台时也不能永久只看时间与大小。到期必须重新核对原件。 */
+    @Test void stalePreviewChecksBothDigestsEvenWithUnchangedFileStamp() throws Exception {
+        UUID doc=published(),id=preview(staff,doc);
+        reading.page(staff,id,1,UUID.randomUUID());
+        var object=db.required("SELECT p.version_id,o.storage_key FROM storage.preview_session p JOIN storage.object o ON o.id=p.object_id WHERE p.id=?",id);
+        Path secondary=Path.of(System.getenv("IMS_PLATFORM_STORAGE_SECONDARY")).resolve((String)object.get("storage_key"));
+        assertTrue(secondary.normalize().startsWith(Path.of(System.getenv("IMS_DRIVE_TEST_ROOT"))));
+        var originalTime=Files.getLastModifiedTime(secondary);
+        var bytes=Files.readAllBytes(secondary);
+        bytes[0]^=1;
+        Files.write(secondary,bytes);
+        Files.setLastModifiedTime(secondary,originalTime);
+        db.update("UPDATE drive.pdf_preview SET checked_at=now()-interval '25 hours' WHERE version_id=?",object.get("version_id"));
+        assertEquals("STORAGE_INTEGRITY_FAILED",assertThrows(ApiFault.class,
+            ()->reading.deliver(staff,doc,id,1,UUID.randomUUID(),"quick")).code);
+        assertEquals(1,db.count("SELECT count(*) FROM ops.audit_event WHERE resource_id=? AND action='PAGE_AUTHORIZED'",id));
     }
     /** 证据过期阻断正文，只读模式允许已核验版本读取但拒绝新发布。 */
     @Test void expiredProtectionBlocksPagesAndReadOnlyBlocksWrites() throws Exception {

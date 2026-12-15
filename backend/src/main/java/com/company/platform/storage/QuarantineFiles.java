@@ -60,9 +60,41 @@ public final class QuarantineFiles {
     }
     /** 校验指定副本的实存内容；失败绝不改写或回退到未经校验的文件。 */
     public boolean verified(String key,long size,String digest) {
-        bind(); try { Path a=path(first,key), b=path(second,key); return Files.isRegularFile(a,LinkOption.NOFOLLOW_LINKS) && Files.isRegularFile(b,LinkOption.NOFOLLOW_LINKS) && Files.size(a)==size && Files.size(b)==size && Crypto.equal(hash(a),digest) && Crypto.equal(hash(b),digest); }
+        return verified(key,size,digest,false);
+    }
+    /** 公盘大 PDF 每一页都需要核对两份文件，并发读取两个副本，仍分别与可信摘要比较。 */
+    Path verifiedPdf(String key,long size,String digest) {
+        if(!verified(key,size,digest,size>=8L*1024*1024)) throw SystemFailure.STORAGE_INTEGRITY_FAILED.fault();
+        return path(first,key);
+    }
+    private boolean verified(String key,long size,String digest,boolean parallel) {
+        bind();
+        try {
+            Path a=path(first,key),b=path(second,key);
+            if(!Files.isRegularFile(a,LinkOption.NOFOLLOW_LINKS) || !Files.isRegularFile(b,LinkOption.NOFOLLOW_LINKS)
+                || Files.size(a)!=size || Files.size(b)!=size) return false;
+            if(!parallel) return Crypto.equal(hash(a),digest) && Crypto.equal(hash(b),digest);
+            try(var reader=java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+                var replica=reader.submit(()->hash(b));
+                return Crypto.equal(hash(a),digest) && Crypto.equal(replica.get(),digest);
+            }
+        } catch(InterruptedException ex) {Thread.currentThread().interrupt();return false;}
         catch(Exception ex) { return false; }
     }
+    /** 快速读页只检查两份原件的身份、长度和修改时间，任何变化均回到完整摘要核验。 */
+    String pdfStamp(String key,long size) {
+        var stamp=new StringBuilder();
+        try {
+            for(Path root:List.of(first,second)) {
+                Path file=path(root,key);
+                var attrs=Files.readAttributes(file,java.nio.file.attribute.BasicFileAttributes.class,LinkOption.NOFOLLOW_LINKS);
+                if(!attrs.isRegularFile() || attrs.size()!=size) throw SystemFailure.STORAGE_INTEGRITY_FAILED.fault();
+                stamp.append(file).append('|').append(attrs.fileKey()).append('|').append(size).append('|').append(attrs.lastModifiedTime());
+            }
+            return Crypto.hash(stamp.toString());
+        } catch(IOException failure) {throw SystemFailure.STORAGE_INTEGRITY_FAILED.fault(failure);}
+    }
+
     /** 仅可信内部处理器可取得已验证的源路径；不得把结果放入接口或日志。 */
     public Path verifiedPrimary(String key,long size,String digest) { if(!verified(key,size,digest)) throw SystemFailure.STORAGE_INTEGRITY_FAILED.fault(); return path(first,key); }
     /** 合并输入清单的一片，键和摘要均来自已验证的受控数据库元数据。 */

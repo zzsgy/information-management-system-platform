@@ -36,21 +36,26 @@ public final class PdfPageWorker {
         if(!Files.isRegularFile(source,LinkOption.NOFOLLOW_LINKS) || Files.size(source)==0 || Files.size(source)>MAX_BYTES) throw new IOException("PDF 原件不存在或超出大小限制");
         // 文件式随机访问避免将整个 1 GiB 原件读进堆；调用方还须使用受限工作进程。
         try(PDDocument document=Loader.loadPDF(source.toFile())) {
-            if(document.isEncrypted()) throw new IOException("加密 PDF 不能直接渲染");
-            int pages=document.getNumberOfPages();
-            if(pages<1 || pages>MAX_PAGES || page>pages) throw new IOException("PDF 页码不存在或页数超过限制");
-            PDRectangle box=document.getPage(page-1).getCropBox();
-            double width=box.getWidth()*dpi/72.0,height=box.getHeight()*dpi/72.0;
-            if(!Double.isFinite(width) || !Double.isFinite(height) || width<=0 || height<=0 || width>10000 || height>10000 || Math.ceil(width)*Math.ceil(height)>MAX_PIXELS) throw new IOException("PDF 页面像素超过限制");
-            PDFRenderer renderer=new PDFRenderer(document);
-            // 整页彩色扫描图可能远大于预览尺寸。解码时按目标尺寸采样，避免原图和颜色转换副本挤满工作器堆。
-            renderer.setSubsamplingAllowed(true);
-            return renderer.renderImageWithDPI(page-1,dpi,ImageType.RGB);
+            return render(document,page,dpi);
         }
+    }
+    /** 预生成按文档复用只读解析结果，各页沿用独立渲染时的尺寸和像素限制。 */
+    static BufferedImage render(PDDocument document,int page,int dpi) throws IOException {
+        if(document.isEncrypted()) throw new IOException("加密 PDF 不能直接渲染");
+        int pages=document.getNumberOfPages();
+        if(pages<1 || pages>MAX_PAGES || page>pages) throw new IOException("PDF 页码不存在或页数超过限制");
+        PDRectangle box=document.getPage(page-1).getCropBox();
+        double width=box.getWidth()*dpi/72.0,height=box.getHeight()*dpi/72.0;
+        if(!Double.isFinite(width) || !Double.isFinite(height) || width<=0 || height<=0 || width>10000 || height>10000 || Math.ceil(width)*Math.ceil(height)>MAX_PIXELS) throw new IOException("PDF 页面像素超过限制");
+        PDFRenderer renderer=new PDFRenderer(document);
+        // 整页彩色扫描图可能远大于预览尺寸。解码时按目标尺寸采样，避免原图和颜色转换副本挤满工作器堆。
+        renderer.setSubsamplingAllowed(true);
+        return renderer.renderImageWithDPI(page-1,dpi,ImageType.RGB);
     }
     /** PDF与图片共用受限入口；外部请求不能选择处理程序或取得原件路径。 */
     public static void main(String[] args) {
         try {
+            if(args.length==2 && args[1].equals("book")) { PdfBookWorker.run(Path.of(args[0]));return; }
             if(args.length==3 && args[1].equals("export")) {UsagePdfWorker.export(Path.of(args[0]),Path.of(args[2]),System.out);return;}
             if(args.length==2 && args[1].equals("info")) { System.out.print("{\"pageCount\":"+pageCount(Path.of(args[0]))+"}"); return; }
             if(args.length==2 && args[1].equals("image-info")) {System.out.print("{\"pageCount\":"+ImagePageWorker.pageCount(Path.of(args[0]))+"}");return;}

@@ -38,6 +38,7 @@ interface Document {
   uploadedByName: string;
   collaborationEnabled: boolean;
   actions: string[];
+  canDownload?: boolean;
   /** 当前版本。 */ currentVersion: {
     /** 版本标识。 */ id: string;
     versionNo: number;
@@ -453,7 +454,7 @@ function closeReader() {
   reading.value = null;
   preview.value = null;
 }
-/** 阅读创建和元数据准备均来自真实接口，不在浏览器解析原件。 */
+/** 默认只请求受控预览，原件阅读需要另行选择并经下载接口授权。 */
 async function read(document: Document) {
   closeReader();
   // 旧预览准备失败也不能关闭用户随后打开的新文档。
@@ -860,6 +861,8 @@ onUnmounted(() => {
     :loading="readingBusy"
     :loading-message="readingMessage"
     :prefetch-pages="reading.currentVersion.mediaType === 'application/pdf' ? 2 : 0"
+    :original-source="reading.currentVersion.mediaType === 'application/pdf' && (reading.canDownload ?? reading.actions?.includes('DOWNLOAD'))
+      ? { url: `/api/v1/drive/documents/${reading.id}/download?versionId=${reading.currentVersion.id}`, size: reading.currentVersion.byteSize } : undefined"
     retry-page-errors
     @close="closeReader"
     @error="

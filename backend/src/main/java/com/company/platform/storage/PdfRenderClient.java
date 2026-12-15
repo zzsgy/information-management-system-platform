@@ -8,6 +8,7 @@ import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.function.Supplier;
+import java.util.jar.JarFile;
 
 /** 独立PDF子进程边界；仅领域受控阅读服务可调用，内部路径不进入HTTP响应。 */
 public final class PdfRenderClient {
@@ -36,8 +37,11 @@ public final class PdfRenderClient {
         return parsePageCount(execute(verifiedSource,List.of(image ? "image-info" : "info"),4096));
     }
     byte[] drivePage(Supplier<Path> verifiedSource, boolean image, int page) {
+        return drivePage(verifiedSource,image,page,120);
+    }
+    byte[] drivePage(Supplier<Path> verifiedSource,boolean image,int page,int dpi) {
         String number=Integer.toString(page);
-        return execute(verifiedSource,image ? List.of("image-page",number) : List.of(number,"120"),MAX_PAGE_BYTES);
+        return execute(verifiedSource,image ? List.of("image-page",number) : List.of(number,Integer.toString(dpi)),MAX_PAGE_BYTES);
     }
     private int parsePageCount(byte[] output) {
         try { var data=Crypto.JSON.readValue(output,Map.class); return Inputs.integer(data.get("pageCount"),0,1,10000); }
@@ -80,22 +84,86 @@ public final class PdfRenderClient {
             if(!source.equals(verifiedSource.get())) throw SystemFailure.STORAGE_INTEGRITY_FAILED.fault();
         },arguments,outputLimit);
     }
+    private Process start(Path source,List<String> arguments) throws IOException {
+        // 参数直接传递给操作系统，不经过 shell；子进程堆和运行时间有独立上限。
+        List<String> command=new ArrayList<>(List.of(java.toString(),"-Xmx256m"));
+        // 单页进程很快退出，减少启动阶段的编译开销。长时间运行的导出保留完整 JIT 优化。
+        if(!Set.of("export","book").contains(arguments.getFirst())) command.add("-XX:TieredStopAtLevel=1");
+        command.addAll(List.of("-Djava.awt.headless=true","-Djava.io.tmpdir="+privateTemp,"-jar",worker.toString(),source.toString()));
+        command.addAll(arguments);
+        ProcessBuilder builder=new ProcessBuilder(command)
+            .directory(privateTemp.toFile()).redirectError(ProcessBuilder.Redirect.DISCARD);
+        // 子进程不得继承数据库口令、服务凭据或业务配置；仅保留 Windows 启动必需项和私有临时目录。
+        String windowsRoot=System.getenv("SystemRoot"); builder.environment().clear();
+        if(windowsRoot!=null) builder.environment().put("SystemRoot",windowsRoot);
+        builder.environment().put("TEMP",privateTemp.toString()); builder.environment().put("TMP",privateTemp.toString());
+        return builder.start();
+    }
+
+    /** 新版工作器按文档保持隔离进程。旧工作器继续生成标准 PNG，升级后可补齐缩略图。 */
+    boolean supportsBook() {
+        try(var jar=new JarFile(worker.toFile())) {
+            return jar.getEntry("com/company/render/PdfBookWorker.class")!=null;
+        } catch(IOException failure) { throw SystemFailure.READING_RUNTIME_UNAVAILABLE.fault(failure); }
+    }
+
+    record Images(byte[] thumb,byte[] quick,byte[] png) {
+        Images(byte[] png) { this(new byte[0],new byte[0],png); }
+    }
+
+    final class Book implements AutoCloseable {
+        private final Process process;
+        private final DataInputStream input;
+        private final DataOutputStream commands;
+        private final ExecutorService reader=Executors.newSingleThreadExecutor();
+
+        Book(Path source) {
+            validateSource(source);
+            try {process=start(source,List.of("book"));}
+            catch(IOException failure) {throw SystemFailure.RENDER_FAILED.fault(failure);}
+            input=new DataInputStream(new BufferedInputStream(process.getInputStream()));
+            commands=new DataOutputStream(process.getOutputStream());
+        }
+        int count() {
+            int pages=receive(input::readInt);
+            if(pages<1 || pages>10000) throw SystemFailure.RENDER_OUTPUT_INVALID.fault();
+            return pages;
+        }
+        Images page(int page) {
+            return receive(()->{
+                commands.writeInt(page);
+                commands.flush();
+                return new Images(readImage(4*1024*1024),readImage(8*1024*1024),readImage(MAX_PAGE_BYTES));
+            });
+        }
+        private byte[] readImage(int limit) throws IOException {
+            int size=input.readInt();
+            if(size<=0 || size>limit) throw new IOException("无效的页图长度");
+            byte[] image=new byte[size];
+            input.readFully(image);
+            return image;
+        }
+        /** 针对单页设置超时，进程失效时只丢弃当前批次，已完成页面可继续使用。 */
+        private <T> T receive(Callable<T> work) {
+            try {return reader.submit(work).get(deadline.toMillis(),TimeUnit.MILLISECONDS);}
+            catch(TimeoutException e) {throw SystemFailure.RENDER_TIMEOUT.fault(e);}
+            catch(InterruptedException e) {Thread.currentThread().interrupt();throw SystemFailure.RENDER_FAILED.fault(e);}
+            catch(ExecutionException e) {throw SystemFailure.RENDER_FAILED.fault(e);}
+        }
+        @Override public void close() {
+            try {commands.writeInt(0);commands.close();}
+            catch(IOException ignored) { /* 工作器可能已经退出。 */ }
+            try {if(!process.waitFor(500,TimeUnit.MILLISECONDS)) process.destroyForcibly();}
+            catch(InterruptedException e) {process.destroyForcibly();Thread.currentThread().interrupt();}
+            reader.shutdownNow();
+            try {input.close();} catch(IOException ignored) { /* 子进程已结束。 */ }
+        }
+    }
+
     private byte[] executeChecked(Path source,Runnable recheck,List<String> arguments,int outputLimit) {
         Process process=null; ExecutorService reader=Executors.newSingleThreadExecutor();
         try {
-            // 参数直接传递给操作系统，不经过 shell；子进程堆和运行时间有独立上限。
-            List<String> command=new ArrayList<>(List.of(java.toString(),"-Xmx256m"));
-            // 单页进程很快退出，减少启动阶段的编译开销。长时间运行的导出保留完整 JIT 优化。
-            if(!arguments.getFirst().equals("export")) command.add("-XX:TieredStopAtLevel=1");
-            command.addAll(List.of("-Djava.awt.headless=true","-Djava.io.tmpdir="+privateTemp,"-jar",worker.toString(),source.toString()));
-            command.addAll(arguments);
-            ProcessBuilder builder=new ProcessBuilder(command)
-                .directory(privateTemp.toFile()).redirectError(ProcessBuilder.Redirect.DISCARD);
-            // 子进程不得继承数据库口令、服务凭据或业务配置；仅保留 Windows 启动必需项和私有临时目录。
-            String windowsRoot=System.getenv("SystemRoot"); builder.environment().clear();
-            if(windowsRoot!=null) builder.environment().put("SystemRoot",windowsRoot);
-            builder.environment().put("TEMP",privateTemp.toString()); builder.environment().put("TMP",privateTemp.toString());
-            process=builder.start();
+            process=start(source,arguments);
             Process running=process;
             Future<byte[]> result=reader.submit(()-> {
                 byte[] data=running.getInputStream().readNBytes(outputLimit+1);

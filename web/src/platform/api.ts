@@ -168,7 +168,7 @@ export async function api<T>(
     typeof result.requestId === "string" && result.requestId.trim() ? result.requestId : responseRequestId(response), response.status);
   return result.data;
 }
-/** 仅从受控逐页API取得PNG，失败清除会话；不保存响应正文到持久缓存。 */
+/** 受控逐页接口只接受 PNG 和显式请求的快速预览 JPEG，浏览器不做持久缓存。 */
 export async function pageImage(
   path: string,
   signal?: AbortSignal,
@@ -186,8 +186,9 @@ export async function pageImage(
   if (!response.ok) {
     throw await responseError(response, "页面读取失败");
   }
-  if (!response.headers.get("Content-Type")?.startsWith("image/png"))
-    throw new ApiError("PAGE_FORMAT_INVALID", "服务器返回的页面不是 PNG 图像，请联系 IT 管理员",
+  const media = response.headers.get("Content-Type")?.split(";")[0];
+  if (media !== "image/png" && !(media === "image/jpeg" && /\?quality=(quick|thumb)$/.test(path)))
+    throw new ApiError("PAGE_FORMAT_INVALID", "服务器返回的页图格式异常，请联系 IT 管理员",
       responseRequestId(response));
   return response.blob();
 }
