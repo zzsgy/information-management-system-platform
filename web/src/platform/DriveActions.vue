@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, inject, ref } from "vue";
 import { api, dateTime, mutate, profile, query, type Page } from "./api";
+import DriveDeleteReason from "./DriveDeleteReason.vue";
 import ConfirmedDateField from "../components/ConfirmedDateField.vue";
 
 interface Item {
@@ -9,8 +10,8 @@ interface Item {
   canMove: boolean; canDelete: boolean; canFile: boolean; dueOn?: string;
 }
 interface Location { id: string; name: string; canUpload: boolean; zone: string }
-interface Activity { name: string; occurredAt: string; action: string }
-const labels = { MENU:"文件操作", DELETE:"移入回收站", SUBMIT_FILING:"提交归档", MOVE:"移动文件", SET_DUE:"合同到期日", LOG:"操作记录" };
+interface Activity { name: string; occurredAt: string; action: string; reason?: string }
+const labels = { MENU:"文件操作", DELETE:"删除", SUBMIT_FILING:"提交归档", MOVE:"移动文件", SET_DUE:"合同到期日", LOG:"操作记录" };
 type Mode = keyof typeof labels;
 const emit = defineEmits<{ refresh: []; detail:[id:string]; notice:[message:string] }>();
 const ask = inject<(title: string) => Promise<string | null>>("askPassword")!;
@@ -103,18 +104,18 @@ defineExpose({ open });
         <button v-if="items.every(row => row.canMove)" type="button" class="secondary" @click="open(items,'MOVE')">移动文件</button>
         <button v-if="owner" type="button" class="secondary" @click="open(items,'SET_DUE')">设置合同到期日</button>
         <button v-if="owner" type="button" class="secondary" @click="open(items,'LOG')">操作记录</button>
-        <button v-if="items.every(row => row.canDelete)" type="button" class="secondary" @click="open(items,'DELETE')">删除文件</button>
+        <button v-if="items.every(row => row.canDelete)" type="button" class="secondary danger" @click="open(items,'DELETE')">删除文件</button>
       </template>
       <template v-else-if="mode === 'LOG'">
         <p v-if="!log.length && !busy">暂无记录</p>
-        <div v-for="(entry,index) in log" :key="index">{{ dateTime(entry.occurredAt) }} · {{ entry.name }} · {{ names[entry.action] || entry.action }}</div>
+        <div v-for="(entry,index) in log" :key="index">{{ dateTime(entry.occurredAt) }} · {{ entry.name }} · {{ names[entry.action] || entry.action }}<span v-if="entry.reason"> · {{ entry.reason }}</span></div>
       </template>
       <template v-else-if="mode === 'SET_DUE'">
         <label>到期日期<ConfirmedDateField v-model="date" type="date" /></label>
         <p>到期前 30 天起在「到期提醒」中展示，清空可取消提醒。</p>
       </template>
+      <DriveDeleteReason v-else-if="mode === 'DELETE'" v-model="note" :busy="busy" />
       <template v-else>
-        <p v-if="mode === 'DELETE'">移入回收站后会记录删除人和时间。保留期为 30 天，到期后由有权人员清理。</p>
         <p v-if="mode === 'SUBMIT_FILING'">移交所选版本给发布部门档案员。原文件留在公盘，接收、核验和审批后完成归档。</p>
         <template v-if="mode === 'MOVE'">
           <div>目标目录 · {{ path.map(f => f.name).join(" / ") || "请选择" }}</div>
@@ -130,8 +131,8 @@ defineExpose({ open });
       </template>
       <p v-if="error" role="alert" class="form-error">{{ error }}</p>
       <footer>
-        <button class="secondary" type="button" :disabled="busy" @click="items = []">关闭</button>
-        <button v-if="mode !== 'MENU' && mode !== 'LOG'" class="primary" :disabled="busy || (mode === 'MOVE' && !target?.canUpload)">{{ busy ? '正在处理…' : '确认' + labels[mode] }}</button>
+        <button class="secondary" type="button" :disabled="busy" @click="items = []">{{ mode === "DELETE" ? "取消" : "关闭" }}</button>
+        <button v-if="mode !== 'MENU' && mode !== 'LOG'" class="primary" :disabled="busy || (mode === 'DELETE' && !note) || (mode === 'MOVE' && !target?.canUpload)">{{ busy ? '正在处理…' : '确认' + labels[mode] }}</button>
       </footer>
     </form>
   </div>

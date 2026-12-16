@@ -89,8 +89,20 @@ public class DriveLifecycle {
     }
     /** 进入回收站先失效所有旧页面；不删除版本或物理副本。 */
     public Map<String,Object> recycle(Commands.Context ctx,UUID id,Map<String,Object> body) {
-        Inputs.only(body,"reason");Inputs.text(body,"reason",1000);
-        return commands.run(ctx,id,"DELETE",body,doc->{active(doc);requireNoFiling(id);db.update("UPDATE drive.document SET status='RECYCLED',deleted_at=CURRENT_TIMESTAMP,deleted_by=? WHERE id=?",ctx.actor().userId(),id);return doc;});
+        Inputs.only(body,"reason");
+        String reason=Inputs.text(body,"reason",1000);
+        return commands.run(ctx,id,"DELETE",body,doc->{
+            active(doc);
+            db.update("""
+                WITH deleted AS (
+                    UPDATE drive.document SET status='RECYCLED',deleted_at=CURRENT_TIMESTAMP,deleted_by=?
+                    WHERE id=? RETURNING id,deleted_at,deleted_by
+                )
+                INSERT INTO drive.document_deletion(document_id,deleted_at,deleted_by,reason)
+                SELECT id,deleted_at,deleted_by,? FROM deleted
+                """,ctx.actor().userId(),id,reason);
+            return doc;
+        });
     }
     /** 回收恢复需要独立RESTORE动作；员工仅本人上传，负责人可恢复委托内文件。 */
     public Map<String,Object> restore(Commands.Context ctx,UUID id,Map<String,Object> body) {
@@ -110,8 +122,8 @@ public class DriveLifecycle {
         String where=" FROM drive.document d WHERE status='RECYCLED' AND (drive.can_document(?,d.id,'RESTORE') OR drive.can_document(?,d.id,'PURGE')) AND position(lower(?) in lower(coalesce((SELECT name FROM iam.user_account WHERE id=d.deleted_by),'')))>0 AND position(lower(?) in lower(d.name))>0 AND (?::timestamptz IS NULL OR deleted_at>=?) AND (?::timestamptz IS NULL OR deleted_at<?) AND (?='' OR (deleted_at<=CURRENT_TIMESTAMP-interval '30 days')=(?='ELAPSED'))";
         Object[] args={actor.userId(),actor.userId(),query.getOrDefault("deletedBy",""),keyword,dates.from(),dates.from(),dates.until(),dates.until(),retention,retention};
         long total=db.count("SELECT count(*)"+where,args);List<Object> parameters=new ArrayList<>(List.of(actor.userId(),actor.userId(),actor.userId()));parameters.addAll(Arrays.asList(args));parameters.add(size);parameters.add((page-1)*size);
-        var rows=db.rows("SELECT d.*,(SELECT name FROM iam.user_account WHERE id=d.deleted_by) AS deleted_by_name, greatest(0,ceil(extract(epoch FROM (deleted_at+interval '30 days'-now()))/86400))::int AS remaining_days,(SELECT name FROM iam.user_account WHERE id=d.uploaded_by) AS uploaded_by_name,(SELECT name FROM drive.folder WHERE id=d.folder_id AND drive.can_folder(?,id,'VIEW')) AS folder_name,deleted_at<=CURRENT_TIMESTAMP-interval '30 days' AS retention_elapsed,drive.can_document(?,d.id,'RESTORE') AS can_restore,drive.can_document(?,d.id,'PURGE') AS can_purge"+where+" ORDER BY deleted_at DESC,id LIMIT ? OFFSET ?",parameters.toArray());
-        return Sql.map("items",rows.stream().map(r->Sql.view(r,"id,name,folder_id,row_version,deleted_at,deleted_by_name,remaining_days,folder_name,uploaded_by_name,retention_elapsed,can_restore,can_purge")).toList(),"page",page,"pageSize",size,"total",total,"hasNext",(long)page*size<total);
+        var rows=db.rows("SELECT d.*,(SELECT reason FROM drive.document_deletion x WHERE x.document_id=d.id AND x.deleted_at=d.deleted_at) AS deleted_reason,(SELECT name FROM iam.user_account WHERE id=d.deleted_by) AS deleted_by_name, greatest(0,ceil(extract(epoch FROM (deleted_at+interval '30 days'-now()))/86400))::int AS remaining_days,(SELECT name FROM iam.user_account WHERE id=d.uploaded_by) AS uploaded_by_name,(SELECT name FROM drive.folder WHERE id=d.folder_id AND drive.can_folder(?,id,'VIEW')) AS folder_name,deleted_at<=CURRENT_TIMESTAMP-interval '30 days' AS retention_elapsed,drive.can_document(?,d.id,'RESTORE') AS can_restore,drive.can_document(?,d.id,'PURGE') AS can_purge"+where+" ORDER BY deleted_at DESC,id LIMIT ? OFFSET ?",parameters.toArray());
+        return Sql.map("items",rows.stream().map(r->Sql.view(r,"id,name,folder_id,row_version,deleted_at,deleted_by_name,deleted_reason,remaining_days,folder_name,uploaded_by_name,retention_elapsed,can_restore,can_purge")).toList(),"page",page,"pageSize",size,"total",total,"hasNext",(long)page*size<total);
     }
     /** 下载元数据与实际流传输都检查独立权限；历史版本不能复用旧授权。 */
     public Map<String,Object> download(Actor actor,UUID document,UUID version) {

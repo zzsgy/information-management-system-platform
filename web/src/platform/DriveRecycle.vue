@@ -9,6 +9,7 @@ interface Item {
   rowVersion: number;
   deletedAt: string;
   deletedByName: string;
+  deletedReason?: string;
   remainingDays: number;
   folderName?: string;
   uploadedByName?: string;
@@ -262,7 +263,9 @@ onMounted(load);
         </tbody>
         <tbody v-else>
           <tr v-for="item in kind === 'files' ? items : []" :key="item.id">
-            <td>{{ item.name }}<div class="muted">{{ item.folderName || "目录未授权" }} · {{ item.uploadedByName }} 上传</div></td>
+            <td>{{ item.name }}<div class="muted">{{ item.folderName || "目录未授权" }} · {{ item.uploadedByName }} 上传</div>
+              <div v-if="item.deletedReason" class="muted">删除原因：{{ item.deletedReason }}</div>
+            </td>
             <td>{{ item.deletedByName }}</td><td>{{ dateTime(item.deletedAt) }}</td>
             <td>{{ item.retentionElapsed ? "保留期已满" : `剩余 ${item.remainingDays} 天` }}</td>
             <td>

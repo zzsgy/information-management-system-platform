@@ -873,7 +873,7 @@ onUnmounted(() => {
           <template v-if="selections.size">
             <button v-if="pickedRows.every(row => row.canFile)" class="secondary" @click="actionSheet?.open(pickedRows,'SUBMIT_FILING')">批量归档</button>
             <button v-if="pickedRows.every(row => row.canMove)" class="secondary" @click="actionSheet?.open(pickedRows,'MOVE')">批量移动</button>
-            <button v-if="pickedRows.every(row => row.canDelete)" class="secondary" @click="actionSheet?.open(pickedRows,'DELETE')">批量删除</button>
+            <button v-if="pickedRows.every(row => row.canDelete)" class="secondary danger" @click="actionSheet?.open(pickedRows,'DELETE')">批量删除</button>
           </template>
           <button type="button" class="secondary" :disabled="!selections.size || pickedRows.some(row => !row.canDownload) || downloading || loading" @click="downloadSelected()">
             <Icon name="download" :size="16" />{{ downloading ? "正在核对权限" : "批量下载" }}
@@ -944,7 +944,7 @@ onUnmounted(() => {
                     @click="read(document)"
                   >阅读</button>
                   <button v-if="document.canFile" class="text-button" @click="actionSheet?.open([document],'SUBMIT_FILING')">归档</button>
-                  <button v-if="document.canDelete" class="text-button" @click="actionSheet?.open([document],'DELETE')">删除</button>
+                  <button v-if="document.canDelete" class="text-button danger" @click="actionSheet?.open([document],'DELETE')">删除</button>
                   <button class="text-button" title="文件与版本、移动及更多操作" @click="actionSheet?.open([document])">更多</button>
                 </td>
               </tr>

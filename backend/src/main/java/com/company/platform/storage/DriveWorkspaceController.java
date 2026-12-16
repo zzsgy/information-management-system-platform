@@ -181,9 +181,11 @@ public class DriveWorkspaceController {
         var user=actor(request);
         if(!user.userId().equals(policy.requireDocument(user,id,"VIEW").get("uploaded_by")))throw ApiFault.denied();
         return ok(db.rows("""
-            SELECT a.action,a.occurred_at,u.name FROM ops.audit_event a LEFT JOIN iam.user_account u ON u.id=a.actor_id
+            SELECT a.action,a.occurred_at,u.name,x.reason FROM ops.audit_event a LEFT JOIN iam.user_account u ON u.id=a.actor_id
+            LEFT JOIN drive.document_deletion x ON a.action='DELETE' AND a.resource_type='DOCUMENT'
+                AND x.document_id=a.resource_id AND x.deleted_at=a.occurred_at AND x.deleted_by=a.actor_id
             WHERE a.module='DRIVE' AND a.record_kind='BUSINESS_EVENT' AND a.resource_type IN ('DOCUMENT','DRIVE_COLLECTION') AND a.resource_id=?
             ORDER BY a.occurred_at DESC LIMIT 50
-            """,id).stream().map(r->Sql.view(r,"action,occurred_at,name")).toList(),request);
+            """,id).stream().map(r->Sql.view(r,"action,occurred_at,name,reason")).toList(),request);
     }
 }

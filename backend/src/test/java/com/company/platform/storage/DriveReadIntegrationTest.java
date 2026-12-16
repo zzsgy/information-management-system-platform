@@ -76,9 +76,12 @@ class DriveReadIntegrationTest {
             """,line,line.toString(),box,department,staff.userId(),staff.userId());
         var body=Sql.map("versionId",policy.requireDocument(leader,doc,"VIEW").get("current_version_id").toString(),"destination","归档验收");
         workspace.file(context(leader,"DRIVE_COLLECTION",doc,"SUBMIT_FILING",null),doc,body);
+        assertFalse(documents.actions(leader,doc).contains("DELETE"));
+        assertThrows(ApiFault.class,()->lifecycle.recycle(context(leader,"DRIVE_DOCUMENT",doc,"DELETE",1),doc,Sql.map("reason","归档中")));
         assertThrows(ApiFault.class,()->checklists.filings(leader,box));
         var first=checklists.filings(clerk,box).getFirst();
         checklists.handleFiling(context(clerk,"ARCHIVE_BOX",box,"RETURN_DRIVE",1),box,Sql.map("filingId",first.get("id").toString(),"reason","修订说明"));
+        assertTrue(documents.actions(leader,doc).contains("DELETE"));
         workspace.file(context(leader,"DRIVE_COLLECTION",doc,"SUBMIT_FILING",null),doc,body);
         var source=checklists.filings(clerk,box).getFirst();
         var request=Sql.map("filingId",source.get("id").toString(),"recordId",line.toString(),"expectedVersion",1);
@@ -92,6 +95,7 @@ class DriveReadIntegrationTest {
             checklists.handleFiling(confirm,box,request);
             checklists.handleFiling(confirm,box,request);
             checklists.prepare(clerk,line);
+            assertFalse(documents.actions(leader,doc).contains("DELETE"));
             assertTrue(checklists.filings(clerk,box).isEmpty());
             assertEquals(1L,db.count("""
                 SELECT count(*) FROM drive.filing t JOIN drive.document_version v ON t.version_id=v.id
@@ -125,7 +129,10 @@ class DriveReadIntegrationTest {
         assertEquals(0L,documents.documents(staff,Map.of("departmentId",department.toString())).get("total"));
         assertEquals(0L,documents.documents(admin,Map.of("departmentId",department.toString())).get("total"));
         assertEquals(1L,documents.documents(leader,Map.of("folderId",folder.toString())).get("total"));
-        workspace.configure(context(admin,"FOLDER",folder,"SET_SCOPE",revision+1),folder,Sql.map("mode","NORMAL","members",List.of()));
+        workspace.configure(context(admin,"FOLDER",folder,"SET_SCOPE",revision+1),folder,
+            Sql.map("mode","CONFIDENTIAL","members",List.of(staff.userId().toString())));
+        assertThrows(ApiFault.class,()->policy.requireDocument(leader,doc,"DELETE"));
+        workspace.configure(context(admin,"FOLDER",folder,"SET_SCOPE",revision+2),folder,Sql.map("mode","NORMAL","members",List.of()));
         policy.requireDocument(staff,doc,"VIEW");
     }
 

@@ -128,9 +128,9 @@ const hints: Record<string, string> = {
   VIEW: "只设置查看权限，下载权限需要单独设置。",
   DOWNLOAD: "下载和查看分开设置。如果员工找不到文件，请先检查查看权限。",
   EDIT: "仅限这份已开启协作的文件。请先确认员工能查看它。",
-  DELETE: "仅适用于本人上传的文件。删除后进入回收站。",
+  DELETE: "员工默认可删除本人上传且仍可查看的文件。归档办理中不能删除。",
   MOVE: "仅适用于本人上传的文件，目标目录还需要上传权限。",
-  RESTORE: "仅适用于本人上传且已回收的文件。",
+  RESTORE: "员工默认可恢复本人上传且由自己删除的文件，明确禁止后无法恢复。",
 };
 const access = computed(() => options.value?.delegations || []);
 const canDelegate = computed(() => options.value?.itAdmin && !props.documentId && !props.folder?.parentId);

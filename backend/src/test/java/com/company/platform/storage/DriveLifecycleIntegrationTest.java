@@ -141,7 +141,7 @@ class DriveLifecycleIntegrationTest {
     private UUID published() throws Exception {UUID upload=upload(leader,Files.readAllBytes(Path.of(System.getenv("IMS_DRIVE_TEST_PDF"))));return (UUID)documents.publish(leader,Sql.map("folderId",folder.toString(),"uploadSessionId",upload.toString(),"name","已发布验收.pdf"),UUID.randomUUID(),UUID.randomUUID()).get("id");}
     private UUID preview(Actor actor,UUID document) {UUID job=(UUID)reading.create(actor,document,Map.of(),UUID.randomUUID(),UUID.randomUUID()).get("jobId");reading.prepare(actor,job,UUID.randomUUID());return Inputs.uuid(db.required("SELECT business_ref FROM ops.job WHERE id=?",job).get("business_ref"));}
 
-    /** 员工不能因共享可读和本人上传自动获得编辑/删除；IT也不默认拥有内容写权。 */
+    /** 负责人可按委托授权，无需额外授予子目录管理权。 */
     @Test void grantEntryFollowsDelegationWithoutFolderManagement() throws Exception {
         UUID doc=published();
         db.update("UPDATE drive.delegation SET allowed_actions='{UPLOAD}' WHERE id=?",delegation);
@@ -276,7 +276,7 @@ class DriveLifecycleIntegrationTest {
             UUID target=(UUID)result.get("folderId");
             assertEquals("合同",db.required("SELECT p.name FROM drive.folder c JOIN drive.folder p ON p.id=c.parent_id WHERE c.id=? AND p.parent_id=?",target,folder).get("name"));
             assertEquals(403,assertThrows(ApiFault.class,()->policy.requireFolder(staff,target,"FOLDER_MANAGE")).status);
-            assertEquals(403,assertThrows(ApiFault.class,()->policy.requireDocument(staff,(UUID)result.get("id"),"DELETE")).status);
+            policy.requireDocument(staff,(UUID)result.get("id"),"DELETE");
             assertEquals(false,result.get("canGrant"));
             versions.add((UUID)result.get("currentVersionId")); files.add((UUID)result.get("id"));
         }
@@ -350,6 +350,46 @@ class DriveLifecycleIntegrationTest {
         access.grant(context(leader,"FOLDER",folder,"CREATE_GRANT",null),Sql.map("subjectId",staff.userId().toString(),"resourceType","DOCUMENT","resourceId",doc.toString(),"action","DOWNLOAD","effect","DENY","delegationId",delegation.toString(),"reason","撤销下载"));staff=login(staffNo,password);
         assertEquals(403,assertThrows(ApiFault.class,()->lifecycle.download(staff,doc,first)).status);assertNotNull(documents.detail(staff,doc));
     }
+    @Test void uploaderCanRecycleAndRestoreUnlessDenied() throws Exception {
+        UUID shared=folder;
+        folder=UUID.randomUUID();
+        db.update("""
+            INSERT INTO drive.folder(id,parent_id,zone,department_id,folder_level,name,name_key)
+            VALUES(?,?,'DEPARTMENT_INTERNAL',?,'CHILD','本人上传','本人上传')
+            """,folder,shared,department);
+        UUID session=upload(staff,Files.readAllBytes(Path.of(System.getenv("IMS_DRIVE_TEST_PDF"))));
+        UUID doc=(UUID)documents.publish(staff,Sql.map("folderId",folder,"uploadSessionId",session,"name","误传.pdf"),
+            UUID.randomUUID(),UUID.randomUUID()).get("id");
+        var items=(List<?>)documents.documents(staff,Map.of("folderId",folder.toString())).get("items");
+        assertEquals(true,((Map<?,?>)items.getFirst()).get("canDelete"));
+        assertTrue(documents.actions(staff,doc).contains("DELETE"));
+        assertFalse(documents.actions(staff,doc).contains("MOVE"));
+        var ctx=context(staff,"DRIVE_DOCUMENT",doc,"DELETE",1);
+        var reason=Sql.map("reason","误上传");
+        lifecycle.recycle(ctx,doc,reason);
+        lifecycle.recycle(ctx,doc,reason);
+        var bin=(List<?>)lifecycle.recycleList(staff,Map.of()).get("items");
+        var entry=(Map<?,?>)bin.getFirst();
+        assertEquals(doc,entry.get("id"));
+        assertEquals("误上传",entry.get("deletedReason"));
+        assertNotNull(entry.get("deletedAt"));
+        assertNotNull(entry.get("deletedByName"));
+        assertEquals(true,entry.get("canRestore"));
+        assertEquals(false,entry.get("canPurge"));
+        var restore=context(staff,"DRIVE_DOCUMENT",doc,"RESTORE",2);
+        assertEquals("ACTIVE",lifecycle.restore(restore,doc,reason).get("status"));
+        assertEquals("ACTIVE",lifecycle.restore(restore,doc,reason).get("status"));
+        assertEquals(1,db.count("SELECT count(*) FROM drive.document_deletion WHERE document_id=? AND deleted_by=? AND reason='误上传'",doc,staff.userId()));
+        db.update("""
+            INSERT INTO drive.resource_grant(id,subject_id,resource_type,resource_id,action,effect,delegation_id,granted_by)
+            VALUES(?,?,'FOLDER',?,'DELETE','DENY',?,?)
+            """,UUID.randomUUID(),staff.userId(),shared,delegation,leader.userId());
+        assertFalse(documents.actions(staff,doc).contains("DELETE"));
+        assertEquals(403,assertThrows(ApiFault.class,()->lifecycle.recycle(context(staff,"DRIVE_DOCUMENT",doc,"DELETE",3),doc,reason)).status);
+        lifecycle.recycle(context(leader,"DRIVE_DOCUMENT",doc,"DELETE",3),doc,reason);
+        assertEquals(403,assertThrows(ApiFault.class,()->lifecycle.restore(context(staff,"DRIVE_DOCUMENT",doc,"RESTORE",4),doc,reason)).status);
+    }
+
     /** 回收后旧预览与原件都关闭，同号重试不重复回收，30天内禁止永久清理。 */
     @Test void recycleRetainsVersionsAndClosesOldDelivery() throws Exception {
         UUID doc=published(),preview=preview(staff,doc);var ctx=context(leader,"DRIVE_DOCUMENT",doc,"DELETE",1);var body=Sql.map("reason","回收验收");

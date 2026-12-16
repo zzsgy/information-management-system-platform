@@ -5,6 +5,7 @@ import { driveAccept, uploadDrive } from "./driveUpload";
 import { isDrivePreviewable } from "./drivePreview";
 import OfficeEditor from "./OfficeEditor.vue";
 import { useDriveDialog } from "./useDriveDialog";
+import DriveDeleteReason from "./DriveDeleteReason.vue";
 import DriveManagement from "./DriveManagement.vue";
 import OfficeStatus from "./OfficeStatus.vue";
 import Icon from "../preview/PlatformIcon.vue";
@@ -364,11 +365,11 @@ onUnmounted(() => {
             </button>
             <button
               v-if="doc.actions.includes('DELETE')"
-              class="secondary"
+              class="secondary danger"
               :disabled="busy"
               @click="choose('DELETE')"
             >
-              移入回收站
+              删除文件
             </button>
             <button
               v-if="
@@ -425,9 +426,6 @@ onUnmounted(() => {
             <label v-if="mode === 'RENAME'"
               >文件名称<input v-model="name" maxlength="512" required
             /></label>
-            <p v-if="mode === 'DELETE'">
-              文件将进入回收站，原件和历史版本继续保留。
-            </p>
             <p v-if="mode === 'RESTORE_VERSION'">
               恢复将追加一个新版本，不会删除当前版或中间版本。
             </p>
@@ -479,7 +477,11 @@ onUnmounted(() => {
                 }}。移动后目录权限可能改变，请确认可见范围。
               </p>
             </div>
-            <label
+            <template v-if="mode === 'DELETE'">
+              <strong>删除「{{ doc.name }}」</strong>
+              <DriveDeleteReason v-model="reason" :busy="busy" />
+            </template>
+            <label v-else
               >操作原因<textarea
                 v-model="reason"
                 maxlength="1000"
@@ -490,9 +492,9 @@ onUnmounted(() => {
             <div class="detail-actions">
               <button
                 class="primary"
-                :disabled="busy || (mode === 'MOVE' && !confirmation)"
+                :disabled="busy || (mode === 'DELETE' && !reason) || (mode === 'MOVE' && !confirmation)"
               >
-                确认操作</button
+                {{ mode === "DELETE" ? "确认删除" : "确认操作" }}</button
               ><button
                 type="button"
                 class="secondary"
