@@ -70,6 +70,9 @@ public class DriveLifecycle {
         var doc=policy.requireDocument(actor,id,"MOVE");var folder=policy.requireFolder(actor,target,"UPLOAD");
         if(!doc.get("publishing_department_id").equals(folder.get("department_id"))) throw ApiFault.invalid("文档须保留发布部门，请选择同部门目录");
         if(target.equals(doc.get("folder_id"))) throw ApiFault.invalid("目标目录与当前目录相同");
+        if(db.count("SELECT count(*) FROM drive.active_path(?) a JOIN drive.folder_scope s ON s.folder_id=a.id WHERE NOT EXISTS (SELECT FROM drive.active_path(?) b WHERE b.id=a.id)",doc.get("folder_id"),target)>0)
+            throw ApiFault.conflict("文件不能移出受限目录");
+        if(db.count("SELECT count(*) FROM drive.active_path(?) a JOIN drive.folder_scope s ON s.folder_id=a.id",target)>0) requireNoFiling(id);
         var source=db.required("SELECT zone,name FROM drive.folder WHERE id=?",doc.get("folder_id"));
         String digest=Crypto.hash(Crypto.json(Sql.map("document",id,"version",doc.get("row_version"),"target",target,"targetVersion",folder.get("row_version"),"rules",db.rows("SELECT id,version,state FROM drive.resource_grant WHERE resource_type='FOLDER' AND resource_id IN (SELECT id FROM drive.active_path(?) UNION SELECT id FROM drive.active_path(?)) ORDER BY id",target,doc.get("folder_id")),"delegations",db.rows("SELECT id,version,state FROM drive.delegation WHERE department_id=? ORDER BY id",doc.get("publishing_department_id")))));
         return Sql.map("sourceZone",source.get("zone"),"targetZone",folder.get("zone"),"targetName",folder.get("name"),"visibilityMayChange",true,"confirmationDigest",digest);
@@ -79,10 +82,15 @@ public class DriveLifecycle {
         Inputs.only(body,"targetFolderId","confirmationDigest","reason");Inputs.text(body,"reason",1000);UUID target=Inputs.uuid(body.get("targetFolderId"));String digest=Inputs.text(body,"confirmationDigest",64);
         return commands.run(ctx,id,"MOVE",body,doc->{active(doc);if(!Crypto.equal(digest,(String)moveCheck(ctx.actor(),id,target).get("confirmationDigest"))) throw ApiFault.conflict("目录或权限已变化，请重新确认可见范围");db.update("UPDATE drive.document SET folder_id=? WHERE id=?",target,id);return doc;});
     }
+    /** 档案员接收前保留来源和原访问范围。 */
+    private void requireNoFiling(UUID id) {
+        if(db.count("SELECT count(*) FROM drive.filing t JOIN drive.document_version v ON v.id=t.version_id WHERE v.document_id=? AND t.state='WAITING'",id)>0)
+            throw ApiFault.conflict("有待接收的归档申请，请先办理或退回");
+    }
     /** 进入回收站先失效所有旧页面；不删除版本或物理副本。 */
     public Map<String,Object> recycle(Commands.Context ctx,UUID id,Map<String,Object> body) {
         Inputs.only(body,"reason");Inputs.text(body,"reason",1000);
-        return commands.run(ctx,id,"DELETE",body,doc->{active(doc);db.update("UPDATE drive.document SET status='RECYCLED',deleted_at=CURRENT_TIMESTAMP,deleted_by=? WHERE id=?",ctx.actor().userId(),id);return doc;});
+        return commands.run(ctx,id,"DELETE",body,doc->{active(doc);requireNoFiling(id);db.update("UPDATE drive.document SET status='RECYCLED',deleted_at=CURRENT_TIMESTAMP,deleted_by=? WHERE id=?",ctx.actor().userId(),id);return doc;});
     }
     /** 回收恢复需要独立RESTORE动作；员工仅本人上传，负责人可恢复委托内文件。 */
     public Map<String,Object> restore(Commands.Context ctx,UUID id,Map<String,Object> body) {
@@ -96,14 +104,14 @@ public class DriveLifecycle {
     }
     /** 回收站的统计只覆盖当前允许恢复或清理的文件；到期只标记待处理。 */
     public Map<String,Object> recycleList(Actor actor,Map<String,String> query) {
-        actor.require("DRIVE.ACCESS");Inputs.only(query,"page","pageSize","keyword","deletedFrom","deletedTo","retention");int page=Inputs.integer(query.get("page"),1,1,100000),size=Inputs.integer(query.get("pageSize"),20,1,100);
+        actor.require("DRIVE.ACCESS");Inputs.only(query,"page","pageSize","keyword","deletedFrom","deletedTo","retention","deletedBy");int page=Inputs.integer(query.get("page"),1,1,100000),size=Inputs.integer(query.get("pageSize"),20,1,100);
         String keyword=query.getOrDefault("keyword","");if(keyword.length()>200)throw ApiFault.invalid("名称超过长度限制");
         String retention=Inputs.choice(query.getOrDefault("retention",""),"","RETAINED","ELAPSED");var dates=ListDateRange.parse(query,"deletedFrom","deletedTo");
-        String where=" FROM drive.document d WHERE status='RECYCLED' AND (drive.can_document(?,d.id,'RESTORE') OR drive.can_document(?,d.id,'PURGE')) AND position(lower(?) in lower(d.name))>0 AND (?::timestamptz IS NULL OR deleted_at>=?) AND (?::timestamptz IS NULL OR deleted_at<?) AND (?='' OR (deleted_at<=CURRENT_TIMESTAMP-interval '30 days')=(?='ELAPSED'))";
-        Object[] args={actor.userId(),actor.userId(),keyword,dates.from(),dates.from(),dates.until(),dates.until(),retention,retention};
-        long total=db.count("SELECT count(*)"+where,args);List<Object> parameters=new ArrayList<>(List.of(actor.userId(),actor.userId()));parameters.addAll(Arrays.asList(args));parameters.add(size);parameters.add((page-1)*size);
-        var rows=db.rows("SELECT d.*,deleted_at<=CURRENT_TIMESTAMP-interval '30 days' AS retention_elapsed,drive.can_document(?,d.id,'RESTORE') AS can_restore,drive.can_document(?,d.id,'PURGE') AS can_purge"+where+" ORDER BY deleted_at DESC,id LIMIT ? OFFSET ?",parameters.toArray());
-        return Sql.map("items",rows.stream().map(r->Sql.view(r,"id,name,folder_id,row_version,deleted_at,retention_elapsed,can_restore,can_purge")).toList(),"page",page,"pageSize",size,"total",total,"hasNext",(long)page*size<total);
+        String where=" FROM drive.document d WHERE status='RECYCLED' AND (drive.can_document(?,d.id,'RESTORE') OR drive.can_document(?,d.id,'PURGE')) AND position(lower(?) in lower(coalesce((SELECT name FROM iam.user_account WHERE id=d.deleted_by),'')))>0 AND position(lower(?) in lower(d.name))>0 AND (?::timestamptz IS NULL OR deleted_at>=?) AND (?::timestamptz IS NULL OR deleted_at<?) AND (?='' OR (deleted_at<=CURRENT_TIMESTAMP-interval '30 days')=(?='ELAPSED'))";
+        Object[] args={actor.userId(),actor.userId(),query.getOrDefault("deletedBy",""),keyword,dates.from(),dates.from(),dates.until(),dates.until(),retention,retention};
+        long total=db.count("SELECT count(*)"+where,args);List<Object> parameters=new ArrayList<>(List.of(actor.userId(),actor.userId(),actor.userId()));parameters.addAll(Arrays.asList(args));parameters.add(size);parameters.add((page-1)*size);
+        var rows=db.rows("SELECT d.*,(SELECT name FROM iam.user_account WHERE id=d.deleted_by) AS deleted_by_name, greatest(0,ceil(extract(epoch FROM (deleted_at+interval '30 days'-now()))/86400))::int AS remaining_days,(SELECT name FROM iam.user_account WHERE id=d.uploaded_by) AS uploaded_by_name,(SELECT name FROM drive.folder WHERE id=d.folder_id AND drive.can_folder(?,id,'VIEW')) AS folder_name,deleted_at<=CURRENT_TIMESTAMP-interval '30 days' AS retention_elapsed,drive.can_document(?,d.id,'RESTORE') AS can_restore,drive.can_document(?,d.id,'PURGE') AS can_purge"+where+" ORDER BY deleted_at DESC,id LIMIT ? OFFSET ?",parameters.toArray());
+        return Sql.map("items",rows.stream().map(r->Sql.view(r,"id,name,folder_id,row_version,deleted_at,deleted_by_name,remaining_days,folder_name,uploaded_by_name,retention_elapsed,can_restore,can_purge")).toList(),"page",page,"pageSize",size,"total",total,"hasNext",(long)page*size<total);
     }
     /** 下载元数据与实际流传输都检查独立权限；历史版本不能复用旧授权。 */
     public Map<String,Object> download(Actor actor,UUID document,UUID version) {
@@ -123,11 +131,41 @@ public class DriveLifecycle {
         }
         audit.event(actor.userId(),"DRIVE","DOCUMENT",document,"DOWNLOAD_DELIVERED","SUCCEEDED",request);
     }
-    /** 一次下载只固定所选文件和版本。压缩包不包含任何父目录信息。 */
+    /** 逐层验证可见性。只返回请求目录以下的路径，不暴露父目录或单独授权文件的位置。 */
+    private static final String VISIBLE_TREE="""
+        WITH RECURSIVE tree AS (
+            SELECT f.id,ARRAY[f.name::text] AS parts FROM drive.folder f WHERE f.id=? AND f.state='ACTIVE' AND drive.can_folder(?,f.id,'VIEW')
+            UNION ALL
+            SELECT f.id,array_append(t.parts,f.name::text) FROM tree t JOIN drive.folder f ON f.parent_id=t.id
+              WHERE f.state='ACTIVE' AND drive.can_folder(?,f.id,'VIEW')
+        )
+        """;
+    public List<Map<String,Object>> selection(Actor actor,UUID root,String action){
+        policy.requireFolder(actor,root,"VIEW");
+        String permission=action.equals("DOWNLOAD")?"drive.can_document(?,d.id,'DOWNLOAD')":"drive.can_file(?,d)";
+        var documents=db.rows(VISIBLE_TREE+"""
+            SELECT d.id,d.name,d.row_version,d.uploaded_by,d.folder_id,v.id AS version_id,v.version_no,o.byte_size,
+                   array_to_string(t.parts,' / ') AS location
+            FROM tree t JOIN drive.document d ON d.folder_id=t.id JOIN drive.document_version v ON v.id=d.current_version_id
+            JOIN storage.object o ON o.id=v.object_id AND o.state='READY'
+            WHERE d.status='ACTIVE' AND drive.can_document(?,d.id,'VIEW') AND
+            """+permission+" ORDER BY t.parts,d.name LIMIT 51",root,actor.userId(),actor.userId(),actor.userId(),actor.userId());
+        if(documents.size()>50)throw ApiFault.invalid("单批最多 50 份，请进入子目录分别操作");
+        return documents.stream().map(row->{
+            var result=Sql.view(row,"id,name,row_version,uploaded_by,folder_id,location");
+            result.put("currentVersion",Sql.map("id",row.get("version_id"),"versionNo",row.get("version_no"),"byteSize",row.get("byte_size")));
+            return result;
+        }).toList();
+    }
+
+    /** 平铺下载不暴露目录名，显式下载目录时仅保留该目录以下的结构。 */
     record BatchFile(UUID document,UUID version,String name,long bytes) {}
 
     /** 打包前一次核对整批，避免把无权文件、已换版的文件或超限请求交给下载器。 */
     List<BatchFile> batchFiles(Actor actor,List<UUID> versions) {
+        return batchFiles(actor,versions,null);
+    }
+    List<BatchFile> batchFiles(Actor actor,List<UUID> versions,UUID root) {
         actor.require("DRIVE.ACCESS");
         if(versions.isEmpty() || versions.size()>50 || new HashSet<>(versions).size()!=versions.size())
             throw ApiFault.invalid("请勾选 1 至 50 份不同的文件");
@@ -152,23 +190,41 @@ public class DriveLifecycle {
             ) files
             """,actor.userId(),ids)>50)
             throw new ApiFault(429,"SECURITY_RATE_LIMIT","本次选择加上近十分钟的下载超过 50 份，请减少选择或稍后重试");
+        Map<UUID,String> paths=new HashMap<>();
+        if(root!=null){
+            policy.requireFolder(actor,root,"VIEW");
+            for(var entry:db.rows(VISIBLE_TREE+"""
+                SELECT d.id,array_to_string(t.parts,'/') AS path FROM tree t JOIN drive.document d ON d.folder_id=t.id
+                WHERE d.current_version_id=ANY(?::uuid[]) AND drive.can_document(?,d.id,'VIEW')
+                """,root,actor.userId(),actor.userId(),ids,actor.userId())){
+                StringBuilder path=new StringBuilder();
+                for(String part:((String)entry.get("path")).split("/")){
+                    String segment=zipSegment(part);
+                    if(segment.isBlank()||segment.equals(".")||segment.equals(".."))throw ApiFault.invalid("目录名称无法打包");
+                    path.append(segment).append('/');
+                }
+                paths.put((UUID)entry.get("id"),path.toString());
+            }
+            if(paths.size()!=rows.size())throw ApiFault.conflict("目录已变更，请刷新后重新选择");
+        }
         Set<String> names=new HashSet<>();
         List<BatchFile> result=new ArrayList<>();
         for(var row:rows) {
             String name=versionName((String)row.get("name"),(String)row.get("original_name"));
-            result.add(new BatchFile((UUID)row.get("id"),(UUID)row.get("version_id"),zipName(name,names),((Number)row.get("byte_size")).longValue()));
+            result.add(new BatchFile((UUID)row.get("id"),(UUID)row.get("version_id"),zipName(paths.getOrDefault(row.get("id"),""),name,names),((Number)row.get("byte_size")).longValue()));
         }
         return result;
     }
 
     /** 不同目录可能有同名文件。只在 ZIP 内加序号，文件名不解释成路径。 */
-    private static String zipName(String name,Set<String> names) {
-        String plain=name.replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]","_");
+    private static String zipSegment(String name){return name.replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]","_");}
+    private static String zipName(String prefix,String name,Set<String> names) {
+        String plain=zipSegment(name);
         int dot=plain.lastIndexOf('.');
         String stem=dot>0?plain.substring(0,dot):plain,suffix=dot>0?plain.substring(dot):"";
         String entry=plain;
-        for(int n=2;!names.add(nameKey(entry));n++) entry=stem+" ("+n+")"+suffix;
-        return entry;
+        for(int n=2;!names.add(nameKey(prefix+entry));n++) entry=stem+" ("+n+")"+suffix;
+        return prefix+entry;
     }
 
     /** 每个条目复用单件下载的原件校验、分块撤权检查与交付审计，不在内存中拼装整包。 */

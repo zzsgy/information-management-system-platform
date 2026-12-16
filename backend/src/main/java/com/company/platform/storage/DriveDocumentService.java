@@ -69,7 +69,7 @@ public class DriveDocumentService {
     public List<String> actions(Actor actor,UUID document) {return db.rows("SELECT act FROM unnest(ARRAY['DOWNLOAD','EDIT','DELETE','MOVE','COLLABORATE']) AS a(act) WHERE drive.can_document(?,?,act)",actor.userId(),document).stream().map(r->(String)r.get("act")).toList();}
     /** 文件描述联合筛选在权限过滤后、分页前执行，目录名称也遵守独立目录可见范围。 */
     public Map<String,Object> documents(Actor actor,Map<String,String> query) {
-        actor.require("DRIVE.ACCESS");Inputs.only(query,"folderId","page","pageSize","keyword","departmentId","fileType","uploader","folderName","uploadedFrom","uploadedTo","space");
+        actor.require("DRIVE.ACCESS");Inputs.only(query,"folderId","page","pageSize","keyword","departmentId","fileType","uploader","folderName","uploadedFrom","uploadedTo","space","view","sort");
         UUID folder=query.get("folderId")==null?null:Inputs.uuid(query.get("folderId"));if(folder!=null)policy.requireFolder(actor,folder,"VIEW");
         UUID department=query.get("departmentId")==null?null:Inputs.uuid(query.get("departmentId"));
         int page=Inputs.integer(query.get("page"),1,1,100000),size=Inputs.integer(query.get("pageSize"),20,1,100);String keyword=query.getOrDefault("keyword",""),type=query.getOrDefault("fileType","").toLowerCase(Locale.ROOT);
@@ -80,17 +80,55 @@ public class DriveDocumentService {
         List<Object> parameters=new ArrayList<>();
         Collections.addAll(parameters,actor.userId(),folder,keyword,department,department,type,type,uploader,uploader,folderName,actor.userId(),folderName,dates.from(),dates.from(),dates.until(),dates.until());
         String where=" FROM visible d JOIN drive.document_version v ON v.id=d.current_version_id AND v.document_id=d.id JOIN storage.object o ON o.id=v.object_id AND o.state='READY' JOIN iam.user_account uploader ON uploader.id=d.uploaded_by JOIN drive.folder f ON f.id=d.folder_id WHERE position(lower(?) in lower(d.name))>0 AND (?::uuid IS NULL OR d.publishing_department_id=?) AND (?='' OR lower(d.name) LIKE '%.'||?) AND (?='' OR position(lower(?) in lower(uploader.name||' '||uploader.employee_no))>0) AND (?='' OR (drive.can_folder(?,d.folder_id,'VIEW') AND position(lower(?) in lower(f.name))>0)) AND (?::timestamptz IS NULL OR d.created_at>=?) AND (?::timestamptz IS NULL OR d.created_at<?)"+DriveSpace.from(query).condition(actor,parameters);
+        String view=Inputs.choice(query.getOrDefault("view",""),"","RECENT","SUBSCRIBED","DUE","DUPLICATE","WAITING");
+        String sort=Inputs.choice(query.getOrDefault("sort",""),"","NAME","SIZE");
+        String order=switch(sort){case "NAME" -> "lower(d.name)";case "SIZE" -> "o.byte_size DESC";default -> "d.updated_at DESC";};
+        if(view.equals("RECENT")){
+            where+=" AND EXISTS(SELECT FROM storage.preview_session ps WHERE ps.document_id=d.id AND ps.user_id=?)";
+            parameters.add(actor.userId());
+            order="(SELECT max(ps.expires_at) FROM storage.preview_session ps WHERE ps.document_id=d.id AND ps.user_id=?) DESC";
+        }else if(view.equals("SUBSCRIBED")){
+            where+=" AND EXISTS(SELECT FROM drive.personal_folder pf JOIN drive.active_path(d.folder_id) a ON a.id=pf.folder_id WHERE pf.user_id=? AND pf.subscribed)";
+            parameters.add(actor.userId());
+        }else if(view.equals("DUE")){
+            where+=" AND EXISTS(SELECT FROM drive.contract_reminder r WHERE r.document_id=d.id AND r.due_on<=current_date+30)";
+        }else if(view.equals("DUPLICATE")){
+            where+=" AND o.sha256 IN (SELECT oo.sha256 FROM visible dd JOIN drive.document_version vv ON vv.id=dd.current_version_id JOIN storage.object oo ON oo.id=vv.object_id GROUP BY oo.sha256 HAVING count(*)>1)";
+            order="o.sha256";
+        }else if(view.equals("WAITING")){
+            where+=" AND EXISTS(SELECT FROM drive.filing t JOIN drive.document_version dv ON dv.id=t.version_id WHERE dv.document_id=d.id AND t.state='WAITING')";
+        }
         long total=db.count(prefix+"SELECT count(*)"+where,parameters.toArray());
+        if(view.equals("RECENT"))parameters.add(2,actor.userId());
         Collections.addAll(parameters,size,(page-1)*size);
         // 仅对当前页补充人员及目录信息；单文件授权不能顺带公开未授权的目录名。
         parameters.add(actor.userId());
         parameters.add(actor.userId());
-        var rows=db.rows(prefix+", listed AS (SELECT d.*,v.id AS version_id,v.version_no,o.media_type,o.byte_size,o.sha256"+where+" ORDER BY d.updated_at DESC,d.id LIMIT ? OFFSET ?) SELECT p.*,u.name AS uploaded_by_name,CASE WHEN drive.can_folder(?,p.folder_id,'VIEW') THEN f.name END AS folder_name,drive.can_document(?,p.id,'DOWNLOAD') AS can_download FROM listed p JOIN iam.user_account u ON u.id=p.uploaded_by JOIN drive.folder f ON f.id=p.folder_id ORDER BY p.updated_at DESC,p.id",parameters.toArray());
+        Collections.addAll(parameters,actor.userId(),actor.userId(),actor.userId(),actor.userId());
+        var rows=db.rows(prefix+", listed AS (SELECT d.*,v.id AS version_id,v.version_no,o.media_type,o.byte_size,o.sha256,row_number() OVER (ORDER BY "+order+",d.id) AS pos"+where+" ORDER BY pos LIMIT ? OFFSET ?) "+"""
+            SELECT p.*,u.name AS uploaded_by_name,CASE WHEN drive.can_folder(?,p.folder_id,'VIEW') THEN f.name END AS folder_name,
+              drive.can_document(?,p.id,'DOWNLOAD') AS can_download,drive.can_document(?,p.id,'DELETE') AS can_delete,
+              drive.can_document(?,p.id,'MOVE') AS can_move,drive.can_file(?,live) AS can_file,r.due_on,
+              t.filing_state,t.filing_version,CASE WHEN p.uploaded_by=? THEN t.reason END AS return_reason
+            FROM listed p JOIN drive.document live ON live.id=p.id JOIN iam.user_account u ON u.id=p.uploaded_by JOIN drive.folder f ON f.id=p.folder_id
+            LEFT JOIN drive.contract_reminder r ON r.document_id=p.id
+            LEFT JOIN LATERAL (
+              SELECT v.version_no AS filing_version,t.reason,CASE
+                WHEN t.state<>'RECEIVED' THEN t.state
+                WHEN ar.electronic_version_id IS DISTINCT FROM t.electronic_id THEN 'REPLACED'
+                WHEN ar.state='PUBLISHED' AND ar.current_pdf_version_id=e.pdf_version_id
+                  THEN CASE WHEN t.version_id=p.current_version_id THEN 'FILED' ELSE 'NEW_VERSION' END
+                WHEN ar.state='DRAFT' THEN 'RECEIVED' ELSE 'REVIEW' END AS filing_state
+              FROM drive.document_version v JOIN drive.filing t ON t.version_id=v.id
+              LEFT JOIN archive.electronic_version e ON e.id=t.electronic_id LEFT JOIN archive.record ar ON ar.id=e.record_id
+              WHERE v.document_id=p.id ORDER BY v.version_no DESC,t.submitted_at DESC LIMIT 1
+            ) t ON true ORDER BY p.pos
+            """,parameters.toArray());
         if(folder!=null) pdfPages.offer(rows);
         // 刷新文件列表时重取已打开目录的上传权，避免页面沿用委托变更前的判断。
         boolean folderCanUpload=folder!=null&&Boolean.TRUE.equals(db.required(
                 "SELECT drive.can_folder(?,?,'UPLOAD') AS allowed",actor.userId(),folder).get("allowed"));
-        return Sql.map("items",rows.stream().map(row->{var item=Sql.view(row,"id,folder_id,folder_name,can_download,publishing_department_id,uploaded_by,uploaded_by_name,name,current_version_id,status,row_version,collaboration_enabled,created_at,updated_at");item.put("currentVersion",Sql.map("id",row.get("version_id"),"versionNo",row.get("version_no"),"mediaType",row.get("media_type"),"byteSize",row.get("byte_size"),"sha256",row.get("sha256")));return item;}).toList(),"page",page,"pageSize",size,"total",total,"hasNext",(long)page*size<total,"folderCanUpload",folderCanUpload,
+        return Sql.map("items",rows.stream().map(row->{var item=Sql.view(row,"id,folder_id,folder_name,can_download,can_delete,can_move,can_file,due_on,filing_state,filing_version,return_reason,publishing_department_id,uploaded_by,uploaded_by_name,name,current_version_id,status,row_version,collaboration_enabled,created_at,updated_at");item.put("currentVersion",Sql.map("id",row.get("version_id"),"versionNo",row.get("version_no"),"mediaType",row.get("media_type"),"byteSize",row.get("byte_size"),"sha256",row.get("sha256")));return item;}).toList(),"page",page,"pageSize",size,"total",total,"hasNext",(long)page*size<total,"folderCanUpload",folderCanUpload,
                 "folderCanGrant",folder!=null && canGrant(actor,folder,false));
     }
     /** 只决定当前目录或文档是否展示个人授权入口。子目录管理、协作管理与个人授权相互独立。 */

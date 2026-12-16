@@ -7,6 +7,8 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import java.io.*;
 import java.math.BigDecimal;
 import java.nio.file.*;
@@ -172,8 +174,86 @@ public class ArchiveChecklists implements StorageDomainPolicy {
     public Map<String,Object> bind(Commands.Context context,UUID box,Map<String,Object> body){Inputs.only(body,"items");var inputs=Inputs.objects(body.get("items"),100);if(inputs.isEmpty())throw ApiFault.invalid("请选择待上传的电子文件");Set<UUID> records=new HashSet<>(),uploads=new HashSet<>();for(var input:inputs){Inputs.only(input,"recordId","uploadSessionId","expectedVersion");if(!records.add(Inputs.uuid(input.get("recordId")))||!uploads.add(Inputs.uuid(input.get("uploadSessionId"))))throw ApiFault.invalid("一条清单只能对应一份电子文件，同一上传不能分配两次");}
         return commands.run(context,body,"ARCHIVE_BOX",box,"UPLOAD_CHECKLIST_DOCUMENTS",true,()->editableBox(context.actor(),box,false),()->{var parent=editableBox(context.actor(),box,true);Commands.version(context,parent);
             for(var input:inputs){UUID recordId=Inputs.uuid(input.get("recordId"));var record=db.required("SELECT * FROM archive.record WHERE id=? AND box_id=? AND state='DRAFT' FOR UPDATE",recordId,box);if(((Number)record.get("row_version")).intValue()!=Inputs.integer(input.get("expectedVersion"),0,1,Integer.MAX_VALUE))throw ApiFault.conflict("清单条目已变化，请重新对应文件");var object=upload(context.actor(),Inputs.uuid(input.get("uploadSessionId")),recordId,"ARCHIVE_ATTACHMENT");
-                UUID version=UUID.randomUUID();int number=(int)db.count("SELECT COALESCE(max(version_no),0)+1 FROM archive.electronic_version WHERE record_id=?",recordId);db.update("INSERT INTO archive.electronic_version(id,record_id,version_no,original_object_id,created_by) VALUES(?,?,?,?,?)",version,recordId,number,object.get("id"),context.actor().userId());db.update("UPDATE archive.record SET electronic_version_id=?,row_version=row_version+1,updated_at=CURRENT_TIMESTAMP WHERE id=?",version,recordId);db.update("INSERT INTO storage.object_reference(id,object_id,owner_type,owner_id,reference_kind) VALUES(?,?,'ARCHIVE_ELECTRONIC_VERSION',?,'BUSINESS')",UUID.randomUUID(),object.get("id"),version);}
+                bindObject(context,recordId,(UUID)object.get("id"));}
             touchBox(context.actor(),box);return items(context.actor(),box);},id->items(context.actor(),id));}
+
+    /** 普通上传和公盘接收共用附件版本、引用和清单更新，原公盘对象永不直接作为档案附件。 */
+    private UUID bindObject(Commands.Context context,UUID recordId,UUID objectId){
+        UUID version=UUID.randomUUID();
+        int number=(int)db.count("SELECT COALESCE(max(version_no),0)+1 FROM archive.electronic_version WHERE record_id=?",recordId);
+        db.update("INSERT INTO archive.electronic_version(id,record_id,version_no,original_object_id,created_by) VALUES(?,?,?,?,?)",version,recordId,number,objectId,context.actor().userId());
+        db.update("UPDATE archive.record SET electronic_version_id=?,row_version=row_version+1,updated_at=CURRENT_TIMESTAMP WHERE id=?",version,recordId);
+        db.update("INSERT INTO storage.object_reference(id,object_id,owner_type,owner_id,reference_kind) VALUES(?,?,'ARCHIVE_ELECTRONIC_VERSION',?,'BUSINESS')",UUID.randomUUID(),objectId,version);
+        return version;
+    }
+
+    /** 当前草稿盒所属部门的排队申请，不暴露其他部门或受限目录的数据。 */
+    public List<Map<String,Object>> filings(Actor actor,UUID box){
+        var parent=editableBox(actor,box,false);
+        return db.rows("""
+            SELECT t.id,t.destination,t.submitted_at,u.name AS requester,d.name,v.version_no,o.original_name,o.byte_size
+            FROM drive.filing t JOIN iam.user_account u ON u.id=t.requester_id JOIN drive.document_version v ON v.id=t.version_id
+            JOIN drive.document d ON d.id=v.document_id JOIN storage.object o ON o.id=v.object_id
+            WHERE t.state='WAITING' AND d.publishing_department_id=? AND d.status='ACTIVE'
+            AND NOT EXISTS(SELECT FROM drive.active_path(d.folder_id) a JOIN drive.folder_scope s ON s.folder_id=a.id)
+            ORDER BY t.submitted_at,t.id
+            """,parent.get("department_id")).stream().map(row->Sql.view(row,"id,destination,submitted_at,requester,name,version_no,original_name,byte_size")).toList();
+    }
+
+    /** 只接收到本盒尚未绑定附件的草稿条目。退回保留原因及历史，允许同版本重提。 */
+    public Map<String,Object> handleFiling(Commands.Context ctx,UUID box,Map<String,Object> body){
+        Inputs.only(body,"filingId","recordId","reason","expectedVersion");
+        UUID filing=Inputs.uuid(body.get("filingId")),record=Inputs.nullableUuid(body.get("recordId"));
+        String action=record==null?"RETURN_DRIVE":"RECEIVE_DRIVE";
+        return commands.run(ctx,body,"ARCHIVE_BOX",box,action,true,()->editableBox(ctx.actor(),box,false),()->{
+            var parent=editableBox(ctx.actor(),box,true);
+            Commands.version(ctx,parent);
+            UUID department=(UUID)parent.get("department_id");
+            var source=db.required("""
+                SELECT o.*,t.version_id FROM drive.filing t JOIN drive.document_version v ON v.id=t.version_id
+                JOIN drive.document d ON d.id=v.document_id JOIN storage.object o ON o.id=v.object_id
+                WHERE t.id=? AND t.state='WAITING' AND d.publishing_department_id=? AND d.status='ACTIVE'
+                AND NOT EXISTS(SELECT FROM drive.active_path(d.folder_id) a JOIN drive.folder_scope s ON s.folder_id=a.id)
+                FOR UPDATE OF t
+                """,filing,department);
+            if(record==null){
+                db.update("UPDATE drive.filing SET state='RETURNED',reason=?,handled_at=now(),handled_by=? WHERE id=?",Inputs.text(body,"reason",500),ctx.actor().userId(),filing);
+            }else{
+                var line=db.required("SELECT * FROM archive.record WHERE id=? AND box_id=? AND department_id=? AND state='DRAFT' FOR UPDATE",record,box,department);
+                if(line.get("electronic_version_id")!=null||line.get("candidate_revision_id")!=null||((Number)line.get("row_version")).intValue()!=Inputs.integer(body.get("expectedVersion"),0,1,Integer.MAX_VALUE))
+                    throw ApiFault.conflict("清单条目已变化或已有电子文件，请重新选择空白条目");
+                UUID object=copyOriginal(source,department,filing);
+                UUID version=bindObject(ctx,record,object);
+                db.update("UPDATE drive.filing SET state='RECEIVED',handled_at=now(),handled_by=?,electronic_id=? WHERE id=?",ctx.actor().userId(),version,filing);
+                touchBox(ctx.actor(),box);
+            }
+            return items(ctx.actor(),box);
+        },id->items(ctx.actor(),id));
+    }
+
+    /** 公盘与档案使用独立存储键。重新核验双副本、文件类型与病毒检测，事务回滚同步移除新副本。 */
+    private UUID copyOriginal(Map<String,Object> source,UUID department,UUID filing){
+        protection.requireReadable("DRIVE");
+        if(!"READY".equals(source.get("state")))throw ApiFault.conflict("原件不可用，请退回核查");
+        String name=(String)source.get("original_name"),media=(String)source.get("media_type"),sha=(String)source.get("sha256");
+        long size=((Number)source.get("byte_size")).longValue();
+        UUID service=services.require(Inputs.uuid(services.configured("platform.scanner.archive-service-id")),"FILE_CHECK","ARCHIVE",department,"FILE_CHECK");
+        Path path=files.get().verifiedPrimary((String)source.get("storage_key"),size,sha);
+        try(var stream=Files.newInputStream(path)){
+            if(scanner.scan(path)!=ClamFileScanner.Verdict.CLEAN||!media.equals(FileMediaCheck.detect(path,name,media)))
+                throw new ApiFault(422,"ARCHIVE_IMPORT_REJECTED","公盘文件未通过档案检测，未接收");
+            String key=files.get().receive(stream,size,sha);
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization(){
+                @Override public void afterCompletion(int state){if(state==STATUS_ROLLED_BACK)files.get().rollbackNew(key);}
+            });
+            UUID object=UUID.randomUUID();
+            db.update("""
+                INSERT INTO storage.object(id,module,storage_key,sha256,byte_size,media_type,original_name,object_kind,state,service_identity_id,check_result_ref)
+                VALUES(?,'ARCHIVE',?,?,?,?,?,'ORIGINAL','READY',?,?)
+                """,object,key,sha,size,media,name,service,"DRIVE_FILING:"+filing);
+            return object;
+        }catch(IOException ex){throw new ApiFault(503,"ARCHIVE_COPY_FAILED","公盘原件复制失败，请稍后重试");}
+    }
 
     /** 真实Office转换或PDF解析在事务外；最终固定原件、候选及版本再提交，错误可重试。 */
     public Map<String,Object> prepare(Actor actor,UUID recordId){protection.requireWritable("ARCHIVE","PREPARE_ELECTRONIC");var record=authority.record(recordId);editableBox(actor,(UUID)record.get("box_id"),false);if(!record.get("state").equals("DRAFT"))throw ApiFault.conflict("当前文件不可处理");UUID version=Inputs.uuid(record.get("electronic_version_id"));var row=db.required("SELECT v.*,o.storage_key,o.sha256,o.byte_size,o.media_type,o.original_name FROM archive.electronic_version v JOIN storage.object o ON o.id=v.original_object_id WHERE v.id=? AND v.record_id=? AND o.state='READY'",version,recordId);if(row.get("state").equals("READY"))return items(actor,(UUID)record.get("box_id"));

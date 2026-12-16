@@ -292,6 +292,11 @@ class DriveLifecycleIntegrationTest {
             assertEquals(429,assertThrows(ApiFault.class,()->lifecycle.batchFiles(staff,versions)).status);
             tx.setRollbackOnly();
         });
+        assertEquals(2,lifecycle.selection(staff,folder,"DOWNLOAD").size());
+        assertEquals(2,lifecycle.selection(staff,folder,"SUBMIT_FILING").size());
+        var paths=lifecycle.batchFiles(staff,versions,folder);
+        assertTrue(paths.getFirst().name().endsWith("/合同/一月/协议.pdf"));
+        assertTrue(paths.getLast().name().endsWith("/合同/二月/协议.pdf"));
         lifecycle.streamBatch(staff,lifecycle.batchFiles(staff,versions),out,request);
         try(var zip=new ZipInputStream(new ByteArrayInputStream(out.toByteArray()))) {
             for(String entry:List.of("协议.pdf","协议 (2).pdf")) {
@@ -785,6 +790,10 @@ class DriveLifecycleIntegrationTest {
     }
     @Test void recycleFiltersApplyToFilesAndFoldersAndPageCounts()throws Exception{
         UUID document=published();lifecycle.recycle(context(leader,"DRIVE_DOCUMENT",document,"DELETE",1),document,Sql.map("reason","筛选回收项目"));
+        var mine=lifecycle.recycleList(leader,Map.of("deletedBy","验收负责人"));
+        assertEquals(1L,mine.get("total"));
+        assertEquals("验收负责人",((Map<?,?>)((List<?>)mine.get("items")).getFirst()).get("deletedByName"));
+        assertEquals(0L,lifecycle.recycleList(leader,Map.of("deletedBy","验收员工")).get("total"));
         db.update("UPDATE drive.document SET deleted_at='2026-09-01T16:00:00Z' WHERE id=?",document);
         copies(document,leader,"回收验收文件",25,"2026-08-01T00:00:00Z","2026-09-02T15:59:59.999Z");
         copies(document,leader,"保留验收文件",1,"2026-08-01T00:00:00Z",Instant.now().minus(Duration.ofDays(1)).toString());

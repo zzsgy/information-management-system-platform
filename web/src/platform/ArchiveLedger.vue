@@ -59,6 +59,58 @@ interface Line extends ArchiveRecord {
   errorMessage: string | null;
   originalName: string | null;
 }
+/** 草稿盒只列出本部门尚未处理的公盘版本。 */
+interface Filing { id: string; name: string; versionNo: number; destination: string; requester: string; originalName: string }
+const inbox = ref("");
+const waiting = ref<Filing[]>([]);
+const incoming = ref("");
+const targetLine = ref("");
+const returnReason = ref("");
+
+async function showFilings(box: Box) {
+  busy.value = true;
+  error.value = "";
+  incoming.value = targetLine.value = returnReason.value = "";
+  try {
+    waiting.value = await api<Filing[]>(`/archive/boxes/${box.id}/drive-filings`);
+    inbox.value = box.id;
+  } catch (failure) {
+    error.value = (failure as Error).message;
+  } finally {
+    busy.value = false;
+  }
+}
+
+/** 先接收固定原件，再按已有流程处理预览；预览失败时仍可在该行重试。 */
+async function handleFiling(box: Box, accept: boolean) {
+  const line = contents[box.id].find(row => row.id === targetLine.value);
+  if (accept && !line) return;
+  const password = await ask(accept ? "确认接收公盘原件并绑定清单" : "退回公盘归档申请");
+  if (!password) return;
+  busy.value = true;
+  error.value = "";
+  try {
+    const result = await mutate<Contents>(`/archive/boxes/${box.id}/drive-filings`, "POST",
+      accept ? { filingId: incoming.value, recordId: line!.id, expectedVersion: line!.rowVersion }
+             : { filingId: incoming.value, reason: returnReason.value },
+      box.id, "ARCHIVE_BOX", accept ? "RECEIVE_DRIVE" : "RETURN_DRIVE", password, box.rowVersion);
+    contents[box.id] = result.items;
+    replaceBox(result.box);
+    waiting.value = waiting.value.filter(row => row.id !== incoming.value);
+    incoming.value = targetLine.value = returnReason.value = "";
+    if (accept) {
+      const prepared = await api<Contents>(`/archive/records/${line!.id}/prepare-electronic`, { method: "POST", body: "{}" });
+      contents[box.id] = prepared.items;
+      replaceBox(prepared.box);
+    }
+  } catch (failure) {
+    error.value = (failure as Error).message;
+    await loadContents(box);
+  } finally {
+    busy.value = false;
+  }
+}
+
 interface Contents {
   box: Box;
   items: Line[];
@@ -1213,6 +1265,10 @@ onUnmounted(() => {
                           存档份数为纸质档份数；同一条目仅需一份电子文件。按序号升序排列。
                         </p>
                       </div>
+                      <button v-if="box.state === 'DRAFT'" class="secondary" :disabled="busy"
+                        @click="inbox === box.id ? inbox = '' : showFilings(box)">
+                        {{ inbox === box.id ? '收起待接收' : '接收公盘文件' }}
+                      </button>
                       <button
                         class="secondary"
                         :disabled="
@@ -1225,6 +1281,31 @@ onUnmounted(() => {
                         <Icon name="upload" :size="16" />批量上传文档
                       </button>
                     </header>
+                    <div v-if="inbox === box.id && box.state === 'DRAFT'" class="filing-inbox">
+                      <strong>本部门待接收 · {{ waiting.length }}</strong>
+                      <button class="text-button" :disabled="busy" @click="showFilings(box)">刷新</button>
+                      <template v-if="waiting.length">
+                        <label>公盘申请
+                          <select v-model="incoming" :disabled="busy" @change="targetLine = returnReason = ''">
+                            <option value="">请选择文件和版本</option>
+                            <option v-for="entry in waiting" :key="entry.id" :value="entry.id">
+                              {{ entry.name }} · V{{ entry.versionNo }} · {{ entry.requester }} · 建议归入 {{ entry.destination }}
+                            </option>
+                          </select>
+                        </label>
+                        <template v-if="incoming">
+                          <label>绑定到本盒空白条目
+                            <select v-model="targetLine" :disabled="busy">
+                              <option value="">选择条目，缺少条目请先补录清单</option>
+                              <option v-for="row in contents[box.id].filter(x => x.state === 'DRAFT' && !x.electronicVersionId && !x.candidateRevisionId)" :key="row.id" :value="row.id">{{ row.itemNo }} · {{ row.title }}</option>
+                            </select>
+                          </label>
+                          <button class="primary" :disabled="busy || !targetLine" @click="handleFiling(box,true)">接收并生成预览</button>
+                          <label>退回原因<input v-model.trim="returnReason" :disabled="busy" maxlength="500" placeholder="退回时必填" /></label>
+                          <button class="secondary" :disabled="busy || !returnReason" @click="handleFiling(box,false)">退回申请</button>
+                        </template>
+                      </template>
+                    </div>
                     <table class="attachment-table">
                       <thead>
                         <tr>
@@ -2347,6 +2428,9 @@ small {
   padding: 0 0 20px;
   background: var(--brand-soft);
 }
+.filing-inbox { display:flex; align-items:end; flex-wrap:wrap; gap:12px; padding:16px; background:var(--surface-muted); }
+.filing-inbox label { display:grid; gap:6px; flex:1 1 260px; min-width:0; }
+.filing-inbox select { width:100%; min-width:0; }
 .box-contents {
   margin: 0 16px 0 40px;
   border: 1px solid var(--line);

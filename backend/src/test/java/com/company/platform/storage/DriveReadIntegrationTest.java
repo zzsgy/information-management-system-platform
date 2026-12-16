@@ -49,6 +49,107 @@ class DriveReadIntegrationTest {
     @Autowired DriveAccessService access;@Autowired DriveFilePolicy policy;@Autowired PlatformTransactionManager manager;
     @Autowired ConfigurableEnvironment environment;
     @Autowired ReadingRuntime runtime;
+    @Autowired com.company.platform.archive.ArchiveChecklists checklists;
+
+    /** 合成档案盒与清单仅作为接收目标，真实申请、退回、复制、检测和预览走生产服务。 */
+    @Test void receiveDriveVersionIntoArchive() throws Exception {
+        UUID doc=published(),box=UUID.randomUUID(),line=UUID.randomUUID();
+        UUID service=UUID.randomUUID();
+        db.update("INSERT INTO iam.service_identity(id,service_type,name,allowed_module,department_scope,allowed_actions,credential_ref,valid_until) VALUES(?,'FILE_CHECK','档案隔离检测','ARCHIVE',?::uuid[],'{FILE_CHECK}','test-only',now()+interval '1 day')",service,"{"+department+"}");
+        db.update("""
+            INSERT INTO iam.user_role(id,user_id,role_id,department_id,valid_from,assigned_by,module,role_code)
+            SELECT ?,?,id,?,now(),?,'ARCHIVE',code FROM iam.role WHERE module='ARCHIVE' AND code='DEPARTMENT_ARCHIVIST'
+            """,UUID.randomUUID(),staff.userId(),department,admin.userId());
+        Actor clerk=login(staffNo,password);
+        for(String type:List.of("BOX","RECORD")){
+            db.update("INSERT INTO archive.directory_template(id,template_key,version_no,category_code,object_type,name,fields,created_by) VALUES(?,?,1,'COMMON',?,'合成清单','[]',?)",UUID.randomUUID(),type+box,type,staff.userId());
+        }
+        db.update("""
+            INSERT INTO archive.box(id,box_no,department_id,title,classification,retention_code,archive_date,category_code,carrier_type,owner_id,number_month,keywords,template_version_id,created_by)
+            SELECT ?,?,?,'合成移交盒','GENERAL','YJ',current_date,'COMMON','ELECTRONIC',?,date_trunc('month',now()),'{移交}',id,?
+            FROM archive.directory_template WHERE object_type='BOX' AND category_code='COMMON' LIMIT 1
+            """,box,box.toString(),department,staff.userId(),staff.userId());
+        db.update("""
+            INSERT INTO archive.record(id,file_no,box_id,item_no,department_id,classification,category_code,carrier_type,title,keywords,owner_id,archive_date,retention_code,template_version_id,created_by)
+            SELECT ?,?,?,1,?,'GENERAL','COMMON','ELECTRONIC','合成接收条目','{移交}',?,current_date,'YJ',id,?
+            FROM archive.directory_template WHERE object_type='RECORD' AND category_code='COMMON' LIMIT 1
+            """,line,line.toString(),box,department,staff.userId(),staff.userId());
+        var body=Sql.map("versionId",policy.requireDocument(leader,doc,"VIEW").get("current_version_id").toString(),"destination","归档验收");
+        workspace.file(context(leader,"DRIVE_COLLECTION",doc,"SUBMIT_FILING",null),doc,body);
+        assertThrows(ApiFault.class,()->checklists.filings(leader,box));
+        var first=checklists.filings(clerk,box).getFirst();
+        checklists.handleFiling(context(clerk,"ARCHIVE_BOX",box,"RETURN_DRIVE",1),box,Sql.map("filingId",first.get("id").toString(),"reason","修订说明"));
+        workspace.file(context(leader,"DRIVE_COLLECTION",doc,"SUBMIT_FILING",null),doc,body);
+        var source=checklists.filings(clerk,box).getFirst();
+        var request=Sql.map("filingId",source.get("id").toString(),"recordId",line.toString(),"expectedVersion",1);
+        environment.getPropertySources().addFirst(new MapPropertySource("filing-test",Map.of("platform.scanner.archive-service-id",service.toString())));
+        try{
+            NativeScanner.DOWN.set(true);
+            assertThrows(ApiFault.class,()->checklists.handleFiling(context(clerk,"ARCHIVE_BOX",box,"RECEIVE_DRIVE",1),box,request));
+            assertEquals(1,checklists.filings(clerk,box).size());
+            NativeScanner.DOWN.set(false);
+            var confirm=context(clerk,"ARCHIVE_BOX",box,"RECEIVE_DRIVE",1);
+            checklists.handleFiling(confirm,box,request);
+            checklists.handleFiling(confirm,box,request);
+            checklists.prepare(clerk,line);
+            assertTrue(checklists.filings(clerk,box).isEmpty());
+            assertEquals(1L,db.count("""
+                SELECT count(*) FROM drive.filing t JOIN drive.document_version v ON t.version_id=v.id
+                JOIN archive.electronic_version e ON t.electronic_id=e.id JOIN storage.object a ON a.id=e.original_object_id
+                JOIN storage.object d ON d.id=v.object_id WHERE e.record_id=? AND e.state='READY' AND d.sha256=a.sha256
+                  AND a.module='ARCHIVE' AND d.storage_key<>a.storage_key
+                """,line));
+        }finally{
+            NativeScanner.DOWN.set(false);
+            environment.getPropertySources().remove("filing-test");
+        }
+    }
+
+    @Autowired DriveWorkspaceController workspace;
+    @Autowired DriveLifecycle lifecycle;
+    @Autowired DriveFolders driveFolders;
+
+    /** 机密名单覆盖原来可读的同事和平台管理员，旧预览、搜索与原件出口同步收紧。 */
+    @Test void restrictedDriveScope() throws Exception {
+        folder=(UUID)access.folder(context(admin,"DRIVE_COLLECTION",ApiController.COLLECTION,"CREATE_FOLDER",null),
+            Sql.map("zone","DEPARTMENT_INTERNAL","departmentId",department.toString(),"name","内部合同"+UUID.randomUUID())).get("id");
+        UUID doc=published(),old=preview(staff,doc);
+        var body=Sql.map("mode","CONFIDENTIAL","members",List.of(leader.userId().toString()));
+        int revision=((Number)db.required("SELECT row_version FROM drive.folder WHERE id=?",folder).get("row_version")).intValue();
+        assertThrows(ApiFault.class,()->workspace.configure(context(staff,"FOLDER",folder,"SET_SCOPE",revision),folder,body));
+        workspace.configure(context(admin,"FOLDER",folder,"SET_SCOPE",revision),folder,body);
+        policy.requireDocument(leader,doc,"VIEW");
+        assertThrows(ApiFault.class,()->policy.requireDocument(leader,doc,"DOWNLOAD"));
+        assertThrows(ApiFault.class,()->policy.requireDocument(admin,doc,"VIEW"));
+        assertThrows(ApiFault.class,()->reading.page(staff,old,1,UUID.randomUUID()));
+        assertEquals(0L,documents.documents(staff,Map.of("departmentId",department.toString())).get("total"));
+        assertEquals(0L,documents.documents(admin,Map.of("departmentId",department.toString())).get("total"));
+        assertEquals(1L,documents.documents(leader,Map.of("folderId",folder.toString())).get("total"));
+        workspace.configure(context(admin,"FOLDER",folder,"SET_SCOPE",revision+1),folder,Sql.map("mode","NORMAL","members",List.of()));
+        policy.requireDocument(staff,doc,"VIEW");
+    }
+
+    /** 当前版只可移交一次，未接收不能删除，查询过滤不影响名单。 */
+    @Test void filingAndRecycleFilters() throws Exception {
+        UUID doc=published();
+        var matches=workspace.conflicts(leader,folder,List.of(Sql.map("name","新文件.pdf"),Sql.map("name","已发布验收.pdf")));
+        assertEquals(1,matches.size());
+        assertEquals(doc,matches.getFirst().get("id"));
+        assertEquals(1,matches.getFirst().get("idx"));
+        assertEquals(false,matches.getFirst().get("canEdit"));
+        var row=policy.requireDocument(leader,doc,"VIEW");
+        var body=Sql.map("versionId",row.get("current_version_id").toString(),"destination","验收档案");
+        assertThrows(ApiFault.class,()->workspace.file(context(staff,"DRIVE_COLLECTION",doc,"SUBMIT_FILING",null),doc,body));
+        workspace.file(context(leader,"DRIVE_COLLECTION",doc,"SUBMIT_FILING",null),doc,body);
+        assertThrows(ApiFault.class,()->workspace.file(context(leader,"DRIVE_COLLECTION",doc,"SUBMIT_FILING",null),doc,body));
+        for(String view:List.of("WAITING","RECENT","DUE","DUPLICATE","SUBSCRIBED")){
+            var result=documents.documents(leader,Map.of("folderId",folder.toString(),"view",view));
+            assertEquals(view.equals("WAITING")?1L:0L,result.get("total"));
+        }
+        assertEquals(0L,lifecycle.recycleList(leader,Map.of("deletedBy","无匹配")).get("total"));
+        assertEquals(0L,driveFolders.recycledFolders(leader,Map.of("deletedBy","无匹配")).get("total"));
+    }
+
     @Autowired DrivePdfPages pdfPages;
     @Autowired DrivePdfBuilder builder;
     @Autowired OfficeGateway office;
@@ -90,7 +191,7 @@ class DriveReadIntegrationTest {
     private void evidence(String mode,boolean expired) throws Exception {
         Path key=Path.of(System.getenv("IMS_PLATFORM_PROTECTION_KEY"));if(!Files.exists(key)) {Files.writeString(key,Crypto.token(),StandardOpenOption.CREATE_NEW);PrivateFiles.restrict(key);}
         Instant now=Instant.now().minusSeconds(expired?120:0);
-        var state=Sql.map("instanceId",db.required("SELECT id FROM platform_meta.instance").get("id").toString(),"nodeId",System.getenv("IMS_PLATFORM_NODE_ID"),"epoch",1,"issuedAt",now.toString(),"expiresAt",now.plusSeconds(60).toString(),"mode",mode,"oldPrimaryFenced",true,"replicaVerifiedAt",now.toString(),"backupId",UUID.randomUUID().toString(),"backupProtectedAt",now.toString(),"writableModules",List.of("DRIVE"));
+        var state=Sql.map("instanceId",db.required("SELECT id FROM platform_meta.instance").get("id").toString(),"nodeId",System.getenv("IMS_PLATFORM_NODE_ID"),"epoch",1,"issuedAt",now.toString(),"expiresAt",now.plusSeconds(60).toString(),"mode",mode,"oldPrimaryFenced",true,"replicaVerifiedAt",now.toString(),"backupId",UUID.randomUUID().toString(),"backupProtectedAt",now.toString(),"writableModules",List.of("DRIVE","ARCHIVE"));
         state.put("signature",Crypto.hmac(Files.readString(key),Crypto.json(state)));Files.writeString(Path.of(System.getenv("IMS_PLATFORM_PROTECTION_EVIDENCE")),Crypto.json(state));
     }
     /** 按真实分片、合并与扫描步骤进入检测，不直接改对象READY状态。 */

@@ -26,6 +26,16 @@ public class ArchiveChecklistController {
     }
     @PostMapping("/api/v1/archive/boxes/{box}/checklist-preview") public Map<String,Object> preview(@PathVariable UUID box,@RequestBody Map<String,Object> body,HttpServletRequest request){Inputs.only(body,"uploadSessionId");return ok(checklists.preview(actor(request),box,Inputs.uuid(body.get("uploadSessionId"))),request);}
     @PostMapping("/api/v1/archive/boxes/{box}/checklists") public Map<String,Object> create(@PathVariable UUID box,@RequestBody Map<String,Object> body,HttpServletRequest request){return ok(checklists.importChecklist(context(request),box,body),request);}
+    /** 本部门档案员在可编辑盒中查看待接收版本。 */
+    @GetMapping("/api/v1/archive/boxes/{box}/drive-filings")
+    public Map<String,Object> filings(@PathVariable UUID box,HttpServletRequest request){
+        return ok(checklists.filings(actor(request),box),request);
+    }
+    /** 办理一份申请，须再验证身份，清单已占用时拒绝覆盖。 */
+    @PostMapping("/api/v1/archive/boxes/{box}/drive-filings")
+    public Map<String,Object> handle(@PathVariable UUID box,@RequestBody Map<String,Object> body,HttpServletRequest request){
+        return ok(checklists.handleFiling(context(request),box,body),request);
+    }
     @PostMapping("/api/v1/archive/boxes/{box}/electronic-files") public Map<String,Object> bind(@PathVariable UUID box,@RequestBody Map<String,Object> body,HttpServletRequest request){return ok(checklists.bind(context(request),box,body),request);}
     @PostMapping("/api/v1/archive/records/{record}/prepare-electronic") public Map<String,Object> prepare(@PathVariable UUID record,@RequestBody Map<String,Object> body,HttpServletRequest request){Inputs.only(body);return ok(checklists.prepare(actor(request),record),request);}
     /** 独立签名源地址只用于当前档案转换，浏览器会话不能代替文档服务签名。 */

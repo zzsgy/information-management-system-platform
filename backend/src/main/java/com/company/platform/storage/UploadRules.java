@@ -54,7 +54,7 @@ public final class UploadRules {
         return new Spec(module,Inputs.uuid(body.get("businessContextId")),purpose,name,size,sha(body.get("expectedSha256")),media,relativeFolder(body,purpose));
     }
     /** 浏览器提供的相对目录只用于公盘元数据，拒绝绝对路径、空层级和上级跳转。 */
-    private static String relativeFolder(Map<String,Object> body,String purpose) {
+    static String relativeFolder(Map<String,Object> body,String purpose) {
         if(!body.containsKey("relativeFolder")) return null;
         if(!purpose.equals("DRIVE_FILE")) throw ApiFault.invalid("仅公盘新文件支持上传文件夹");
         String path=Inputs.text(body,"relativeFolder",128*129);

@@ -34,17 +34,22 @@ public class DriveLifecycleController {
     @PostMapping("/recycle/documents/{id}/restore") public Map<String,Object> restore(@PathVariable UUID id,@RequestBody Map<String,Object> body,HttpServletRequest request) {return ok(lifecycle.restore(context(request),id,body),request);}
     /** 保留期满后负责人可逻辑清理；绝不自动擦除历史和备份。 */
     @DeleteMapping("/recycle/documents/{id}") public Map<String,Object> purge(@PathVariable UUID id,@RequestBody Map<String,Object> body,HttpServletRequest request) {return ok(lifecycle.purge(context(request),id,body),request);}
+    /** 展开当前目录下可见且有操作权的文件，超过单批上限时提示进入子目录。 */
+    @GetMapping("/folders/{id}/selection")
+    public Map<String,Object> selection(@PathVariable UUID id,@RequestParam String action,HttpServletRequest request){
+        return ok(lifecycle.selection(actor(request),id,Inputs.choice(action,"DOWNLOAD","SUBMIT_FILING")),request);
+    }
     /** 在当前公盘页面先显示整批授权或额度错误，避免让浏览器跳转到错误响应。 */
     @GetMapping("/downloads/batch/check")
-    public Map<String,Object> checkBatch(@RequestParam List<UUID> versions,HttpServletRequest request) {
-        return ok(Sql.map("count",lifecycle.batchFiles(actor(request),versions).size()),request);
+    public Map<String,Object> checkBatch(@RequestParam List<UUID> versions,@RequestParam(required=false) UUID root,HttpServletRequest request) {
+        return ok(Sql.map("count",lifecycle.batchFiles(actor(request),versions,root).size()),request);
     }
 
     /** 按勾选顺序流式交付 1 至 50 份当前版本。直接访问也会先逐一核对权限。 */
     @GetMapping("/downloads/batch")
-    public void downloadBatch(@RequestParam List<UUID> versions,HttpServletRequest request,HttpServletResponse response) throws IOException {
+    public void downloadBatch(@RequestParam List<UUID> versions,@RequestParam(required=false) UUID root,HttpServletRequest request,HttpServletResponse response) throws IOException {
         Actor actor=actor(request);
-        var files=lifecycle.batchFiles(actor,versions);
+        var files=lifecycle.batchFiles(actor,versions,root);
         response.setContentType("application/zip");
         response.setHeader("Cache-Control","no-store");
         response.setHeader("X-Content-Type-Options","nosniff");

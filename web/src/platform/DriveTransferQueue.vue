@@ -1,11 +1,14 @@
 <script setup lang="ts">
-import { computed, onUnmounted, ref } from "vue";
-import { api, ApiError } from "./api";
-import { driveCheckIssue, driveFileSize, driveJobError, publishDriveFile, transferDrive } from "./driveUpload";
+import { computed, inject, onUnmounted, ref } from "vue";
+import { api, ApiError, mutate } from "./api";
+import { driveCheckIssue, driveFileSize, driveJobError, publishDriveFile, transferDrive, uploadDrive } from "./driveUpload";
 
 /** 每份文件绑定选择时的公盘目录。发送完成即释放本地文件引用，检测与下一份传输并行。 */
 interface Target { id: string; name: string; departmentName?: string }
+interface Match { idx: number; id: string; folderId: string; versionNo: number; rowVersion: number; canEdit: boolean }
 interface Entry {
+  match?: Match;
+  choice?: "skip" | "rename" | "version";
   key: number;
   file?: File;
   name: string;
@@ -53,18 +56,52 @@ let sending = false;
 let monitoring = false;
 let timer: ReturnType<typeof setTimeout> | undefined;
 
-function add(files: File[], folder: Target) {
-  if (!active.value) rows.value = [];
+const ask = inject<(title: string) => Promise<string | null>>("askPassword")!;
+const pending = ref<Entry[]>([]), checkingNames = ref(false), checkError = ref("");
+const conflicts = computed(() => pending.value.filter(row => row.match));
+
+/** 按一百份一批核对同名文件，用户决策前不传输原件。 */
+async function add(files: File[], folder: Target, relativePaths?: Map<File,string>) {
+  if (checkingNames.value || pending.value.length) { checkError.value = "请先完成当前文件名核对，再添加下一批文件。"; return; }
+  const batch: Entry[] = [];
+  checkError.value = "";
   const root = folder.departmentName && folder.departmentName !== folder.name
     ? folder.departmentName + " / " + folder.name : folder.name;
   for (const file of files) {
-    const relativeFolder = file.webkitRelativePath?.split("/").slice(0, -1).join("/") || undefined;
-    rows.value.push({
+    const relativeFolder = relativePaths?.get(file) || file.webkitRelativePath?.split("/").slice(0, -1).join("/") || undefined;
+    batch.push({
       key: ++sequence, file, name: file.name, relativeFolder, folderId: folder.id,
       destination: relativeFolder ? root + " / " + relativeFolder : root,
       size: file.size, sent: 0, stage: "queued", label: "等待上传",
     });
   }
+  checkingNames.value = true;
+  try {
+    for (let offset=0;offset<batch.length;offset+=100) {
+      const group=batch.slice(offset,offset+100);
+      const matches=await api<Match[]>(`/drive/folders/${folder.id}/conflicts`, {
+        method:"POST", signal, body:JSON.stringify({ files:group.map(({ name, relativeFolder }) => ({name,relativeFolder})) })
+      });
+      for (const match of matches) {
+        const row=group[match.idx];
+        row.match=match;
+        row.choice="skip";
+        row.name=row.name.replace(/(\.[^.]+)$/, " (副本)$1");
+      }
+    }
+    pending.value=batch;
+    if (!conflicts.value.length) enqueue();
+  } catch (failure) { if (!signal.aborted) checkError.value=(failure as Error).message; }
+  finally { checkingNames.value = false; }
+}
+
+function enqueue() {
+  checkError.value = "";
+  const accepted = pending.value.filter(row => row.choice !== "skip");
+  pending.value = [];
+  if (!accepted.length) return;
+  if (!active.value) rows.value = [];
+  for (const row of accepted) rows.value.push(row);
   expanded.value = true;
   if (!sending) void sendQueue();
 }
@@ -77,6 +114,29 @@ async function sendQueue() {
     if (row.stage !== "queued") continue;
     row.stage = "sending";
     try {
+      if (row.choice === "version" && row.match) {
+        // 新版本必须在原文档的 EDIT 上下文独立上传，不能挪用目录上传凭据。
+        const target=row.match;
+        row.name=row.file!.name;
+        row.uploadId=await uploadDrive(row.file!,target.id,"DRIVE_VERSION",(label,value) => {
+          row.label=label + (value == null ? "" : " " + value + "%");
+        },signal);
+        row.sent=row.size;
+        const password=await ask(`将「${row.name}」发布为 V${target.versionNo+1}`);
+        if (!password) {
+          row.stage="pending";
+          row.label="已检测，请在待处理上传中继续发布版本";
+          emit("pending");
+          continue;
+        }
+        await mutate(`/drive/documents/${target.id}/versions`,"POST",{uploadSessionId:row.uploadId,reason:"同名文件更新"},
+          target.id,"DRIVE_DOCUMENT","EDIT",password,target.rowVersion);
+        row.stage="done";
+        row.label="已发布新版本";
+        row.documentId=target.id;
+        emit("published",{id:target.id,name:row.name,folderId:target.folderId,folderName:row.destination,rootId:row.folderId});
+        continue;
+      }
       const receipt = await transferDrive(row.file!, row.folderId, "DRIVE_FILE", (label, value, sentBytes) => {
         row.label = label + (value == null ? "" : " " + value + "%");
         if (sentBytes !== undefined) row.sent = sentBytes;
@@ -185,7 +245,7 @@ function resolved(uploadId: string, document: { id: string; name: string }) {
   row.name = document.name;
   row.label = "已发布";
 }
-defineExpose({ add, processing, rows, resolved });
+defineExpose({ add, processing, rows, resolved, checkingNames });
 onUnmounted(() => {
   controller.abort();
   clearTimeout(timer);
@@ -193,6 +253,27 @@ onUnmounted(() => {
 </script>
 
 <template>
+  <p v-if="checkingNames" role="status">正在核对上传目录和文件名…</p>
+  <p v-if="checkError" class="form-error" role="alert">{{ checkError }}</p>
+  <div v-if="conflicts.length" class="conflict-shade">
+    <form role="dialog" aria-modal="true" aria-label="同名文件处理" class="panel conflict-list" @submit.prevent="enqueue">
+      <h2>发现 {{ conflicts.length }} 份同名文件</h2>
+      <p>共选择 {{ pending.length }} 份。同名文件默认跳过，其余文件照常上传。</p>
+      <div v-for="row in conflicts" :key="row.key" class="conflict-choice">
+        <strong>{{ row.file?.name }} · 当前 V{{ row.match?.versionNo }}</strong>
+        <small>{{ row.destination }}</small>
+        <select v-model="row.choice" aria-label="同名处理方式">
+          <option value="skip">跳过</option><option value="rename">改名保留两份</option>
+          <option v-if="row.match?.canEdit" value="version">上传为新版本</option>
+        </select>
+        <input v-if="row.choice === 'rename'" v-model.trim="row.name" required maxlength="512" aria-label="另存为" />
+      </div>
+      <footer>
+        <button class="secondary" type="button" @click="pending = []">取消整批</button>
+        <button class="primary">确认处理</button>
+      </footer>
+    </form>
+  </div>
   <section v-if="visible" class="drive-processing" aria-label="上传进度">
     <header>
       <div class="totals" role="status">
@@ -229,6 +310,10 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
+.conflict-shade {position:fixed;inset:0;background:#0e253855;display:grid;place-items:center;z-index:80}
+.conflict-list {padding:22px;width:min(94vw,520px);max-height:88vh;overflow:auto}
+.conflict-choice {display:grid;gap:8px;border-top:1px solid var(--line);padding:14px 0;overflow-wrap:anywhere}
+.conflict-list footer {display:flex;gap:10px;justify-content:flex-end}
 .drive-processing { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; font-size: 13px; margin-bottom: 12px; overflow-wrap: anywhere; }
 header, .totals, .overall, li, .state, li > div { display: flex; align-items: center; gap: 6px 14px; flex-wrap: wrap; }
 header { justify-content: space-between; padding: 8px 16px; background: var(--brand-soft); border-radius: 10px 10px 0 0; }

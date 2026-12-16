@@ -8,6 +8,10 @@ interface Item {
   name: string;
   rowVersion: number;
   deletedAt: string;
+  deletedByName: string;
+  remainingDays: number;
+  folderName?: string;
+  uploadedByName?: string;
   retentionElapsed: boolean;
   canRestore: boolean;
   canPurge: boolean;
@@ -29,11 +33,13 @@ const items = ref<Item[]>([]),
 const kind = ref("files"),
   folderPage = ref(1),
   folderTotal = ref(0),
+  deletedBy = ref(""),
   keyword = ref(""),
   deletedFrom = ref(""),
   deletedTo = ref(""),
   retention = ref("");
 const applied = ref({
+  deletedBy: "",
   keyword: "",
   deletedFrom: "",
   deletedTo: "",
@@ -77,6 +83,7 @@ async function load() {
 function search() {
   chosen.value = undefined;
   applied.value = {
+    deletedBy: deletedBy.value.trim(),
     keyword: keyword.value,
     deletedFrom: deletedFrom.value,
     deletedTo: deletedTo.value,
@@ -86,7 +93,7 @@ function search() {
   void load();
 }
 function resetSearch() {
-  keyword.value = deletedFrom.value = deletedTo.value = retention.value = "";
+  keyword.value = deletedBy.value = deletedFrom.value = deletedTo.value = retention.value = "";
   search();
 }
 function switchTab(tab: string) {
@@ -162,6 +169,7 @@ onMounted(load);
           maxlength="200"
           placeholder="文件或目录名称"
       /></label>
+      <label class="list-filter-field">删除人<input v-model="deletedBy" maxlength="100" placeholder="输入姓名" /></label>
       <label class="list-filter-field"
         >保留状态<select v-model="retention">
           <option value="">全部状态</option>
@@ -244,19 +252,19 @@ onMounted(load);
         <thead>
           <tr>
             <th>名称</th>
-            <th>回收时间</th>
+            <th>删除人</th><th>删除时间</th>
             <th>保留状态</th>
             <th>操作</th>
           </tr>
         </thead>
         <tbody v-if="loading">
-          <tr><td colspan="4" role="status" class="muted">正在查询回收项目…</td></tr>
+          <tr><td colspan="5" role="status" class="muted">正在查询回收项目…</td></tr>
         </tbody>
         <tbody v-else>
           <tr v-for="item in kind === 'files' ? items : []" :key="item.id">
-            <td>{{ item.name }}</td>
-            <td>{{ dateTime(item.deletedAt) }}</td>
-            <td>{{ item.retentionElapsed ? "保留期已满" : "保留中" }}</td>
+            <td>{{ item.name }}<div class="muted">{{ item.folderName || "目录未授权" }} · {{ item.uploadedByName }} 上传</div></td>
+            <td>{{ item.deletedByName }}</td><td>{{ dateTime(item.deletedAt) }}</td>
+            <td>{{ item.retentionElapsed ? "保留期已满" : `剩余 ${item.remainingDays} 天` }}</td>
             <td>
               <button
                 v-if="item.canRestore"
@@ -275,8 +283,8 @@ onMounted(load);
           </tr>
           <tr v-for="item in kind === 'folders' ? folders : []" :key="item.id">
             <td>目录 · {{ item.name }}</td>
-            <td>{{ dateTime(item.deletedAt) }}</td>
-            <td>{{ item.retentionElapsed ? "保留期已满" : "保留中" }}</td>
+            <td>{{ item.deletedByName }}</td><td>{{ dateTime(item.deletedAt) }}</td>
+            <td>{{ item.retentionElapsed ? "保留期已满" : `剩余 ${item.remainingDays} 天` }}</td>
             <td>
               <button
                 class="text-button"
@@ -293,7 +301,7 @@ onMounted(load);
             </td>
           </tr>
           <tr v-if="!error && !currentTotal">
-            <td colspan="4" class="muted">
+            <td colspan="5" class="muted">
               当前条件下暂无有权处理的回收项目。
             </td>
           </tr>
@@ -356,7 +364,7 @@ onMounted(load);
 }
 .recycle-search {
   display: grid;
-  grid-template-columns: minmax(166px, 1.5fr) minmax(114px, .9fr) repeat(3, minmax(142px, 1fr)) auto;
+  grid-template-columns: minmax(166px, 1.5fr) minmax(114px, .9fr) repeat(4, minmax(120px, 1fr)) auto;
   align-items: end;
   gap: 12px;
   margin: 16px 0 8px;

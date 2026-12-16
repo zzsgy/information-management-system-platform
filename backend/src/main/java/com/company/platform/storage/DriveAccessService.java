@@ -12,7 +12,7 @@ public class DriveAccessService {
     private final Sql db;private final IdentityService identity;private final DriveFilePolicy policy;private final StorageBoundaries protection;private final Commands commands;
     public DriveAccessService(Sql db,IdentityService identity,DriveFilePolicy policy,StorageBoundaries protection,Commands commands) {this.db=db;this.identity=identity;this.policy=policy;this.protection=protection;this.commands=commands;}
     /** 只允许公盘IT基础管理者，不由平台角色推导权限。 */
-    private void it(Actor actor) {actor.require("DRIVE.ROLES_MANAGE");if(!actor.systemAdministrator() && actor.roles().stream().noneMatch(r->"DRIVE".equals(r.get("module"))&&"IT_ADMIN".equals(r.get("code")))) throw ApiFault.denied();}
+    void it(Actor actor) {actor.require("DRIVE.ROLES_MANAGE");if(!actor.systemAdministrator() && actor.roles().stream().noneMatch(r->"DRIVE".equals(r.get("module"))&&"IT_ADMIN".equals(r.get("code")))) throw ApiFault.denied();}
     /** 顶层只登记目录元数据，由公盘 IT 创建；子目录继承父区和部门，受写入保护和有效委托约束。 */
     public Map<String,Object> folder(Commands.Context ctx,Map<String,Object> body) {
         Inputs.only(body,"parentId","zone","departmentId","name");String name=Inputs.text(body,"name",128);

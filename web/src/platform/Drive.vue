@@ -4,6 +4,8 @@ import EmptyState from "./EmptyState.vue";
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import { ApiError, api, query, profile, dateTime, type Department, type Page } from "./api";
 import Icon from "../preview/PlatformIcon.vue";
+import DriveActions from "./DriveActions.vue";
+import DriveScope from "./DriveScope.vue";
 import DriveFilePanel from "./DriveFilePanel.vue";
 import DriveRecycle from "./DriveRecycle.vue";
 import DriveManagement from "./DriveManagement.vue";
@@ -16,6 +18,9 @@ import { isDrivePreviewable } from "./drivePreview";
 
 /** 只接收服务端已投影的业务目录，不保存存储键或实体路径。 */
 interface Folder {
+  restricted?: boolean;
+  favorite?: boolean;
+  subscribed?: boolean;
   departmentId: string;
   parentId: string | null;
   rowVersion: number;
@@ -53,7 +58,84 @@ interface Preview {
   /** 实际页数。 */ pageCount: number;
 }
 /** 列表允许勾选的下载权与单份详情的动作清单分开返回。 */
-interface ListedDocument extends Document { canDownload: boolean }
+interface ListedDocument extends Document {
+  canDownload: boolean; canMove: boolean; canDelete: boolean; canFile: boolean;
+  uploadedBy: string; dueOn?: string; filingState?: string; filingVersion?: number; returnReason?: string;
+}
+const statuses: Record<string,string> = { WAITING:"待接收", RECEIVED:"已接收", REVIEW:"归档审批中", FILED:"已归档", NEW_VERSION:"归档后有新版本", RETURNED:"已退回", REPLACED:"附件已替换" };
+const actionSheet = ref<InstanceType<typeof DriveActions>>();
+const scopeEditor = ref(false), treeVisible = ref(window.innerWidth > 1250);
+const view = ref(""), sort = ref("");
+const personal = ref<Folder[]>([]);
+const preferenceBusy = ref(false);
+const currentPreference = computed(() => personal.value.find(row => row.id === selected.value?.id));
+const isIT = computed(() => profile.value?.roles.some(role => ["PLATFORM","DRIVE"].includes(role.module) && role.code === "IT_ADMIN"));
+async function loadPersonal() {
+  try { personal.value = await api<Folder[]>("/drive/personal-folders"); }
+  catch (failure) { error.value = (failure as Error).message; }
+}
+async function togglePreference(kind: "favorite"|"subscribed") {
+  if (!selected.value || preferenceBusy.value) return;
+  preferenceBusy.value = true;
+  const row = currentPreference.value;
+  const body = { favorite: !!row?.favorite, subscribed: !!row?.subscribed };
+  body[kind] = !body[kind];
+  try {
+    await api(`/drive/folders/${selected.value.id}/preference`, { method:"POST", headers:{ "X-Operation-Id":crypto.randomUUID() }, body:JSON.stringify(body) });
+    await loadPersonal();
+    if (view.value === "SUBSCRIBED") await load();
+  } catch (failure) { error.value = (failure as Error).message; }
+  finally { preferenceBusy.value = false; }
+}
+
+/** 目录树按需读取展开层，复用右侧列表及其权限过滤。 */
+const branches = ref(new Map<string,Folder[]>());
+const expanded = ref(new Set<string>());
+const nodes = computed(() => {
+  const rows: { folder: Folder; path: Folder[] }[] = [];
+  function append(parent: string, path: Folder[]) {
+    for (const folder of branches.value.get(parent) || []) {
+      const next = [...path,folder];
+      rows.push({ folder, path:next });
+      if (expanded.value.has(folder.id)) append(folder.id,next);
+    }
+  }
+  append("",[]);
+  return rows;
+});
+async function expandNode(folder: Folder) {
+  if (expanded.value.delete(folder.id)) return;
+  const current = generation;
+  try {
+    const children: Folder[] = [];
+    for (let page=1; ; page++) {
+      const data = await listFolders(folder.id,page);
+      if (generation !== current) return;
+      children.push(...data.items);
+      if (!data.hasNext) break;
+    }
+    branches.value.set(folder.id,children);
+    expanded.value.add(folder.id);
+  } catch (failure) { error.value = (failure as Error).message; }
+}
+function jump(path: Folder[]) {
+  trail.value = path;
+  void open(path.at(-1) || null);
+}
+function jumpFavorite(folder: Folder) {
+  space.value = "ALL";
+  sharedDepartment.value = "";
+  branches.value.clear();
+  branches.value.set("",[folder]);
+  jump([folder]);
+}
+function resetScope() {
+  scopeEditor.value = false;
+  personal.value = [];
+  void loadPersonal();
+  jump([]);
+}
+
 /** 目录、文档和分页独立维护，当前层不加载整棵公司文件树。 */
 const folders = ref<Folder[]>([]),
   selected = ref<Folder | null>(null),
@@ -112,8 +194,6 @@ const filterSummary = computed(() => {
     uploadedFrom && `从 ${uploadedFrom}`, uploadedTo && `至 ${uploadedTo}`,
   ].filter(Boolean).join(" · ");
 });
-const showAllFolders = ref(false);
-const visibleFolders = computed(() => showAllFolders.value ? folders.value : folders.value.slice(0, 4));
 const loading = ref(true);
 const listError = ref("");
 const folderPage = ref(1),
@@ -149,7 +229,7 @@ async function open(folder: Folder | null) {
   choosingFolder.value = false;
   dragging.value = false;
   selected.value = folder;
-  showAllFolders.value = false;
+
   loading.value = true;
   listError.value = "";
   recycle.value = false;
@@ -164,6 +244,9 @@ async function open(folder: Folder | null) {
     const data = await listFolders(folder?.id);
     if (current !== generation || !alive) return;
     folders.value = data.items;
+    if (!folder) { branches.value.clear(); expanded.value.clear(); }
+    else expanded.value.add(folder.id);
+    branches.value.set(folder?.id || "",folders.value);
     moreFolders.value = data.hasNext;
     if (!folder && space.value === "OTHER_DEPARTMENT_SHARED" && !sharedDepartment.value) {
       const options: typeof sharedDepartments.value = [];
@@ -192,7 +275,7 @@ async function nextFolders() {
   try {
     const result = await listFolders(selected.value?.id, folderPage.value + 1);
     if (current !== generation || !alive) return;
-    showAllFolders.value = true;
+
     folders.value.push(...result.items);
     folderPage.value++;
     moreFolders.value = result.hasNext;
@@ -268,13 +351,14 @@ async function load() {
   listError.value = "";
   try {
     const result = await api<Page<ListedDocument> & { folderCanUpload: boolean; folderCanGrant: boolean }>(
-      `/drive/documents?${query({ folderId: selected.value?.id, space: space.value, departmentId: sharedDepartment.value, ...applied.value, page: page.value, pageSize: 20 })}`,
+      `/drive/documents?${query({ folderId: selected.value?.id, space: space.value, departmentId: sharedDepartment.value, ...applied.value, view:view.value, sort:sort.value, page: page.value, pageSize: 20 })}`,
     );
     if (current !== generation || request !== fileRequest || !alive) return;
     documents.value = result.items;
     for (const doc of result.items) {
       const picked = selections.value.get(doc.id);
-      if (picked && (!doc.canDownload || picked.id !== doc.currentVersion.id)) selections.value.delete(doc.id);
+      if (picked && (!selectableRow(doc) || picked.currentVersion.id !== doc.currentVersion.id)) selections.value.delete(doc.id);
+      else if (picked) selections.value.set(doc.id,doc);
     }
     total.value = result.total;
     if (selected.value) {
@@ -311,6 +395,7 @@ async function turnPage(delta: number) {
   fileList.value?.scrollIntoView({ block: "start" });
 }
 function resetSearch() {
+  view.value = sort.value = "";
   filters.value = { ...emptyFilters };
   search();
 }
@@ -328,6 +413,7 @@ function chooseDepartment(id: string) {
   back(-1);
 }
 function changeSpace(value: string) {
+  view.value = "";
   space.value = value;
   sharedDepartments.value = [];
   chooseDepartment("");
@@ -364,10 +450,12 @@ async function waitJob(id: string, current: number) {
   );
 }
 /** 勾选跨页保留，换目录或重新搜索时清空，避免下载上一处看不到的选择。 */
-const selections = ref(new Map<string, Document["currentVersion"]>());
-const selectable = computed(() => documents.value.filter(doc => doc.canDownload));
+const selections = ref(new Map<string, ListedDocument>());
+const pickedRows = computed(() => Array.from(selections.value.values()));
+function selectableRow(doc: ListedDocument) { return doc.canDownload || doc.canMove || doc.canDelete || doc.canFile; }
+const selectable = computed(() => documents.value.filter(selectableRow));
 const checkedOnPage = computed(() => selectable.value.filter(doc => selections.value.has(doc.id)).length);
-const selectedBytes = computed(() => Array.from(selections.value.values()).reduce((sum, version) => sum + version.byteSize, 0));
+const selectedBytes = computed(() => Array.from(selections.value.values()).reduce((sum, version) => sum + version.currentVersion.byteSize, 0));
 const overPageLimit = computed(() => selections.value.size + selectable.value.length - checkedOnPage.value > 50);
 const downloading = ref(false);
 const downloadError = ref("");
@@ -378,12 +466,28 @@ function clearDownloads() {
 function selectDownloads(items: ListedDocument[], checked: boolean) {
   downloadError.value = "";
   for (const doc of items) {
-    if (checked) selections.value.set(doc.id, doc.currentVersion);
+    if (checked) selections.value.set(doc.id, doc);
     else selections.value.delete(doc.id);
   }
 }
-async function downloadSelected() {
-  const versions = Array.from(selections.value.values(), version => version.id).join(",");
+/** 整个目录只处理当前可见且具备对应动作的版本，下载不带上级路径。 */
+async function folderAction(action: "DOWNLOAD"|"SUBMIT_FILING") {
+  const folder = selected.value;
+  if (!folder) return;
+  error.value = "";
+  try {
+    const rows = await api<ListedDocument[]>(`/drive/folders/${folder.id}/selection?action=${action}`);
+    if (selected.value?.id !== folder.id) return;
+    if (!rows.length) {
+      error.value = action === "DOWNLOAD" ? "没有可下载的文件。" : "没有可移交的文件。仅支持本人上传且有下载权的本部门普通 PDF 或 Office 原件。";
+      return;
+    }
+    if (action === "DOWNLOAD") await downloadSelected(rows,folder.id);
+    else actionSheet.value?.open(rows,action);
+  } catch (failure) { error.value = (failure as Error).message; }
+}
+async function downloadSelected(rows: ListedDocument[] = pickedRows.value, root?: string) {
+  const versions = rows.map(doc => doc.currentVersion.id).join(",") + (root ? "&root=" + root : "");
   const url = "/drive/downloads/batch";
   downloading.value = true;
   downloadError.value = "";
@@ -396,7 +500,8 @@ async function downloadSelected() {
     link.download = "公盘文件.zip";
     link.click();
   } catch (failure) {
-    downloadError.value = (failure as Error).message;
+    if (root) error.value = (failure as Error).message;
+    else downloadError.value = (failure as Error).message;
   } finally {
     downloading.value = false;
   }
@@ -408,15 +513,33 @@ function pickFile(event: Event) {
   input.value = "";
   if (files.length) queueFiles(files);
 }
-function dropFile(event: DragEvent) {
+/** 浏览器分批给出目录内容，读到空批次才算结束。 */
+async function dropFile(event: DragEvent) {
   dragging.value = false;
-  const data = event.dataTransfer;
-  if (!data) return;
-  if (Array.from(data.items).some(item => item.webkitGetAsEntry?.()?.isDirectory)) {
-    error.value = canUploadFolder.value ? "请点「上传文件夹」选择整个目录，以保留原来的层级。" : "请选择要上传的文件。本部门内部目录支持上传整个文件夹。";
-    return;
+  const data = event.dataTransfer, folder = selected.value;
+  if (!data || !folder?.canUpload) return;
+  const entries = Array.from(data.items).map(item => item.webkitGetAsEntry?.()).filter((x): x is FileSystemEntry => !!x);
+  if (!entries.some(item => item.isDirectory)) { queueFiles(Array.from(data.files)); return; }
+  if (!canUploadFolder.value) { error.value = "仅本部门内部目录支持上传整个文件夹。"; return; }
+  const paths = new Map<File,string>();
+  async function collect(entry: FileSystemEntry, parent: string) {
+    if (entry.isFile) {
+      const file = await new Promise<File>((resolve,reject) => (entry as FileSystemFileEntry).file(resolve,reject));
+      paths.set(file,parent);
+    } else {
+      const reader = (entry as FileSystemDirectoryEntry).createReader();
+      for (;;) {
+        const batch = await new Promise<FileSystemEntry[]>((resolve,reject) => reader.readEntries(resolve,reject));
+        if (!batch.length) break;
+        for (const child of batch) await collect(child,parent ? parent + "/" + entry.name : entry.name);
+      }
+    }
   }
-  if (data.files.length) queueFiles(Array.from(data.files));
+  try {
+    for (const entry of entries) await collect(entry,"");
+    if (!paths.size) { error.value = "所选目录中没有文件。"; return; }
+    if (folder.id === selected.value?.id) transfers.value?.add([...paths.keys()],folder,paths);
+  } catch { error.value = "无法读取拖入的文件夹，请使用「上传文件夹」重新选择。"; }
 }
 function queueFiles(files: File[]) {
   const folder = selected.value;
@@ -441,7 +564,7 @@ async function showPublished(result: { id: string; name: string; folderId?: stri
         folders.value = data.items;
         moreFolders.value = data.hasNext;
         folderPage.value = 1;
-        showAllFolders.value = true;
+
       }
     } catch {
       error.value = "文件已发布，目录更新失败，请刷新目录。";
@@ -503,6 +626,7 @@ async function read(document: Document) {
 onMounted(() => {
   document.addEventListener("keydown", handleShortcut);
   void open(null);
+  void loadPersonal();
   refreshTimer = setInterval(async () => {
     if (!preview.value) return;
     const watched = preview.value.previewId;
@@ -542,6 +666,7 @@ onUnmounted(() => {
           <Icon name="trash" :size="16" />回收站
         </button>
       </nav>
+      <button v-if="!recycle && isIT" type="button" class="secondary" @click="scopeEditor = true">访问范围</button>
       <button v-if="!recycle && canManage" type="button" class="secondary drive-manage-button"
         @click="management = true"><Icon name="settings" :size="16" />{{ selected?.canGrant ? "员工权限" : "目录与权限" }}</button>
     </div>
@@ -551,6 +676,8 @@ onUnmounted(() => {
     <span>{{ notice }}</span>
     <button v-if="publishedId" type="button" class="text-button" @click="detailId = publishedId">查看已发布文件</button>
   </div>
+  <DriveScope v-if="scopeEditor" :current="selected?.id" @close="scopeEditor = false" @saved="resetScope" />
+  <DriveActions ref="actionSheet" @detail="detailId = $event" @refresh="clearDownloads(); load()" @notice="notice = $event" />
   <DriveTransferQueue ref="transfers" @published="showPublished" @open="detailId = $event"
     @pending="pendingUploads?.refresh(1, $event)" />
   <div>
@@ -583,6 +710,38 @@ onUnmounted(() => {
             </div>
           </div>
         </section>
+        <div class="work-tools">
+          <button type="button" class="secondary" :aria-expanded="treeVisible" @click="treeVisible = !treeVisible"><Icon name="folder" :size="16" />{{ treeVisible ? "收起目录" : "展开目录" }}</button>
+          <select v-model="view" aria-label="快捷筛选" @change="search">
+            <option value="">全部文件</option><option value="RECENT">最近阅读</option><option value="SUBSCRIBED">订阅更新</option>
+            <option value="DUE">到期提醒 · 30 天内及已过期</option><option value="WAITING">归档待接收</option><option value="DUPLICATE">重复文件</option>
+          </select>
+          <select v-model="sort" aria-label="排序" @change="search">
+            <option value="">默认排序</option><option value="NAME">按文件名</option><option value="SIZE">大文件优先</option>
+          </select>
+          <template v-if="selected">
+            <button class="text-button" :disabled="downloading" title="仅打包当前可下载的文件，保留子目录，最多 50 份" @click="folderAction('DOWNLOAD')">下载文件夹</button>
+            <button v-if="!selected.restricted" class="text-button" title="选择本目录及子目录下可提交的版本" @click="folderAction('SUBMIT_FILING')">文件夹归档</button>
+            <span v-if="selected.restricted" class="restricted">受限目录</span>
+            <button class="text-button" :disabled="preferenceBusy" @click="togglePreference('favorite')">{{ currentPreference?.favorite ? "取消收藏" : "收藏目录" }}</button>
+            <button class="text-button" :disabled="preferenceBusy" @click="togglePreference('subscribed')">{{ currentPreference?.subscribed ? "取消订阅" : "订阅更新" }}</button>
+          </template>
+        </div>
+        <div class="work-columns">
+          <nav v-if="treeVisible" class="work-tree" aria-label="公盘目录树">
+            <template v-if="personal.length">
+              <strong>收藏与订阅</strong>
+              <button v-for="folder in personal" :key="folder.id" class="tree-name" :title="folder.name" @click="jumpFavorite(folder)">{{ folder.favorite ? '★' : '◇' }} {{ folder.name }}</button>
+            </template>
+            <strong>{{ spaceLabel }}</strong>
+            <div v-for="node in nodes" :key="node.folder.id" class="tree-node" :class="{ active: selected?.id === node.folder.id }"
+              :style="{paddingLeft: Math.min(node.path.length - 1, 8) * 12 + 'px'}">
+              <button :aria-expanded="expanded.has(node.folder.id)" :aria-label="'展开或收起' + node.folder.name" @click="expandNode(node.folder)">{{ expanded.has(node.folder.id) ? '⌄' : '›' }}</button>
+              <button class="tree-name" :title="node.folder.name" @click="jump(node.path)"><Icon :name="node.folder.restricted ? 'lock' : 'folder'" :size="15" /> {{ node.folder.name }}</button>
+            </div>
+            <button v-if="!nodes.length" class="text-button" @click="back(-1)">返回根目录</button>
+          </nav>
+          <div class="work-list">
         <div class="drive-toolbar">
           <nav class="drive-crumb" aria-label="当前公盘目录">
             <button type="button" class="drive-up" title="返回上一级 (Alt + ↑)"
@@ -624,28 +783,24 @@ onUnmounted(() => {
         </div>
         <div v-if="selected?.canUpload && !listError" class="drive-upload-strip"
           :class="{ dragging }" @dragover.prevent="dragging = true" @dragleave="dragging = false" @drop.prevent.stop="dropFile">
-          <button type="button" class="primary" :disabled="loading" @click="picker?.click()">
+          <button type="button" class="primary" :disabled="loading || transfers?.checkingNames" @click="picker?.click()">
             <Icon name="upload" :size="16" />上传文件
           </button>
-          <button v-if="canUploadFolder" type="button" class="secondary" :disabled="loading" @click="directoryPicker?.click()">
+          <button v-if="canUploadFolder" type="button" class="secondary" :disabled="loading || transfers?.checkingNames" @click="directoryPicker?.click()">
             <Icon name="folder" :size="16" />上传文件夹
           </button>
           <div>
             <strong>{{ dragging ? '松开上传到' : '上传到' }}「{{ selected.name }}」</strong>
-            <span>{{ selected.zone === 'DEPARTMENT_INTERNAL' ? (selected.departmentName || '本部门') + '成员默认可上传、查看和下载' : '共享目录，默认全公司可查看' }}</span>
+            <span>{{ selected.restricted ? '仅限授权名单访问' : selected.zone === 'DEPARTMENT_INTERNAL' ? (selected.departmentName || '本部门') + '成员默认可上传、查看和下载' : '共享目录，默认全公司可查看' }}</span>
           </div>
           <span class="drop-tip">可多选或拖入文件 · 单份最大 5 GB</span>
         </div>
         <div v-if="folders.length && !choosingFolder" class="drive-folder-strip" role="group" aria-label="浏览目录">
-          <button v-for="folder in visibleFolders" :key="folder.id" type="button" class="drive-folder"
+          <button v-for="folder in folders" :key="folder.id" type="button" class="drive-folder"
             :title="folder.name" @click="enter(folder)">
-            <Icon name="folder" :size="18" /><span>{{ folder.name }}</span><Icon name="chevron" :size="14" />
+            <Icon :name="folder.restricted ? 'lock' : 'folder'" :size="18" /><span>{{ folder.name }}</span><Icon name="chevron" :size="14" />
           </button>
-          <button v-if="folders.length > 4" type="button" class="text-button" :aria-expanded="showAllFolders"
-            @click="showAllFolders = !showAllFolders">
-            {{ showAllFolders ? '收起目录' : '其余 ' + (folders.length - 4) + ' 个目录' }}
-          </button>
-          <button v-if="moreFolders && (showAllFolders || folders.length <= 4)" class="text-button"
+          <button v-if="moreFolders" class="text-button"
             type="button" @click="nextFolders">加载更多目录</button>
         </div>
         <form id="drive-file-filters" class="drive-search" @submit.prevent="search" aria-label="公盘文件筛选">
@@ -712,10 +867,15 @@ onUnmounted(() => {
             全选本页
           </label>
           <span v-if="selections.size">已选 {{ selections.size }} 份 · {{ driveFileSize(selectedBytes) }}</span>
-          <span v-else class="muted">{{ selectable.length ? "勾选后可打包下载 · 最多 50 份" : "本页没有可下载的文件" }}</span>
+          <span v-else class="muted">{{ selectable.length ? "批量操作 · 最多 50 份" : "本页文件只可查看" }}</span>
           <span v-if="overPageLimit" class="muted">最多选 50 份，请单独勾选或取消部分选择。</span>
           <button v-if="selections.size" type="button" class="text-button" @click="clearDownloads" :disabled="downloading">取消选择</button>
-          <button type="button" class="secondary" :disabled="!selections.size || downloading || loading" @click="downloadSelected">
+          <template v-if="selections.size">
+            <button v-if="pickedRows.every(row => row.canFile)" class="secondary" @click="actionSheet?.open(pickedRows,'SUBMIT_FILING')">批量归档</button>
+            <button v-if="pickedRows.every(row => row.canMove)" class="secondary" @click="actionSheet?.open(pickedRows,'MOVE')">批量移动</button>
+            <button v-if="pickedRows.every(row => row.canDelete)" class="secondary" @click="actionSheet?.open(pickedRows,'DELETE')">批量删除</button>
+          </template>
+          <button type="button" class="secondary" :disabled="!selections.size || pickedRows.some(row => !row.canDownload) || downloading || loading" @click="downloadSelected()">
             <Icon name="download" :size="16" />{{ downloading ? "正在核对权限" : "批量下载" }}
           </button>
           <span v-if="downloadError" class="form-error" role="alert">{{ downloadError }}</span>
@@ -738,12 +898,13 @@ onUnmounted(() => {
               </tr>
             </thead>
             <tbody>
-              <tr v-for="document in documents" :key="document.id" :class="{ picked: selections.has(document.id) }">
+              <tr v-for="document in documents" :key="document.id" @contextmenu.prevent="actionSheet?.open([document])"
+                @dblclick="!($event.target as HTMLElement).closest('button,input') && (isDrivePreviewable(document.currentVersion.mediaType) ? read(document) : detailId = document.id)" :class="{ picked: selections.has(document.id) }">
                 <td class="drive-name-cell">
                   <div class="drive-file-title">
-                    <input type="checkbox" :aria-label="'选择下载 ' + document.name" :checked="selections.has(document.id)"
-                      :title="document.canDownload ? '加入批量下载' : '此文件仅可查看，不可下载'"
-                      :disabled="!document.canDownload || downloading || loading || (!selections.has(document.id) && selections.size >= 50)"
+                    <input type="checkbox" :aria-label="'选择文件 ' + document.name" :checked="selections.has(document.id)"
+                      :title="selectableRow(document) ? '选择文件' : '仅可查看'"
+                      :disabled="!selectableRow(document) || downloading || loading || (!selections.has(document.id) && selections.size >= 50)"
                       @change="selectDownloads([document], ($event.target as HTMLInputElement).checked)" />
                     <span class="drive-ext" :data-format="document.name.split('.').at(-1)?.toLowerCase()">{{
                       document.name.split(".").at(-1)?.toUpperCase()
@@ -751,6 +912,13 @@ onUnmounted(() => {
                     ><button class="file-name" @click="detailId = document.id">
                       {{ document.name }}
                     </button>
+                  </div>
+                  <div class="file-state">
+                    <span>V{{ document.currentVersion.versionNo }}</span>
+                    <small class="compact-info">{{ driveFileSize(document.currentVersion.byteSize) }} · {{ dateTime(document.createdAt) }}</small>
+                    <span>{{ statuses[document.filingState || ""] || "未归档" }}{{ document.filingVersion && document.filingVersion !== document.currentVersion.versionNo ? " · V" + document.filingVersion : "" }}</span>
+                    <span v-if="document.returnReason">退回原因 · {{ document.returnReason }}</span>
+                    <span v-if="document.dueOn">{{ document.dueOn }} 到期</span>
                   </div>
                 </td>
                 <td class="muted">
@@ -774,11 +942,10 @@ onUnmounted(() => {
                     v-if="isDrivePreviewable(document.currentVersion.mediaType)"
                     class="text-button"
                     @click="read(document)"
-                  >
-                    打开阅读</button
-                  ><button class="text-button" @click="detailId = document.id">
-                    文件与版本
-                  </button>
+                  >阅读</button>
+                  <button v-if="document.canFile" class="text-button" @click="actionSheet?.open([document],'SUBMIT_FILING')">归档</button>
+                  <button v-if="document.canDelete" class="text-button" @click="actionSheet?.open([document],'DELETE')">删除</button>
+                  <button class="text-button" title="文件与版本、移动及更多操作" @click="actionSheet?.open([document])">更多</button>
                 </td>
               </tr>
               <tr v-if="!documents.length">
@@ -827,6 +994,8 @@ onUnmounted(() => {
             </template>
           </div>
         </footer>
+          </div>
+        </div>
       </template>
     </section>
   </div>
@@ -875,6 +1044,21 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
+.work-tools,.file-state,.tree-node,.work-columns { display:flex; gap:8px; align-items:center; min-width:0; }
+.work-tools {flex-wrap:wrap; margin:14px 0}
+.work-tools select {width:auto; max-width:100%}
+.work-columns {align-items:flex-start;gap:18px}
+.work-list {flex:1;min-width:0;container-type:inline-size}
+.work-tree {position:sticky;top:84px;width:228px; min-width:166px; max-width:38%; height:min(68vh,750px); padding-right:10px; overflow:auto; resize:horizontal; border-right:1px solid var(--line)}
+.work-tree strong {display:block; margin:10px 6px; color:var(--text-secondary); font-size:13px}
+.work-tree button {background:none; border:0; color:inherit; min-height:34px; text-align:left; font:inherit; font-size:14px}
+.work-tree .tree-name {white-space:nowrap; overflow:hidden; text-overflow:ellipsis; width:100%}
+.tree-node {gap:0; border-radius:7px}
+.tree-node:hover,.tree-node.active {background:var(--brand-soft);color:var(--brand)}
+.tree-name svg {vertical-align:middle}
+.file-state {margin:6px 0 0 25px; flex-wrap:wrap; color:var(--text-secondary);font-size:12px}
+.file-state span:not(:first-child),.restricted {color:var(--brand);background:var(--brand-soft);border-radius:5px;padding:2px 6px}
+@media(max-width:1250px){.work-columns {display:block}.work-tree{position:static;width:100%;max-width:100%;height:auto;max-height:240px;resize:vertical;border:1px solid var(--line);margin-bottom:12px}}
 .file-name {
   border: 0;
   background: none;
@@ -895,7 +1079,8 @@ onUnmounted(() => {
 .drive-heading, .drive-toolbar { justify-content: space-between; flex-wrap: wrap; }
 .drive-heading { margin-bottom: 14px; gap: 12px; }
 .drive-heading h1 { margin: 0; }
-.drive-heading-actions { gap: 12px; }
+.drive-heading-actions { gap: 12px; flex-wrap:wrap; }
+.drive-heading-actions button { white-space:nowrap; }
 .drive-views {
   padding: 3px;
   gap: 2px;
@@ -967,11 +1152,12 @@ onUnmounted(() => {
   height: 34px;
 }
 .drive-up svg { transform: rotate(-90deg); }
-.drive-folder-strip { gap: 8px; flex-wrap: wrap; margin: 0 0 14px; }
+.drive-folder-strip { gap: 8px; flex-wrap: wrap; margin: 0 0 14px; max-height:146px; overflow:auto; align-content:flex-start; }
+@media(min-width:1251px){ .work-tree + .work-list .drive-folder-strip {max-height:96px} }
 .drive-folder {
   justify-content: flex-start;
   padding: 9px 10px;
-  width: min(22%, 230px);
+  width: min(calc(25% - 8px), 248px);
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: 7px;
@@ -1054,8 +1240,8 @@ onUnmounted(() => {
 }
 .drive-table td { white-space: normal; overflow-wrap: anywhere; }
 .drive-table th:nth-child(2) { width: 86px; }
-.drive-table th:nth-child(3) { width: 10%; }
-.drive-table th:nth-child(4) { width: 158px; }
+.drive-table th:nth-child(3) { width: max(92px, 10%); }
+.drive-table th:nth-child(4) { width: 148px; }
 .drive-table th:nth-child(5) { width: 15%; }
 .drive-table th:last-child { width: 172px; text-align: right; }
 .drive-table th, .drive-table td { padding: 10px; border-bottom: 1px solid var(--line); }
@@ -1075,7 +1261,7 @@ onUnmounted(() => {
 .drive-location > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .drive-location .p-icon { flex-shrink: 0; }
 .drive-row-actions { text-align: right; white-space: nowrap; }
-.drive-row-actions .text-button { padding-inline: 5px; font-size: 13px; }
+.drive-row-actions .text-button { min-width:0; padding-inline: 4px; font-size: 13px; }
 .drive-ext {
   flex-shrink: 0;
   width: 41px;
@@ -1090,10 +1276,19 @@ onUnmounted(() => {
 .drive-ext[data-format=pdf] { color: var(--danger); background: var(--danger-soft); }
 .drive-ext:is([data-format=ppt],[data-format=pptx]) { color: var(--warning); background: var(--warning-soft); }
 .drive-table .drive-empty { text-align: center; padding: 14px; color: var(--text-secondary); }
+.compact-info {display:none;font:inherit}
+@container (min-width: 730px) and (max-width: 960px) {
+  .drive-table { min-width:0; }
+  .drive-table :is(th,td):is(:nth-child(2),:nth-child(4)) {display:none}
+  .compact-info {display:inline}
+  .drive-table th:nth-child(5) {width:18%}
+}
 /* 小屏把文件元数据和操作放在文件名下，避免横向寻找操作列。 */
 @media (max-width: 1070px) {
   .drive-department-options { display: none; }
   .drive-department-select { display: block; flex: 1; width: 0; min-width: 0; max-width: 360px; }
+}
+@container (max-width: 729.99px) {
   .drive-table { display: block; min-width: 0; }
   .drive-table thead { display: none; }
   .drive-table tbody { display: block; }
@@ -1113,7 +1308,12 @@ onUnmounted(() => {
   .drive-space-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; }
   .drive-space-card { justify-content: center; padding: 12px 0; font-size: 13px; }
   .drive-space-card svg { display: none; }
-  .drive-heading-actions { width: 100%; justify-content: space-between; }
+  .drive-heading-actions { width: 100%; gap:6px; }
+  .drive-heading-actions button { padding-inline:7px; font-size:13px; }
+  .drive-heading-actions svg { display:none; }
+  .work-tools {display:grid;grid-template-columns:auto minmax(0,1fr); align-items:stretch}
+  .work-tools select {min-width:0}
+  .work-tools select:nth-child(3){grid-column:1/-1}
   .drive-toolbar-actions:has(.muted, .primary) { width: 100%; justify-content: space-between; }
   .drive-toolbar-actions { gap: 6px; }
   .drive-quick { gap: 6px; }
