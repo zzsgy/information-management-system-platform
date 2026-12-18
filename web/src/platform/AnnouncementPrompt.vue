@@ -16,8 +16,9 @@ async function poll() {
   try {
     const next = await api<{ id: string | null }>("/portal/announcements/pending", {}, false);
     if (version !== revision || document.hidden) return;
-    // 员工已主动打开公告时沿用原弹窗，避免同一正文出现两次。
-    if (!current.value && document.querySelector("dialog.announcement-reader[open]")) return;
+    // 手动阅读与强制提醒复用阅读版式。直达链接刷新时，阅读页组件可能尚未加载。
+    if (!current.value && location.hash.split("?")[0] === "#/announcements"
+        && new URLSearchParams(location.hash.split("?")[1]).get("id")) return;
     current.value = next.id ?? "";
   } catch {
     // 网络恢复后继续查询，保留正在阅读的正文。

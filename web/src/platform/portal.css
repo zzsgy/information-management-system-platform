@@ -481,94 +481,115 @@
   color: var(--text-secondary);
   overflow-wrap: anywhere;
 }
-/* 原始信纸按A4比例展示；长公告自然延伸，不能以固定高度裁掉正文。 */
+/* 阅读页按正文长度排版。保留信纸标识和淡色底纹，不显示原图底部的联系方式。 */
+.announcement-back {
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+  min-height: 36px;
+  padding: 6px 9px 6px 3px;
+  color: var(--ink);
+  font-size: 14px;
+}
+.announcement-back svg { transform: rotate(180deg); }
 .portal-letterhead {
   position: relative;
-  width: 850px;
-  min-height: 1197px;
-  /* 信纸和嵌套的 Markdown 标题、表格、代码块使用纸面色，界面主题只应用到纸外。 */
+  width: 100%;
+  min-width: 0;
+  container-type: inline-size;
   color-scheme: light;
   font-family: var(--font-system);
-  --ink: #273d2c;
-  --text-secondary: #475a49;
+  --ink: #202d3e;
+  --text-secondary: #5c6c7f;
   --surface: #fff;
-  --surface-muted: #f4f6f3;
-  --brand: #28573f;
-  --brand-soft: #edf4ef;
-  --line: #d8e0d8;
-  color: #324034;
-  margin: 28px auto 40px;
-  background: #fff;
-  box-shadow: 0 12px 46px #1c372416;
-  border: 1px solid #e4e9e4;
-  border-radius: 3px;
+  --surface-muted: #f5f7fa;
+  --brand: #126e71;
+  --brand-soft: #edf6f5;
+  --line: #dce3ea;
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-panel);
+  box-shadow: var(--shadow);
 }
-.portal-letterhead::before,
-.portal-letterhead::after {
+/* 背景截取信纸中段，最大高度不超过宽度，长文不会露出页脚。 */
+.portal-letterhead::before {
   content: "";
   position: absolute;
-  left: 0;
-  width: 100%;
+  inset: auto auto 0 0;
+  width: min(54%, 510px);
+  aspect-ratio: 1;
+  max-height: 100%;
+  background: url("./assets/biolink-letterhead.png") left 70% / 100% auto no-repeat;
+  opacity: .38;
   pointer-events: none;
-  background: url("./assets/biolink-letterhead.png") center top / 850px 1197px
-    no-repeat;
-}
-.portal-letterhead::before {
-  top: 0;
-  height: 1070px;
-}
-.portal-letterhead::after {
-  bottom: 0;
-  height: 127px;
-  background-position: center bottom;
+  border-radius: inherit;
 }
 .portal-letter-content {
   position: relative;
-  z-index: 1;
-  padding: 156px 90px 140px;
+  padding: clamp(20px, 3.3cqi, 38px) clamp(18px, 8cqi, 90px) clamp(32px, 5.5cqi, 64px);
+  overflow-wrap: anywhere;
 }
-.portal-letter-label {
-  color: #6d8e69;
-  letter-spacing: 5px;
+.portal-letter-content::before {
+  content: "";
+  display: block;
+  width: clamp(90px, 12cqi, 134px);
+  aspect-ratio: 706 / 215;
+  background: url("./assets/biolink-logo.png") left center / contain no-repeat;
+}
+.portal-letterhead .portal-letter-content > h1 {
+  margin: 16px 0 18px;
   text-align: center;
+  text-wrap: balance;
+  font-weight: 700;
+  font-size: clamp(22px, 3cqi, 34px);
+  line-height: 1.48;
+  color: var(--ink);
+}
+.portal-letter-meta {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: baseline;
+  gap: 4px 26px;
+  padding-bottom: clamp(16px, 2.3cqi, 26px);
+  margin-bottom: clamp(24px, 3cqi, 36px);
+  border-bottom: 1px solid var(--line);
+  color: var(--text-secondary);
   font-size: 14px;
+  line-height: 1.75;
+  font-variant-numeric: tabular-nums;
 }
-.portal-letter-content > h1 {
-  text-align: center;
-  font-size: 28px;
-  line-height: 1.6;
-  color: #273d2c;
+.portal-letter-source { color: var(--brand); font-weight: 600; }
+.portal-letter-content .portal-letter-body {
+  line-height: 2;
+  font-size: clamp(16px, 1.65cqi, 18px);
+  color: var(--ink);
   overflow-wrap: anywhere;
-  margin: 25px 0 38px;
 }
-.portal-letter-body {
-  overflow-wrap: anywhere;
-  line-height: 2.15;
-  font-size: 16px;
-  color: #324034;
+.portal-letter-body :is(h1,h2,h3,h4) {
+  font-size: 1.15em;
+  line-height: 1.65;
+  color: var(--ink);
+  margin-block: 1.4em .55em;
 }
+.portal-letter-body p { margin-block: 0 .9em; }
+/* 隔离系统导航等外层列表的计数，首层从正文自身的序号开始。 */
+.portal-letter-content .portal-letter-body.markdown-outline > ol > li::marker {
+  content: counter(list-item) ". ";
+}
+.portal-letter-body a { color: var(--brand); text-decoration: underline; }
 .portal-letter-signature {
   text-align: right;
-  margin-top: 60px;
-  line-height: 1.9;
-  color: #475a49;
+  margin-top: clamp(32px, 4.6cqi, 54px);
+  font-size: clamp(15px, 1.55cqi, 17px);
+  line-height: 1.85;
 }
-/* 公告信纸保留原底纹比例；窄屏跟随正文宽度排版，长公告继续自然增高。 */
-@media screen and (max-width: 920px) {
-  .portal-letterhead {
-    container-type: inline-size;
-    width: min(850px, 100%);
-    aspect-ratio: 850 / 1197;
-    min-height: 0;
-    margin: 16px auto;
-  }
-  .portal-letterhead::before,
-  .portal-letterhead::after { background-size: 100% auto; }
-  .portal-letterhead::before { height: 125.9cqi; }
-  .portal-letterhead::after { height: 14.9cqi; }
-  .portal-letter-content { padding: 18.4cqi clamp(16px, 9cqi, 90px) 17cqi; }
-  .portal-letter-content > h1 { margin: 16px 0 24px; font-size: clamp(1.3rem, 4cqi, 2rem); }
-  .portal-letter-signature { margin-top: 32px; }
+.portal-letter-signature p { margin: 0; }
+@container (max-width: 600px) {
+  .portal-letter-content { padding-inline: clamp(16px, 5cqi, 26px); }
+  .portal-letter-meta { gap: 3px 16px; font-size: 13px; }
+  .portal-letter-meta span:last-child { flex-basis: 100%; text-align: center; }
 }
 @media (max-width: 1190px) {
   .platform-shell .topbar {

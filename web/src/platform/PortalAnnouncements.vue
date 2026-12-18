@@ -10,22 +10,29 @@ import ListFilters from "./ListFilters.vue";
 import { recentWeekFilters } from "./listDates";
 import EmptyState from "./EmptyState.vue";
 import { computed, inject, onMounted, onUnmounted, reactive, ref } from "vue";
-import { api, query, COLLECTION, mutate, type Page } from "./api";
-import { hasReadership, type Announcement, portalParams, portalTime } from "./portal";
+import { api, can, profile, query, COLLECTION, mutate, type Page } from "./api";
+import { announcementHref, hasReadership, type Announcement, portalParams, portalTime, visitAnnouncement } from "./portal";
+import Icon from "../preview/PlatformIcon.vue";
 /** 管理与员工详情复用同一信纸呈现，读取接口仍按权限分开。 */
 const props = defineProps<{ manage?: boolean }>();
+/** 平台按完整路由挂载页面。仅在当前用户的列表历史项保留筛选和分页，正文每次重新鉴权。 */
+const detailId = portalParams().get("id");
+const snapshot = history.state?.announcementList;
+const restored = snapshot?.user === profile.value?.user.id && snapshot?.manage === !!props.manage ? snapshot : null;
+const listFilters = ref<Record<string, string>>(restored?.filters ?? recentWeekFilters("published"));
 const rows = ref<Announcement[]>([]),
   selected = ref<Announcement | null>(null),
   total = ref(0),
-  page = ref(1),
-  view = ref<"CURRENT" | "EXPIRED" | "READ" | "CREATED">("CURRENT"),
+  page = ref<number>(restored?.page ?? 1),
+  view = ref<"CURRENT" | "EXPIRED" | "READ" | "CREATED">(restored?.view ?? "CURRENT"),
   busy = ref(false),
   error = ref(""),
   editing = ref(false);
 const departments = ref<{ id: string; name: string }[]>([]);
 /** 管理员打开统计时保留原列表页或公告详情。 */
 const readershipTarget = ref<Announcement | null>(null);
-const readerId = ref("");
+/** 员工列表与管理台均使用既有维护权限，提交固定走管理接口。 */
+const canPublish = computed(() => can("PLATFORM.ANNOUNCEMENTS_MANAGE"));
 const askPassword =
   inject<(title: string) => Promise<string | null>>("askPassword")!;
 /** 本地时间控件提交时显式转换为ISO时刻，后端不猜测时区。 */
@@ -69,22 +76,27 @@ async function load() {
     busy.value = false;
   }
 }
-async function open(id: string) {
-  error.value = "";
-  if (!props.manage) {
-    readerId.value = id;
-    return;
-  }
-  try {
-    selected.value = await api<Announcement>(`${prefix()}/${id}`);
-  } catch (e) {
-    selected.value = null;
-    error.value = (e as Error).message;
-  }
+/** 先保存来源页的查询条件，浏览器后退、确认阅读和页内返回均可以恢复。 */
+function open(id: string) {
+  history.replaceState({
+    ...history.state,
+    announcementList: {
+      user: profile.value?.user.id, manage: !!props.manage, view: view.value,
+      page: page.value, filters: { ...listFilters.value },
+    },
+  }, "");
+  visitAnnouncement(id, props.manage ? "manage" : "list");
 }
-function closeReader() {
-  readerId.value = "";
-  if (portalParams().has("id")) location.replace("#/announcements");
+/** 仅本站点击进入的公告使用后退，新标签页或直接访问时保留站内返回路径。 */
+function back() {
+  if (detailId && history.state?.announcementFrom) {
+    history.back();
+  } else if (detailId) {
+    location.replace(props.manage ? "#/portal-admin?tab=announcements" : "#/announcements");
+  } else {
+    selected.value = null;
+    editing.value = false;
+  }
 }
 function markRead(id: string) {
   const row = rows.value.find((item) => item.id === id);
@@ -104,6 +116,8 @@ function switchView(next: typeof view.value) {
   void load();
 }
 async function edit(item?: Announcement) {
+  if (!canPublish.value || busy.value || (item && !props.manage)) return;
+  busy.value = true;
   error.value = "";
   try {
     selected.value = item
@@ -129,13 +143,16 @@ async function edit(item?: Announcement) {
       )
     ).items;
     editing.value = true;
+    window.scrollTo(0, 0);
   } catch (e) {
     error.value = (e as Error).message;
+  } finally {
+    busy.value = false;
   }
 }
 /** 取消密码验证保留编辑内容；提交失败保留输入和原版本供刷新核对。 */
 async function save() {
-  if (busy.value || preparing.value) return;
+  if (!canPublish.value || busy.value || preparing.value) return;
   if (!form.body.trim()) {
     error.value = "请填写公告正文。";
     return;
@@ -162,8 +179,8 @@ async function save() {
         images: markdownImageUploads(form.body, images.value, true),
       });
     }
-    selected.value = await mutate<Announcement>(
-      `${prefix()}${selected.value ? "/" + selected.value.id : ""}`,
+    const saved = await mutate<Announcement>(
+      `/admin/portal/announcements${selected.value ? "/" + selected.value.id : ""}`,
       selected.value ? "PUT" : "POST",
       body,
       selected.value?.id || COLLECTION,
@@ -173,7 +190,12 @@ async function save() {
       selected.value?.rowVersion,
     );
     editing.value = false;
-    await load();
+    if (!props.manage || !detailId) {
+      open(saved.id);
+      return;
+    }
+    selected.value = saved;
+    window.scrollTo(0, 0);
   } catch (e) {
     error.value = (e as Error).message;
   } finally {
@@ -181,30 +203,36 @@ async function save() {
   }
 }
 onMounted(async () => {
-  const id = portalParams().get("id");
-  if (id) void open(id);
-  await load();
+  if (!detailId) return load();
+  if (!props.manage) return;
+  busy.value = true;
+  try {
+    selected.value = await api<Announcement>(`${prefix()}/${encodeURIComponent(detailId)}`);
+  } catch (e) {
+    error.value = (e as Error).message;
+  } finally {
+    busy.value = false;
+  }
 });
-/** 当前列表已提交的筛选条件。 */
-const listFilters = ref(recentWeekFilters("published"));
 </script>
 <template>
-  <section class="portal-announcements">
+  <AnnouncementReader v-if="detailId && !manage" :id="detailId" @close="back" />
+  <section v-else class="portal-announcements" :class="{ 'announcement-preview': detailId && !editing }">
     <div class="portal-heading">
-      <h1>{{ manage ? "公告管理" : "通知公告" }}</h1>
-      <button v-if="manage && !editing" class="primary" @click="edit()">
-        新建公告</button
-      ><button
-        v-if="selected || editing"
-        class="secondary"
-        :disabled="editing && (busy || preparing)"
-        @click="
-          selected = null;
-          editing = false;
-        "
-      >
-        返回列表
-      </button>
+      <template v-if="detailId && !editing">
+        <button class="text-button announcement-back" @click="back"><Icon name="chevron" :size="16" />返回公告列表</button>
+        <div v-if="selected" class="notice-actions">
+          <button v-if="hasReadership(selected)" class="text-button" @click="readershipTarget = selected">阅读统计</button>
+          <button class="secondary" :disabled="busy" @click="edit(selected)">编辑公告</button>
+        </div>
+      </template>
+      <template v-else>
+        <h1>{{ editing ? (selected ? "编辑公告" : "发布公告") : manage ? "公告管理" : "通知公告" }}</h1>
+        <button v-if="canPublish && !editing" type="button" class="primary announcement-publish" :disabled="busy" @click="edit()">
+          <Icon name="plus" :size="17" />{{ manage ? "新建公告" : "发布公告" }}
+        </button>
+        <button v-if="editing" class="secondary" :disabled="busy || preparing" @click="back">返回列表</button>
+      </template>
     </div>
     <p v-if="error" class="form-error" role="alert">{{ error }}</p>
     <form v-if="editing" class="panel portal-form" @submit.prevent="save">
@@ -270,12 +298,10 @@ const listFilters = ref(recentWeekFilters("published"));
         ><button class="primary" :disabled="busy || preparing">保存公告</button>
       </div>
     </form>
-    <AnnouncementLetter v-else-if="selected" :item="selected" manage>
-      <button v-if="hasReadership(selected)" class="text-button" @click="readershipTarget = selected">
-        阅读统计
-      </button>
-      <button class="text-button" @click="edit(selected)">编辑公告</button>
-    </AnnouncementLetter>
+    <template v-else-if="detailId">
+      <AnnouncementLetter v-if="selected" :item="selected" manage />
+      <p v-else-if="busy" role="status" class="muted">正在加载公告…</p>
+    </template>
     <section v-else class="panel portal-panel">
       <nav v-if="!manage" class="module-tabs" aria-label="公告范围">
         <button
@@ -346,7 +372,7 @@ const listFilters = ref(recentWeekFilters("published"));
         }}
       </p>
       <article v-for="item in rows" :key="item.id" class="portal-notice-row">
-        <button class="portal-notice-open" @click="open(item.id)">
+        <a class="portal-notice-open" :href="announcementHref(item.id, manage)" @click.exact.prevent="open(item.id)">
           <span class="notice-summary">
             <strong><span v-if="item.pinned" class="portal-pin">置顶</span>{{ item.title }}</strong>
             <span class="portal-meta">
@@ -369,7 +395,7 @@ const listFilters = ref(recentWeekFilters("published"));
             <time v-if="item.publishedAt" :datetime="item.publishedAt">{{ portalTime(item.publishedAt) }}</time>
             <span v-else>尚未发布</span>
           </span>
-        </button>
+        </a>
         <div v-if="manage" class="notice-actions">
           <button v-if="hasReadership(item)" class="text-button" @click="readershipTarget = item">阅读统计</button>
           <button class="text-button" @click="edit(item)">编辑</button>
@@ -423,11 +449,20 @@ const listFilters = ref(recentWeekFilters("published"));
       </footer>
     </section>
     <AnnouncementReadership v-if="readershipTarget" :announcement="readershipTarget" manage @close="readershipTarget = null" />
-    <AnnouncementReader v-if="readerId" :id="readerId" @read="markRead" @close="closeReader" />
   </section>
 </template>
 
 <style scoped>
+.announcement-publish {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding-inline: 16px;
+  white-space: nowrap;
+}
+.portal-notice-open { text-decoration: none; }
+.announcement-preview { width: min(100%, 1120px); margin-inline: auto; }
+.announcement-preview .portal-heading { flex-wrap: wrap; }
 /* 管理端将标签置于控件上方，窄屏时按整列换行。 */
 .platform-shell .managed-announcement-filters {
   display: grid;

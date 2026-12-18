@@ -217,8 +217,11 @@ async function temporary() {
       403,
     );
     passed("真实账号登录、首次设密、员工管理越权与CSRF拒绝");
-    await goto(admin, "portal-admin");
-    await admin.getByRole("button", { name: "新建公告", exact: true }).click();
+    await goto(employee, "announcements");
+    await expect(employee.getByRole("heading", { name: "通知公告" })).toBeVisible();
+    await expect(employee.getByRole("button", { name: "发布公告", exact: true })).toHaveCount(0);
+    await goto(admin, "announcements");
+    await admin.getByRole("button", { name: "发布公告", exact: true }).click();
     const title = "关于员工工作台试用的通知 " + suffix;
     await admin.getByLabel("公告标题", { exact: true }).fill(title);
     await admin
@@ -280,18 +283,23 @@ async function temporary() {
     await expect(employee.locator(".portal-letter-body h2")).toHaveText("试用安排");
     await expect(employee.locator(".portal-letter-body strong")).toHaveText("公告阅读");
     await screenshot(employee, "announcement-letterhead");
-    const reader = employee.getByRole("dialog", { name: "公告详情" });
-    await reader.getByRole("button", { name: "关闭公告详情" }).click();
+    const reader = employee.locator("section.announcement-reader");
+    await expect(employee).toHaveURL(/#\/announcements\?id=/);
+    await expect(employee.locator("dialog.announcement-reader")).toHaveCount(0);
+    await expect(reader.locator("h1 + .portal-letter-meta")).toContainText(published.publisherDepartment + published.category);
+    await expect(reader.locator(".portal-letter-meta")).toContainText("发布人：" + published.publisherName);
+    await expect(reader.locator(".portal-letter-meta time")).toHaveAttribute("datetime", published.publishedAt);
+    await reader.locator("header").getByRole("button", { name: "返回首页" }).click();
     await expect(row).toContainText("未读");
     await goto(employee, "announcements");
     const listed = employee.locator(".portal-notice-row").filter({ hasText: title });
-    await listed.getByRole("button").click();
+    await listed.getByRole("link").click();
     await reader.getByRole("button", { name: "我已阅读" }).click();
     await expect(reader).toHaveCount(0);
     await expect(listed).toContainText("已读");
     await goto(admin, "announcements");
     await admin.getByRole("button", { name: "我创建的", exact: true }).click();
-    await admin.locator(".portal-notice-row").filter({ hasText: title }).getByRole("button").click();
+    await admin.locator(".portal-notice-row").filter({ hasText: title }).getByRole("link").click();
     await admin.getByRole("button", { name: "阅读统计", exact: true }).click();
     const readership = admin.getByRole("dialog", { name: "阅读统计" });
     await readership.getByRole("button", { name: /^已读 / }).click();
@@ -299,7 +307,8 @@ async function temporary() {
     await readership.getByRole("button", { name: /^未读 / }).click();
     await expect(readership.getByRole("row").filter({ hasText: no })).toHaveCount(0);
     await readership.getByRole("button", { name: "关闭阅读统计" }).click();
-    await admin.getByRole("button", { name: "关闭公告详情" }).click();
+    await admin.locator(".announcement-reader header").getByRole("button", { name: "返回公告列表" }).click();
+    await expect(admin.getByRole("button", { name: "我创建的", exact: true })).toHaveAttribute("aria-pressed", "true");
     passed("公告 Markdown 预览与发布、信纸详情、主动确认已读和发起人阅读名单");
     await goto(employee, "feedback");
     await employee
@@ -497,7 +506,8 @@ async function temporary() {
       };
     });
     assert.ok(boxes.height > 2000);
-    assert.ok(boxes.footerGap >= 127);
+    // 新版不预留联系方式页脚，只需为落款保留页内边距。
+    assert.ok(boxes.footerGap >= 32 && boxes.footerGap < 80);
     assert.equal(boxes.overflow, false);
     await employee.locator(".portal-letter-signature").scrollIntoViewIfNeeded();
     await employee.screenshot({
@@ -513,7 +523,7 @@ async function temporary() {
       longNotice.rowVersion,
       "PUT",
     );
-    passed("长公告全文保留，落款与信纸页脚不重叠");
+    passed("长公告全文保留，落款之后无联系方式页脚");
     // 保留一份明确标注的隔离演示公告，便于用户登录查看本批结果。
     body.state = "PUBLISHED";
     body.title = "员工工作台试用说明（本机隔离演示）";

@@ -19,7 +19,7 @@ export interface Announcement {
   hasSignatureHistory?: boolean;
   /** 按首次创建者识别，代为发布或编辑不改变归属。 */
   isCreator: boolean;
-  /** 阅读状态沿用历史记录，新记录由员工在详情弹窗中确认。 */
+  /** 阅读状态沿用历史记录，新记录由员工在阅读页中确认。 */
   viewed?: boolean;
   /** 接口仅对当前受众中尚未确认的员工返回 true。 */
   canConfirmRead?: boolean;
@@ -29,6 +29,18 @@ export interface Announcement {
   imageKeys?: string[];
   departmentIds?: string[];
 }
+/** 保留可复制的详情链接；管理台和员工页继续分别校验权限。 */
+export function announcementHref(id: string, manage = false) {
+  const base = manage ? "#/portal-admin?tab=announcements&" : "#/announcements?";
+  return base + "id=" + encodeURIComponent(id);
+}
+
+/** 只为站内主动打开的详情记录来源，外部链接没有返回记录时回到公告列表。 */
+export function visitAnnouncement(id: string, from: "home" | "list" | "manage") {
+  location.hash = announcementHref(id, from === "manage");
+  history.replaceState({ ...history.state, announcementFrom: from }, "");
+}
+
 /** 已对员工开放的公告可以追溯阅读情况，包括到期或撤下的公告。 */
 export function hasReadership(item: Announcement) {
   return !!item.ackVersion || !!item.hasSignatureHistory || (!!item.publishedAt && item.state !== "DRAFT" && Date.parse(item.validFrom) <= Date.now());

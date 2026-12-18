@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import EmptyState from "./EmptyState.vue";
-import { computed, defineAsyncComponent, onActivated, onDeactivated, ref } from "vue";
+import { computed, onActivated, onDeactivated, ref } from "vue";
 import Icon from "../preview/PlatformIcon.vue";
 import { api, profile } from "./api";
 import {
+  announcementHref,
+  visitAnnouncement,
   type Announcement,
   type Site,
   portalTime,
@@ -17,7 +19,6 @@ import type { HomeQuotePreferences } from "./homeQuotePreferences";
 import biolinkLogo from "./assets/biolink-logo.png";
 import dingtalkIcon from "./assets/dingtalk-site-icon.png";
 import { siteIconForHost } from "./siteIcons";
-const AnnouncementReader = defineAsyncComponent(() => import("./AnnouncementReader.vue"));
 defineProps<{
   /** 当前会话读取到的本人首页词设置。 */
   quotePreferences: HomeQuotePreferences | null;
@@ -28,15 +29,9 @@ const announcements = ref<Announcement[]>([]),
   loaded = ref(false),
   error = ref("");
 let refreshing = false;
-const readerId = ref("");
 const orderedAnnouncements = computed(() =>
   [...announcements.value].sort((a, b) => Number(!!a.viewed) - Number(!!b.viewed)),
 );
-function markRead(id: string) {
-  const row = announcements.value.find((item) => item.id === id);
-  if (row) row.viewed = true;
-}
-onDeactivated(() => { readerId.value = ""; });
 /** 按域名匹配本机品牌标识；其他站点的首字图标按域名取色，调整排序时仍可辨认。 */
 const iconAccents = ["var(--brand)", "var(--success)", "var(--warning)", "var(--danger)"];
 const siteEntries = computed(() => sites.value.map(site => {
@@ -158,8 +153,8 @@ onDeactivated(() => window.removeEventListener("announcement-confirmed", confirm
                 v-for="item in orderedAnnouncements"
                 :key="item.id"
                 class="portal-home-notice"
-                :href="`#/announcements?id=${item.id}`"
-                @click.exact.prevent="readerId = item.id"
+                :href="announcementHref(item.id)"
+                @click.exact.prevent="visitAnnouncement(item.id, 'home')"
                 ><strong
                   ><span v-if="item.pinned" class="portal-pin">置顶</span
                   >{{ item.title }}
@@ -290,7 +285,6 @@ onDeactivated(() => window.removeEventListener("announcement-confirmed", confirm
         </section>
       </div>
     </div>
-    <AnnouncementReader v-if="readerId" :id="readerId" @read="markRead" @close="readerId = ''" />
   </div>
 </template>
 
