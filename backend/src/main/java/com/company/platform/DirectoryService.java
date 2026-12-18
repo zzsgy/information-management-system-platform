@@ -436,7 +436,8 @@ public class DirectoryService {
             throw ApiFault.conflict("人员授权已变化，请重新选择人员后提交");
         if (!user.get("status").equals("ACTIVE"))
             throw ApiFault.conflict("请先启用账号再配置角色");
-        List<Map<String, Object>> inputs = Inputs.objects(body.get("roles"), 20);
+        // 保留原 20 个任职的容量，另允许四个子项各选一档。
+        List<Map<String, Object>> inputs = Inputs.objects(body.get("roles"), 20 + OfficeArea.values().length);
         Map<String, List<Map<String, Object>>> grouped = new LinkedHashMap<>();
         Set<UUID> seen = new HashSet<>();
         // PUT 替换操作者真正获准管理模块的任职；其他模块保留，空集合可撤销本域全部角色。
@@ -472,6 +473,8 @@ public class DirectoryService {
         }
         // 兼容只认识生产管理员的旧客户端。业务管理员身份必须对应至少一项实际任职。
         var platform = grouped.getOrDefault("PLATFORM", List.of());
+        // 互斥校验放在写入前，伪造双选不会撤销该人员原有任职。
+        OfficeArea.checkAssignments(platform);
         boolean hasDuty = platform.stream().anyMatch(role -> BUSINESS_DUTIES.containsKey(role.get("code")));
         boolean businessAdmin = platform.stream().anyMatch(role -> "BUSINESS_ADMIN".equals(role.get("code")));
         if (businessAdmin && !hasDuty) throw ApiFault.invalid("请至少选择一项业务管理职责");
@@ -537,6 +540,8 @@ public class DirectoryService {
             throw ApiFault.invalid("IT 管理员具有固定的系统管理权限，请通过人员角色分配授予或撤销该资格");
         if ("BUSINESS_ADMIN".equals(role.get("code")) && "PLATFORM".equals(role.get("module")))
             throw ApiFault.invalid("业务管理员通过具体管理职责获得权限");
+        if ("PLATFORM".equals(role.get("module")) && OfficeArea.fixedRole((String) role.get("code")))
+            throw ApiFault.invalid("行政与党建权限请通过分配人员角色按子项调整");
         var duty = "PLATFORM".equals(role.get("module")) ? BUSINESS_DUTIES.get(role.get("code")) : null;
         Commands.version(ctx, role);
         List<Map<String, Object>> inputs = Inputs.objects(body.get("permissions"), 100);
@@ -549,6 +554,8 @@ public class DirectoryService {
             var p = db.required("SELECT * FROM iam.permission WHERE id=?", permission);
             if (Set.of("PLATFORM.ROLES_MANAGE","PLATFORM.SECURITY_MANAGE").contains(p.get("code")) && "ALLOW".equals(input.get("effect")))
                 throw ApiFault.invalid("平台角色与安全管理由平台 IT 任职授予");
+            if (OfficeArea.fixedRole(((String) p.get("code")).replaceFirst("^PLATFORM\\.", "")))
+                throw ApiFault.invalid("行政与党建权限不能附加到其他角色");
             if (duty != null && !duty.contains(p.get("code"))) throw ApiFault.invalid("该权限超出这项业务职责");
             if (!p.get("module").equals(role.get("module")))
                 throw ApiFault.denied();

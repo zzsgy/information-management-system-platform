@@ -1,0 +1,49 @@
+import { describe, expect, it } from "vitest";
+import {
+  officeNavigation,
+  officeTabs,
+  officeTime,
+} from "../../src/platform/office";
+
+/** 模拟平台权限清单，导航和直达路由使用相同过滤结果。 */
+function menu(actions: string[], administrator = false) {
+  return officeNavigation(
+    officeTabs((action) => actions.includes(action), administrator).filter(
+      (tab) => tab.visible,
+    ),
+  );
+}
+describe("行政与党建的分项导航", () => {
+  it("没有新权限时保留员工会议原入口，不出现空党建组", () => {
+    const groups = menu([]);
+    expect(groups.map((group) => group.code)).toEqual(["administration"]);
+    expect(groups[0]?.entry).toEqual("meetings");
+    expect(groups[0]?.items).toHaveLength(1);
+  });
+  it("IT 的会议入口保留配置路由，不因 IT 身份显示党建资料", () => {
+    expect(menu([], true).map((group) => group.entry)).toEqual([
+      "meeting-config",
+    ]);
+  });
+  it("党建仅有简报使用权时，一级导航直达简报", () => {
+    const party = menu(["PLATFORM.PARTY_BRIEF_USE"])[1];
+    expect(party?.entry).toBe("party-briefs");
+    expect(party?.items.map((item) => item.name)).toEqual(["党建简报"]);
+  });
+  it("管理权与使用权均能进入本项，不赋予相邻业务权限", () => {
+    const groups = menu([
+      "PLATFORM.VEHICLE_MANAGE",
+      "PLATFORM.PARTY_EVENT_USE",
+      "PLATFORM.PARTY_DEVELOPMENT_MANAGE",
+    ]);
+    expect(groups.map((group) => group.items.map((item) => item.code))).toEqual(
+      [
+        ["meetings", "vehicles"],
+        ["party-events", "party-development"],
+      ],
+    );
+  });
+  it("业务时段不跟随浏览器系统时区漂移", () => {
+    expect(officeTime("2026-12-16T10:10")).toBe("2026-12-16T10:10:00+08:00");
+  });
+});

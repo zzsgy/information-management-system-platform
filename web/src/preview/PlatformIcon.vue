@@ -14,6 +14,9 @@ const paths: Record<string, string[]> = {
   home: ["m3 10 9-7 9 7", "M5 9v11h5v-6h4v6h5V9"],
   grid: ["M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"],
   folder: ["M3 7V5a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z", "M3 9h18"],
+  /** 行政与党建大类分别使用公文包和旗帜，沿用当前主题色。 */
+  briefcase: ["M3 7h18v13H3zM8 7V4h8v3M3 11l9 3 9-3M12 13v3"],
+  flag: ["M5 21V4c5-4 9 4 15 0v11c-6 4-10-4-15 0"],
   archive: ["M3 3h18v5H3zM5 8v13h14V8", "M9 12h6M10 16h4"],
   chart: ["M4 3v17h17", "M8 15v-4M13 15V7M18 15V4"],
   arrow: ["M4 12h15m-5-5 5 5-5 5"],

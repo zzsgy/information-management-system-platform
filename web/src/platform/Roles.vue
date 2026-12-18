@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { officeRoles } from "./office";
 import Icon from "../preview/PlatformIcon.vue";
 import { computed, inject, onMounted, ref } from "vue";
 import RoleAssignment from "./RoleAssignment.vue";
@@ -51,7 +52,7 @@ const canEditRole = computed(
     editingRole.value &&
     !(
       editingRole.value.module === "PLATFORM" &&
-      ["BUSINESS_ADMIN","IT_ADMIN"].includes(editingRole.value.code)
+      (["BUSINESS_ADMIN","IT_ADMIN"].includes(editingRole.value.code) || officeRoles.has(editingRole.value.code))
     ) &&
     can(`${editingRole.value.module}.ROLES_MANAGE`) &&
     (systemAdministrator.value ||
@@ -68,7 +69,7 @@ async function inspectRole(role: Role) {
     editingRole.value = detail.role;
     permissions.value =
       can(`${role.module}.ROLES_MANAGE`) &&
-      !(role.module === "PLATFORM" && ["IT_ADMIN","BUSINESS_ADMIN"].includes(role.code))
+      !(role.module === "PLATFORM" && (["IT_ADMIN","BUSINESS_ADMIN"].includes(role.code) || officeRoles.has(role.code)))
         ? (
             await api<Page<Permission>>(
               `/admin/permissions?${query({ module: role.module, pageSize: 100 })}`,
@@ -76,7 +77,7 @@ async function inspectRole(role: Role) {
           ).items
         : detail.permissions;
     if (canEditRole.value) permissions.value = permissions.value.filter(item =>
-      !["PLATFORM.ROLES_MANAGE","PLATFORM.SECURITY_MANAGE"].includes(item.code));
+      !["PLATFORM.ROLES_MANAGE","PLATFORM.SECURITY_MANAGE"].includes(item.code) && !officeRoles.has(item.code.replace(/^PLATFORM\./, "")));
     const domain = role.dutyPermissions;
     inheritedActions.value = domain ? detail.permissions.filter(item => !domain.includes(item.code)) : [];
     if (domain) permissions.value = permissions.value.filter(item => domain.includes(item.code));
@@ -249,6 +250,7 @@ onMounted(() => {
           管理员固定拥有以下系统管理权限。授予或撤销此资格，请在“分配人员角色”中调整。
         </p>
         <p v-else-if="editingRole?.code === 'BUSINESS_ADMIN'" class="info-note">在「分配人员角色」中为每位业务管理员选择负责的业务，各项职责分别配置权限。</p>
+        <p v-else-if="editingRole && officeRoles.has(editingRole.code)" class="info-note">请在「分配人员角色」的「行政与党建」中按子项授权。</p>
         <p v-else-if="!canEditRole" class="info-note">
           当前角色仅供查看，本人正在使用的角色不能自行调整。
         </p>

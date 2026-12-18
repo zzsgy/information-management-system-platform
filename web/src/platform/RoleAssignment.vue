@@ -4,6 +4,7 @@ import { ElOption, ElSelect } from "element-plus";
 import "element-plus/es/components/select/style/css";
 import Icon from "../preview/PlatformIcon.vue";
 import { api, mutate, query, can, profile, setProfile, type Page, type Role, type User, type Profile } from "./api";
+import { officeRoles, officeSections } from "./office";
 import { availableModules, systemAdministrator } from "./roleAccess";
 
 type Recipient = Pick<User, "id" | "name" | "employeeNo" | "departmentId">;
@@ -21,6 +22,20 @@ const dialog = ref<HTMLDialogElement | null>(null),
   allRoles = ref<Role[]>([]),
   saving = ref(false),
   formError = ref("");
+/** 分项职责单独排列，不在普通平台角色中重复勾选。 */
+const standardRoles = computed(() => allRoles.value.filter(item =>
+  !item.dutyPermissions && item.code !== 'BUSINESS_ADMIN' && !(item.module === 'PLATFORM' && officeRoles.has(item.code))));
+/** 每个子项仅展示平台返回的有效任职。撤销一项时不清除其他模块角色。 */
+const officeGrants = computed(() => officeSections.map(section => {
+  const find = (level: string) => allRoles.value.find(role =>
+    role.module === "PLATFORM" && role.code === section.permission + "_" + level);
+  return { ...section, use: find("USE"), manage: find("MANAGE") };
+}).filter(item => item.use && item.manage));
+/** 使用和管理二选一，管理包含使用。 */
+function changeOfficeRole(options: string[], selected: string) {
+  selectedRoles.value = selectedRoles.value.filter(id => !options.includes(id));
+  if (selected) selectedRoles.value.push(selected);
+}
 const businessRole = computed(() => allRoles.value.find(role => role.module === "PLATFORM" && role.code === "BUSINESS_ADMIN"));
 const duties = computed(() => allRoles.value.filter(role => role.dutyPermissions));
 const businessSelected = computed({
@@ -222,9 +237,11 @@ async function save() {
         <section class="flow-dialog-section">
           <h3 v-if="!employee">选择员工</h3>
           <template v-if="!employee">
-            <label class="flow-inline-field"
-              >选择人员
+            <!-- 下拉面板在对话框内挂载，标签只关联输入框，避免选项点击再次唤起面板。 -->
+            <div class="flow-inline-field">
+              <label for="assignment-recipient">选择人员</label>
               <ElSelect
+                id="assignment-recipient"
                 v-model="selectedUserId"
                 aria-label="选择人员"
                 filterable
@@ -245,7 +262,7 @@ async function save() {
                   :label="`${user.name}（${user.employeeNo}）`"
                 />
               </ElSelect>
-            </label>
+            </div>
             <button
               v-if="moreUsers"
               type="button"
@@ -293,9 +310,7 @@ async function save() {
               />未分配公盘角色</label
             >
             <label
-              v-for="role in allRoles.filter(
-                (item) => item.module === module.code && !item.dutyPermissions && item.code !== 'BUSINESS_ADMIN',
-              )"
+              v-for="role in standardRoles.filter(item => item.module === module.code)"
               :key="role.id"
               class="checkbox-label"
               ><input
@@ -322,6 +337,19 @@ async function save() {
                 <small v-if="missingDuty">请选择至少一项管理职责。</small>
               </fieldset>
             </template>
+            <fieldset v-if="module.code === 'PLATFORM' && officeGrants.length" class="office-grants">
+              <legend>行政与党建 · 分项授权</legend>
+              <small>管理包含该项的使用权限，各项互不影响。</small>
+              <label v-for="item in officeGrants" :key="item.code">
+                {{ item.name }}
+                <select :value="selectedRoles.includes(item.manage!.id) ? item.manage!.id : selectedRoles.includes(item.use!.id) ? item.use!.id : ''"
+                  @change="changeOfficeRole([item.use!.id, item.manage!.id], ($event.target as HTMLSelectElement).value)">
+                  <option value="">未授权</option>
+                  <option :value="item.use!.id">使用</option>
+                  <option :value="item.manage!.id">管理</option>
+                </select>
+              </label>
+            </fieldset>
           </fieldset>
         </section>
         <p v-if="formError" class="form-error" role="alert">{{ formError }}</p>
@@ -377,6 +405,19 @@ async function save() {
 .role-options .checkbox-label:hover { background: var(--surface-muted); }
 .role-options .checkbox-label:has(:checked) { background: var(--brand-soft); color: var(--brand); }
 .role-options .checkbox-label input { flex-shrink: 0; margin: 0; accent-color: var(--brand); }
+.office-grants {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr));
+  gap: 10px 22px;
+  padding: 8px 14px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  min-width: 0;
+}
+.office-grants small { grid-column: 1/-1; color: var(--text-secondary); }
+.office-grants label { display: grid; grid-template-columns: 7em 1fr; align-items: center; }
+.office-grants select { min-width: 0; width: 100%; }
 .duty-options { grid-column: 1 / -1; margin-block: 6px 0; }
 .duty-options small { grid-column: 1 / -1; color: var(--danger); }
 .assignment-summary {

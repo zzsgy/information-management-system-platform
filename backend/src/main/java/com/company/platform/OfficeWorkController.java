@@ -1,0 +1,44 @@
+package com.company.platform;
+
+import jakarta.servlet.http.HttpServletRequest;
+import org.springframework.web.bind.annotation.*;
+import java.util.*;
+
+/** 行政与党建业务接口。沿用平台会话、CSRF、请求跟踪和统一错误响应。 */
+@RestController
+@RequestMapping("/api/v1/office")
+public class OfficeWorkController {
+    /** 只读分页与写事务分别负责数据范围和状态校验。 */
+    private final OfficeLists lists;
+    private final OfficeService service;
+
+    /** 注入业务查询和办理服务。 */
+    public OfficeWorkController(OfficeLists lists, OfficeService service) {
+        this.lists = lists;
+        this.service = service;
+    }
+
+    /** 本项使用或管理权可查。仅支持页码、关键字与单项筛选，非法参数返回 400。 */
+    @GetMapping("/{section}")
+    public Object list(@PathVariable String section, @RequestParam Map<String,String> params, HttpServletRequest request) {
+        var data = lists.read(actor(request), section, params);
+        return ApiController.envelope("OK","查询成功",data,ApiController.requestId(request));
+    }
+
+    /** UUID 标识单据。除本人申请、取消、签到外要求本项管理权；越权 403、不可见 404、版本或状态冲突 409。 */
+    @PutMapping({"/{section}/{id}", "/{section}/{id}/{action}"})
+    public Object save(@PathVariable String section, @PathVariable UUID id,
+                       @PathVariable(required=false) String action, @RequestBody Map<String,Object> body,
+                       HttpServletRequest request) {
+        UUID trace = ApiController.requestId(request);
+        service.write(actor(request), section, id, Objects.requireNonNullElse(action, ""), body, trace);
+        return ApiController.envelope("OK","操作成功",Sql.map("id",id),trace);
+    }
+
+    /** 不从请求体读取身份，首次设密前禁止访问。 */
+    private static Actor actor(HttpServletRequest request) {
+        if (!(request.getAttribute(HttpBoundary.ACTOR) instanceof Actor actor)) throw ApiFault.session();
+        if (actor.setupRequired()) throw ApiFault.denied();
+        return actor;
+    }
+}

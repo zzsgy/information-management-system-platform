@@ -8,6 +8,9 @@ final class AuditOperationLabels {
 
     /** 同一路径的读写共用对象名称，具体业务动作可按请求方法单独覆盖。 */
     private static final Map<String,String> OBJECTS = Map.ofEntries(
+        Map.entry("/office/{section}", "行政与党建台账"),
+        Map.entry("/office/{section}/{id}", "行政与党建记录"),
+        Map.entry("/office/{section}/{id}/{action}", "行政与党建办理事项"),
         Map.entry("/production/overview","生产监控看板"),
         Map.entry("/production/board-insights","生产经营趋势与动态"),
         Map.entry("/production/batches","生产批次"),
@@ -213,6 +216,23 @@ final class AuditOperationLabels {
 
     /** 常见业务事件已有明确对象时，补充人可读的动作描述。 */
     private static final Map<String,String> EVENTS = Map.ofEntries(
+        Map.entry("OFFICE_VEHICLES_CREATE","登记车辆"),
+        Map.entry("OFFICE_VEHICLES_EDIT","更新车辆台账"),
+        Map.entry("OFFICE_TRIPS_CREATE","申请用车"),
+        Map.entry("OFFICE_TRIPS_CANCEL","取消用车申请"),
+        Map.entry("OFFICE_TRIPS_DISPATCH","安排派车"),
+        Map.entry("OFFICE_TRIPS_REJECT","驳回用车申请"),
+        Map.entry("OFFICE_TRIPS_RETURN","确认车辆归还"),
+        Map.entry("OFFICE_EVENTS_CREATE","安排三会一课"),
+        Map.entry("OFFICE_EVENTS_ATTEND","三会一课本人签到"),
+        Map.entry("OFFICE_EVENTS_CANCEL","取消三会一课活动"),
+        Map.entry("OFFICE_EVENTS_MINUTES","登记三会一课纪要"),
+        Map.entry("OFFICE_DEVELOPMENT_CREATE","建立党员发展档案"),
+        Map.entry("OFFICE_DEVELOPMENT_RECORDS","追加培养记录"),
+        Map.entry("OFFICE_BRIEFS_CREATE","新建党建简报"),
+        Map.entry("OFFICE_BRIEFS_EDIT","修订党建简报"),
+        Map.entry("OFFICE_BRIEFS_PUBLISH","发布党建简报"),
+        Map.entry("OFFICE_BRIEFS_WITHDRAW","撤回党建简报"),
         Map.entry("PRODUCTION_BATCH_CREATE","创建生产批次"),
         Map.entry("PRODUCTION_EQUIPMENT_CREATE","新增生产设备配置"),
         Map.entry("PRODUCTION_EQUIPMENT_UPDATE","修改生产设备配置"),

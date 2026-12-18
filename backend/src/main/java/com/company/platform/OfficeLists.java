@@ -1,0 +1,108 @@
+package com.company.platform;
+
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Transactional;
+import java.util.*;
+
+/** 行政与党建台账按账号先限制可见行，再统计、分页和读取关联记录。 */
+@Service
+public class OfficeLists {
+    /** 固定页长限制单次读取的正文和签到名单数量。 */
+    private static final int SIZE = 12;
+    /** 参数化查询，不拼接客户端提供的列名、排序或筛选表达式。 */
+    private final Sql db;
+
+    /** 注入平台数据访问。 */
+    public OfficeLists(Sql db) { this.db = db; }
+
+    /** 每项固定对外字段、数据范围、排序和筛选值。范围与总数使用同一快照。 */
+    private record Listing(String columns, String source, String order, Set<String> filters) {}
+
+    /** 当前状态由数据库时间决定，取消和归档优先。签到名单只查询给本项管理者。 */
+    private static final String EVENTS = """
+            e.id,e.version,e.title,e.kind,e.location,e.starts_at,e.ends_at,e.agenda,e.minutes,
+            CASE WHEN e.cancelled THEN 'CANCELLED' WHEN e.minutes IS NOT NULL THEN 'FILED'
+                 WHEN now()<e.starts_at THEN 'UPCOMING' WHEN now()<e.ends_at THEN 'OPEN' ELSE 'ENDED' END AS state,
+            EXISTS (SELECT 1 FROM portal.party_attendance a WHERE a.event_id=e.id AND a.user_id=q.viewer) AS signed
+            """;
+
+    /** 路径命中固定台账，用户输入只作为绑定参数。关键字按字面包含匹配，百分号不会扩大范围。 */
+    private static Listing listing(String section, boolean manage) {
+        return switch (section) {
+            case "vehicles" -> new Listing("v.id,v.plate,v.model,v.seats,v.state,v.version", """
+                    portal.office_vehicle v
+                    WHERE (q.category='' OR q.category=v.state)
+                      AND strpos(lower(concat_ws(' ',v.plate,v.model)),q.kw)>0
+                    """, "v.created_at DESC,v.id", Set.of("ACTIVE","SERVICE","INACTIVE"));
+            case "trips" -> new Listing("""
+                    t.id,u.name AS applicant,t.applicant_id=q.viewer AS mine,t.destination,t.purpose,t.passengers,
+                    t.starts_at,t.ends_at,t.state,v.plate,t.driver,t.reason,t.returned_at,t.version
+                    """, """
+                    portal.office_trip t JOIN iam.user_account u ON u.id=t.applicant_id
+                    LEFT JOIN portal.office_vehicle v ON v.id=t.vehicle_id
+                    WHERE (q.manager OR t.applicant_id=q.viewer) AND (q.category='' OR q.category=t.state)
+                      AND strpos(lower(concat_ws(' ',t.destination,t.purpose,v.plate)),q.kw)>0
+                    """, "t.created_at DESC,t.id", Set.of("PENDING","DISPATCHED","RETURNED","REJECTED","CANCELLED"));
+            case "events" -> new Listing(EVENTS + (manage ? """
+                    ,ARRAY(SELECT u.name FROM portal.party_attendance a JOIN iam.user_account u ON u.id=a.user_id
+                            WHERE a.event_id=e.id ORDER BY a.signed_at,u.id) AS attendees
+                    """ : ""), """
+                    portal.party_event e
+                    WHERE (q.category='' OR q.category=e.kind)
+                      AND strpos(lower(concat_ws(' ',e.title,e.location)),q.kw)>0
+                    """, "e.created_at DESC,e.id", Set.of("ASSEMBLY","COMMITTEE","GROUP","CLASS"));
+            case "development" -> new Listing("p.id,u.employee_no,u.name,r.stage,r.recorded_on,p.version", """
+                    portal.party_profile p JOIN iam.user_account u ON u.id=p.user_id
+                    JOIN portal.party_record r ON r.profile_id=p.id AND r.version=p.version
+                    WHERE (q.manager OR p.user_id=q.viewer) AND (q.category='' OR q.category=r.stage)
+                      AND strpos(lower(concat_ws(' ',u.employee_no,u.name)),q.kw)>0
+                    """, "p.updated_at DESC,p.id", Set.copyOf(OfficeService.STAGES));
+            case "briefs" -> new Listing("b.id,b.title,b.content,u.name AS editor,b.state,b.updated_at,b.version", """
+                    portal.party_brief b JOIN iam.user_account u ON u.id=b.editor_id
+                    WHERE (q.manager OR b.state='PUBLISHED') AND (q.category='' OR q.category=b.state)
+                      AND strpos(lower(concat_ws(' ',b.title,b.content)),q.kw)>0
+                    """, "b.updated_at DESC,b.id", Set.of("DRAFT","PUBLISHED","WITHDRAWN"));
+            default -> throw ApiFault.hidden();
+        };
+    }
+
+    /** 仅持有本项权限的账号可读取。页码从 1 起，超长关键字和跨业务筛选值不接受。 */
+    @Transactional(readOnly=true, isolation=Isolation.REPEATABLE_READ)
+    public Map<String,Object> read(Actor actor, String section, Map<String,String> params) {
+        boolean manage = OfficeArea.of(section).access(actor);
+        Listing list = listing(section, manage);
+        Inputs.only(params,"page","keyword","filter");
+        int page = Inputs.integer(params.get("page"),1,1,1_000_000);
+        String word = params.getOrDefault("keyword","").strip();
+        String filter = params.getOrDefault("filter","");
+        if (word.length()>80 || !filter.isEmpty() && !list.filters.contains(filter))
+            throw ApiFault.invalid("请检查关键字长度或筛选值");
+        // 统计与明细共享完整的数据范围和筛选条件，越权数据不参与计数。
+        String from = " FROM (SELECT ?::uuid viewer, ?::boolean manager, lower(?::text) kw, ?::text category) q CROSS JOIN " + list.source;
+        long total = db.count("SELECT count(*)"+from, actor.userId(),manage,word,filter);
+        var rows = db.rows("SELECT "+list.columns+from+" ORDER BY "+list.order+" LIMIT ? OFFSET ?",
+                actor.userId(),manage,word,filter,SIZE,(page-1)*SIZE);
+        // 每个 SELECT 显式列出允许对外提供的字段，再转换为网页驼峰命名。
+        var items = rows.stream().map(row -> Sql.view(row,String.join(",",row.keySet()))).toList();
+        if (section.equals("development") && !items.isEmpty()) history(items);
+        return Sql.map("items",items,"page",page,"pageSize",SIZE,"total",total,"hasNext",page*SIZE<total);
+    }
+
+    /** 仅按本页已授权档案编号批量读取历程，不接受外部传入任意人员编号。 */
+    private void history(List<Map<String,Object>> items) {
+        Map<Object,List<Map<String,Object>>> records = new HashMap<>();
+        for (var item : items) {
+            var history = new ArrayList<Map<String,Object>>();
+            records.put(item.get("id"),history);
+            item.put("history",history);
+        }
+        String slots = String.join(",",Collections.nCopies(records.size(),"?"));
+        var rows = db.rows("""
+                SELECT r.profile_id,r.recorded_on,r.stage,r.note,u.name AS recorder
+                FROM portal.party_record r JOIN iam.user_account u ON u.id=r.recorder_id
+                WHERE r.profile_id IN (""" + slots + ") ORDER BY r.profile_id,r.version",records.keySet().toArray());
+        for (var row : rows)
+            records.get(row.get("profile_id")).add(Sql.view(row,"stage,recorded_on,note,recorder"));
+    }
+}

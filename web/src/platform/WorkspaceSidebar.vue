@@ -4,7 +4,7 @@ import Icon from "../preview/PlatformIcon.vue";
 import { productionMonitorSummary } from "./portal";
 
 const props = defineProps<{
-  applications: { code: string; name: string; icon: string }[];
+  applications: { code: string; name: string; icon: string; entry?: string }[];
   activeModule: string;
   activeRoute: string;
   groups: { name: string; items: { code: string; name: string }[] }[];
@@ -20,7 +20,6 @@ const settingTerms: Record<string, string> = {
   "approval-admin": "审批表单",
   "library-admin": "文章 审核 博客",
   "community-admin": "帖子 审核 回音壁",
-  "meeting-config": "会议室 预约 周会",
   "production/admin": "产品 设备 工序 报警",
   catalog: "档案 目录 库位 档案盒",
   imports: "员工 部门 档案 Excel",
@@ -103,7 +102,7 @@ watch([() => props.activeRoute, filter], () => {
       <template v-for="item in applications" :key="item.code">
         <a
           :title="item.code === 'production' ? productionMonitorSummary : undefined"
-          :href="'#/' + item.code"
+          :href="'#/' + (item.entry ?? item.code)"
           class="workspace-module-link"
           :class="{ active: activeModule === item.code }"
           :aria-current="

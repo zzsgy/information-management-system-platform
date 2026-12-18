@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { canAssignRoles, systemAdministrator } from "./roleAccess";
 import { trackInteractions } from "./interaction";
+import { officeNavigation, officeSections, officeTabs } from "./office";
 import type { MeetingListView } from "./meeting";
 
 import PasswordRecovery from "./PasswordRecovery.vue";
@@ -54,6 +55,11 @@ const TechnicalLibrary = defineAsyncComponent(() => import("./TechnicalLibrary.v
 const CommunityForum = defineAsyncComponent(() => import("./CommunityHub.vue"));
 const CommunityAdmin = defineAsyncComponent(() => import("./CommunityAdmin.vue"));
 import PortalTasks from "./PortalTasks.vue";
+/** 行政和党建分别按子项加载，导航和路由共用权限过滤结果。 */
+const VehicleDesk = defineAsyncComponent(() => import("./VehicleDesk.vue"));
+const PartyEvents = defineAsyncComponent(() => import("./PartyEvents.vue"));
+const PartyDevelopment = defineAsyncComponent(() => import("./PartyDevelopment.vue"));
+const PartyBriefs = defineAsyncComponent(() => import("./PartyBriefs.vue"));
 /** 会议业务按需加载，统一待办保留会议与事项深链接。 */
 const Meetings = defineAsyncComponent(() => import("./Meetings.vue"));
 import AnnouncementPrompt from "./AnnouncementPrompt.vue";
@@ -194,12 +200,7 @@ const tabs = computed(() =>
     { code: "production", name: "生产中心", visible: can("PLATFORM.PRODUCTION_VIEW") },
     { code: "production/dashboard", name: "生产经营大屏", visible: can("PLATFORM.PRODUCTION_VIEW") },
     { code: "production/admin", name: "生产批次管理", visible: can("PLATFORM.PRODUCTION_MANAGE") },
-    { code: "meetings", name: "会议预约", visible: !systemAdministrator.value },
-    {
-      code: "meeting-config",
-      name: "会议配置",
-      visible: systemAdministrator.value,
-    },
+    ...officeTabs(can, systemAdministrator.value),
     {
       code: "catalog",
       name: "目录与保管",
@@ -269,6 +270,8 @@ const workspaceCodes = new Set([
   "production",
   "production/dashboard",
   "meetings",
+  "meeting-config",
+  ...officeSections.map(item => item.code),
   "workflow",
   "announcements",
   "todos",
@@ -289,7 +292,6 @@ const managementGroups = computed(() =>
         "approval-admin",
         "community-admin",
         "library-admin",
-        "meeting-config",
         "production/admin",
         "catalog",
         "imports",
@@ -373,37 +375,42 @@ watch(
   },
   { immediate: true },
 );
+/** 行政沿用会议原链接。只有可见子项加入侧栏，无权的整组自动隐藏。 */
+const officeGroups = computed(() => officeNavigation(tabs.value));
+/** 会议详情可由待办直达，仍在行政导航内展示。 */
+const currentOffice = computed(() => officeGroups.value.find(group =>
+  group.items.some(item => item.code === allowedRoute.value) || (group.code === "administration" && allowedRoute.value === "meetings")));
 /** 首页和业务页使用同一份具备访问权限的模块清单。 */
 const workspaceApplications = computed(() => {
   const icons = {
     drive: "file",
     archive: "archive",
     production: "chart",
-    meetings: "calendar",
+    administration: "briefcase",
+    party: "flag",
     community: "message",
     "technical-library": "file",
     approvals: "check",
   };
-  const apps = Object.entries(icons).flatMap(([code, icon]) =>
-    tabs.value
-      .filter((tab) => tab.code === code)
-      .map(({ name }) => ({ code, name, icon })),
-  );
-  return apps;
+  return Object.entries(icons).flatMap(([code, icon]) => {
+    const group = officeGroups.value.find(item => item.code === code);
+    if (group) return [{code, icon, name: group.name, entry: group.entry}];
+    return tabs.value.filter(tab => tab.code === code).map(({name}) => ({code, name, icon}));
+  });
 });
 
 const currentWorkspaceModule = computed(() => {
   if (allowedRoute.value === "production/dashboard") return "production";
   if (inManagement.value) return "management";
   if (inArchive.value) return "archive";
-  return allowedRoute.value;
+  return currentOffice.value?.code ?? allowedRoute.value;
 });
 const workspaceSubnav = computed(() =>
   currentWorkspaceModule.value === "management"
     ? managementGroups.value
     : currentWorkspaceModule.value === "archive"
       ? [{ name: "档案业务", items: archiveTabs.value }]
-      : [],
+      : currentOffice.value ? [{ name: "", items: currentOffice.value.items }] : [],
 );
 
 /** 全局提示只使用已清洗的消息，不显示原始请求。 */
@@ -757,6 +764,10 @@ onUnmounted(() => {
         <ProductionWorkspace v-else-if="allowedRoute === 'production' || allowedRoute === 'production/admin'"
           :mode="allowedRoute === 'production/admin' ? 'admin' : 'employee'" />
         <PortalSearchResults v-else-if="allowedRoute === 'search'" />
+        <VehicleDesk v-else-if="allowedRoute === 'vehicles'" />
+        <PartyEvents v-else-if="allowedRoute === 'party-events'" />
+        <PartyDevelopment v-else-if="allowedRoute === 'party-development'" />
+        <PartyBriefs v-else-if="allowedRoute === 'party-briefs'" />
         <ApprovalCenter v-else-if="allowedRoute === 'approvals' || allowedRoute === 'approval-admin'" :management="allowedRoute === 'approval-admin'" />
         <TechnicalLibrary v-else-if="allowedRoute === 'technical-library'" :route="route" />
         <CommunityForum :route="route" v-else-if="allowedRoute === 'community'" />
