@@ -8,10 +8,12 @@ import Icon from "../preview/PlatformIcon.vue";
 
 /** 组织生活类型与活动状态分别记录。普通参会者只能看到自己的签到状态。 */
 const kinds = {
-  ASSEMBLY: "支部党员大会",
-  COMMITTEE: "支部委员会",
-  GROUP: "党小组会",
+  COMMITTEE: "支委会会议",
+  ASSEMBLY: "党员大会",
+  THEME: "主题党日",
   CLASS: "党课",
+  REVIEW: "组织生活会及民主评议党员",
+  GROUP: "党小组会",
 };
 const states = {
   UPCOMING: "未开始",
@@ -38,7 +40,7 @@ const manager = computed(() => can("PLATFORM.PARTY_EVENT_MANAGE"));
 const list = ref<OfficeListRef>(),
   target = ref<EventRow>();
 const titles = {
-  add: "安排活动",
+  add: "发起会议",
   view: "活动详情",
   attend: "本人签到",
   cancel: "取消活动",
@@ -98,9 +100,9 @@ function saved() {
   <OfficeList
     ref="list"
     section="党建工作"
-    heading="三会一课"
+    heading="组织生活"
     icon="calendar"
-    :filters="kinds"
+    :categories="kinds"
     path="/office/events"
     description="查看活动安排，在活动期间签到，结束后查阅纪要。"
     placeholder="搜索主题或地点"
@@ -109,7 +111,7 @@ function saved() {
     <template #actions>
       <button class="secondary" @click="list?.refresh()">刷新</button>
       <button v-if="manager" class="primary" @click="open('add')">
-        <Icon name="plus" :size="16" />安排活动
+        <Icon name="plus" :size="16" />发起会议
       </button>
     </template>
     <template #default="{ row }">
@@ -166,18 +168,18 @@ function saved() {
   >
     <template v-if="mode === 'add'">
       <label
-        >活动主题<input v-model.trim="draft.title" required maxlength="120"
+        >会议主题<input v-model.trim="draft.title" required maxlength="120"
       /></label>
       <div class="flow-dialog-fields">
         <label
-          >活动类型<select v-model="draft.kind">
+          >会议类型<select v-model="draft.kind">
             <option v-for="(label, key) in kinds" :value="key" :key="key">
               {{ label }}
             </option>
           </select></label
         >
         <label
-          >活动地点<input
+          >会议地点<input
             v-model.trim="draft.location"
             required
             maxlength="120"

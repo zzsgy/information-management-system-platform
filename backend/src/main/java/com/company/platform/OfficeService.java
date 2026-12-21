@@ -178,7 +178,7 @@ public class OfficeService {
             inserted(db.update("""
                     INSERT INTO portal.party_event(id,title,kind,location,agenda,starts_at,ends_at)
                     VALUES(?,?,?,?,?,?,?) ON CONFLICT DO NOTHING
-                    """,id,Inputs.text(body,"title",120),Inputs.choice(body.get("kind"),"ASSEMBLY","COMMITTEE","GROUP","CLASS"),
+                    """,id,Inputs.text(body,"title",120),Inputs.choice(body.get("kind"),"ASSEMBLY","COMMITTEE","GROUP","CLASS","THEME","REVIEW"),
                     Inputs.text(body,"location",120),Inputs.text(body,"agenda",3000),time.start,time.end));
             return;
         }
@@ -210,7 +210,7 @@ public class OfficeService {
     }
 
     /** 仅允许管理者为有效具名员工建档，或在锁定档案后追加一条记录。 */
-    private void development(UUID id, String action, Map<String,Object> body, UUID user) {
+    void development(UUID id, String action, Map<String,Object> body, UUID user) {
         boolean create = action.isEmpty();
         if (!create && !action.equals("records")) throw ApiFault.hidden();
         Inputs.only(body,create ? "employeeNo" : "version","stage","recordedOn","note");
@@ -254,22 +254,25 @@ public class OfficeService {
     /** 简报管理者先保存草稿再发布。撤回后可改稿，不能直接覆盖已发布的内容。 */
     private void brief(UUID id, String action, Map<String,Object> body, UUID user) {
         if (action.isEmpty() && !body.containsKey("version")) {
-            Inputs.only(body,"title","content");
+            Inputs.only(body,"title","content","kind","file");
+            String kind=PartyDocuments.kind(body,"BRIEF");
             inserted(db.update("""
-                    INSERT INTO portal.party_brief(id,title,content,editor_id) VALUES(?,?,?,?) ON CONFLICT DO NOTHING
-                    """,id,Inputs.text(body,"title",120),Inputs.text(body,"content",20000),user));
+                    INSERT INTO portal.party_brief(id,title,content,editor_id,kind) VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING
+                    """,id,Inputs.text(body,"title",120),Inputs.text(body,"content",20000),user,kind));
+            PartyDocuments.replacePages(db,id,body);
             return;
         }
-        var row = db.required("SELECT version,state FROM portal.party_brief WHERE id=? FOR UPDATE",id);
+        var row = db.required("SELECT version,state,kind FROM portal.party_brief WHERE id=? FOR UPDATE",id);
         checkVersion(row,body);
         boolean published = "PUBLISHED".equals(row.get("state"));
         if (action.isEmpty()) {
-            Inputs.only(body,"title","content","version");
+            Inputs.only(body,"title","content","version","kind","file");
             if (published) throw ApiFault.conflict("请先撤回简报再编辑");
             db.update("""
-                    UPDATE portal.party_brief SET title=?,content=?,editor_id=?,state='DRAFT',version=version+1,updated_at=now()
+                    UPDATE portal.party_brief SET title=?,content=?,editor_id=?,kind=?,state='DRAFT',version=version+1,updated_at=now()
                     WHERE id=?
-                    """,Inputs.text(body,"title",120),Inputs.text(body,"content",20000),user,id);
+                    """,Inputs.text(body,"title",120),Inputs.text(body,"content",20000),user,PartyDocuments.kind(body,(String)row.get("kind")),id);
+            PartyDocuments.replacePages(db,id,body);
             return;
         }
         Inputs.only(body,"version");

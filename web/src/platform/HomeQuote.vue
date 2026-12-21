@@ -96,14 +96,15 @@ watch([() => props.userId, () => props.preferences], async ([userId, prefs], _, 
 .home-quote blockquote {
   margin: 0;
   color: var(--ink);
-  font-size: clamp(.95rem, 1.1vw, 1.12rem);
+  font-size: clamp(16px, 1.32cqw, 20px);
+  text-wrap: pretty;
   font-weight: 500;
   line-height: 1.55;
 }
 .home-quote figcaption {
-  margin-top: .25rem;
+  margin-top: 6px;
   color: var(--text-secondary);
-  font-size: .86rem;
+  font-size: clamp(13px, 1cqw, 15px);
   line-height: 1.4;
 }
 @container workspace (max-width: 42rem) {

@@ -57,6 +57,7 @@ const CommunityAdmin = defineAsyncComponent(() => import("./CommunityAdmin.vue")
 import PortalTasks from "./PortalTasks.vue";
 /** 行政和党建分别按子项加载，导航和路由共用权限过滤结果。 */
 const VehicleDesk = defineAsyncComponent(() => import("./VehicleDesk.vue"));
+const PartyBranch = defineAsyncComponent(() => import("./PartyBranch.vue"));
 const PartyEvents = defineAsyncComponent(() => import("./PartyEvents.vue"));
 const PartyDevelopment = defineAsyncComponent(() => import("./PartyDevelopment.vue"));
 const PartyBriefs = defineAsyncComponent(() => import("./PartyBriefs.vue"));
@@ -766,7 +767,9 @@ onUnmounted(() => {
         <PortalSearchResults v-else-if="allowedRoute === 'search'" />
         <VehicleDesk v-else-if="allowedRoute === 'vehicles'" />
         <PartyEvents v-else-if="allowedRoute === 'party-events'" />
-        <PartyDevelopment v-else-if="allowedRoute === 'party-development'" />
+        <PartyBranch v-else-if="allowedRoute === 'party-branch'" />
+        <PartyDevelopment v-else-if="allowedRoute === 'party-development' || allowedRoute === 'party-members'"
+          :key="allowedRoute" :members="allowedRoute === 'party-members'" />
         <PartyBriefs v-else-if="allowedRoute === 'party-briefs'" />
         <ApprovalCenter v-else-if="allowedRoute === 'approvals' || allowedRoute === 'approval-admin'" :management="allowedRoute === 'approval-admin'" />
         <TechnicalLibrary v-else-if="allowedRoute === 'technical-library'" :route="route" />

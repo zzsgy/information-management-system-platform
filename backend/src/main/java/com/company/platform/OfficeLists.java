@@ -51,18 +51,26 @@ public class OfficeLists {
                     portal.party_event e
                     WHERE (q.category='' OR q.category=e.kind)
                       AND strpos(lower(concat_ws(' ',e.title,e.location)),q.kw)>0
-                    """, "e.created_at DESC,e.id", Set.of("ASSEMBLY","COMMITTEE","GROUP","CLASS"));
-            case "development" -> new Listing("p.id,u.employee_no,u.name,r.stage,r.recorded_on,p.version", """
+                    """, "e.created_at DESC,e.id", Set.of("ASSEMBLY","COMMITTEE","GROUP","CLASS","THEME","REVIEW"));
+            case "members" -> new Listing("p.id,u.employee_no,u.name,p.fields::text AS fields,p.details_version", """
+                    portal.party_member p JOIN iam.user_account u ON u.id=p.user_id
+                    WHERE (q.manager OR p.user_id=q.viewer)
+                      AND strpos(lower(concat_ws(' ',u.employee_no,u.name,p.fields->>'所在支部')),q.kw)>0
+                    """, "p.updated_at DESC,p.id", Set.of());
+            case "development" -> new Listing("p.id,u.employee_no,u.name,r.stage,r.recorded_on,p.version,p.fields::text AS fields,p.details_version", """
                     portal.party_profile p JOIN iam.user_account u ON u.id=p.user_id
                     JOIN portal.party_record r ON r.profile_id=p.id AND r.version=p.version
                     WHERE (q.manager OR p.user_id=q.viewer) AND (q.category='' OR q.category=r.stage)
-                      AND strpos(lower(concat_ws(' ',u.employee_no,u.name)),q.kw)>0
+                      AND strpos(lower(concat_ws(' ',u.employee_no,u.name,p.fields->>'所在支部')),q.kw)>0
                     """, "p.updated_at DESC,p.id", Set.copyOf(OfficeService.STAGES));
-            case "briefs" -> new Listing("b.id,b.title,b.content,u.name AS editor,b.state,b.updated_at,b.version", """
+            case "briefs" -> new Listing("""
+                    b.id,b.title,b.kind,b.content,u.name AS editor,b.state,b.updated_at,b.version,
+                    (SELECT count(*) FROM portal.party_page pg WHERE pg.brief_id=b.id) AS pages
+                    """, """
                     portal.party_brief b JOIN iam.user_account u ON u.id=b.editor_id
-                    WHERE (q.manager OR b.state='PUBLISHED') AND (q.category='' OR q.category=b.state)
+                    WHERE (q.manager OR b.state='PUBLISHED') AND (q.category='' OR q.category=b.state OR q.category=b.kind)
                       AND strpos(lower(concat_ws(' ',b.title,b.content)),q.kw)>0
-                    """, "b.updated_at DESC,b.id", Set.of("DRAFT","PUBLISHED","WITHDRAWN"));
+                    """, "b.updated_at DESC,b.id", Set.of("DRAFT","PUBLISHED","WITHDRAWN","BRIEF","NOTICE","SUPERIOR","BRANCH"));
             default -> throw ApiFault.hidden();
         };
     }
@@ -72,21 +80,34 @@ public class OfficeLists {
     public Map<String,Object> read(Actor actor, String section, Map<String,String> params) {
         boolean manage = OfficeArea.of(section).access(actor);
         Listing list = listing(section, manage);
-        Inputs.only(params,"page","keyword","filter");
+        Inputs.only(params,"page","keyword","filter","category");
         int page = Inputs.integer(params.get("page"),1,1,1_000_000);
         String word = params.getOrDefault("keyword","").strip();
         String filter = params.getOrDefault("filter","");
+        String category=params.getOrDefault("category","");
+        if (!category.isEmpty()) {
+            if (section.equals("events")) filter=category;
+            else if (!section.equals("briefs") || !Set.of("SUPERIOR","BRANCH","NOTICE","BRIEF").contains(category))
+                throw ApiFault.invalid("分类无效");
+        }
         if (word.length()>80 || !filter.isEmpty() && !list.filters.contains(filter))
             throw ApiFault.invalid("请检查关键字长度或筛选值");
         // 统计与明细共享完整的数据范围和筛选条件，越权数据不参与计数。
-        String from = " FROM (SELECT ?::uuid viewer, ?::boolean manager, lower(?::text) kw, ?::text category) q CROSS JOIN " + list.source;
-        long total = db.count("SELECT count(*)"+from, actor.userId(),manage,word,filter);
+        String from = " FROM (SELECT ?::uuid viewer, ?::boolean manager, lower(?::text) kw, ?::text category, ?::text kind) q CROSS JOIN " + list.source
+                + (section.equals("briefs") ? " AND (q.kind='' OR b.kind=q.kind)" : "");
+        long total = db.count("SELECT count(*)"+from, actor.userId(),manage,word,filter,category);
         var rows = db.rows("SELECT "+list.columns+from+" ORDER BY "+list.order+" LIMIT ? OFFSET ?",
-                actor.userId(),manage,word,filter,SIZE,(page-1)*SIZE);
+                actor.userId(),manage,word,filter,category,SIZE,(page-1)*SIZE);
         // 每个 SELECT 显式列出允许对外提供的字段，再转换为网页驼峰命名。
         var items = rows.stream().map(row -> Sql.view(row,String.join(",",row.keySet()))).toList();
         if (section.equals("development") && !items.isEmpty()) history(items);
-        return Sql.map("items",items,"page",page,"pageSize",SIZE,"total",total,"hasNext",page*SIZE<total);
+        var result = Sql.map("items",items,"page",page,"pageSize",SIZE,"total",total,"hasNext",page*SIZE<total);
+        if (section.equals("development") || section.equals("members")) {
+            // 名册始终先脱敏，完整字段仅由管理编辑接口按单人返回。
+            for (var item : items) item.put("fields",PartyRoster.fields(item,true));
+            result.put("columns",PartyRoster.COLUMNS);
+        }
+        return result;
     }
 
     /** 仅按本页已授权档案编号批量读取历程，不接受外部传入任意人员编号。 */

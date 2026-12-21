@@ -2,14 +2,16 @@ package com.company.platform;
 
 import java.util.*;
 
-/** 四个独立授权域，车辆台账与用车申请共用车辆管理授权。会议沿用原域。 */
+/** 行政党建独立授权域，车辆台账与用车申请共用车辆管理授权。会议沿用原域。 */
 enum OfficeArea {
-    VEHICLE, PARTY_EVENT, PARTY_DEVELOPMENT, PARTY_BRIEF;
+    VEHICLE, PARTY_BRANCH, PARTY_MEMBER, PARTY_EVENT, PARTY_DEVELOPMENT, PARTY_BRIEF;
 
     /** 路由仅接收已实现的台账，未知名称不回显。 */
     static OfficeArea of(String section) {
         return switch (section) {
             case "vehicles", "trips" -> VEHICLE;
+            case "branch" -> PARTY_BRANCH;
+            case "members" -> PARTY_MEMBER;
             case "events" -> PARTY_EVENT;
             case "development" -> PARTY_DEVELOPMENT;
             case "briefs" -> PARTY_BRIEF;

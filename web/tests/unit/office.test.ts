@@ -25,10 +25,10 @@ describe("行政与党建的分项导航", () => {
       "meeting-config",
     ]);
   });
-  it("党建仅有简报使用权时，一级导航直达简报", () => {
+  it("党建仅有原简报权限时，一级导航直达党务公开", () => {
     const party = menu(["PLATFORM.PARTY_BRIEF_USE"])[1];
     expect(party?.entry).toBe("party-briefs");
-    expect(party?.items.map((item) => item.name)).toEqual(["党建简报"]);
+    expect(party?.items.map((item) => item.name)).toEqual(["党务公开"]);
   });
   it("管理权与使用权均能进入本项，不赋予相邻业务权限", () => {
     const groups = menu([
@@ -42,6 +42,24 @@ describe("行政与党建的分项导航", () => {
         ["party-events", "party-development"],
       ],
     );
+  });
+  it("支部五项按业务顺序独立展示", () => {
+    const group = menu(
+      [
+        "PARTY_BRANCH",
+        "PARTY_EVENT",
+        "PARTY_BRIEF",
+        "PARTY_MEMBER",
+        "PARTY_DEVELOPMENT",
+      ].map((code) => "PLATFORM." + code + "_USE"),
+    )[1];
+    expect(group?.items.map((item) => item.name)).toEqual([
+      "支部概况",
+      "组织生活",
+      "党务公开",
+      "支部党员",
+      "党员发展",
+    ]);
   });
   it("业务时段不跟随浏览器系统时区漂移", () => {
     expect(officeTime("2026-12-16T10:10")).toBe("2026-12-16T10:10:00+08:00");

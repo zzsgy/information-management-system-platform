@@ -191,6 +191,11 @@ public class DirectoryService {
         var role = Sql.view(row, IdentityService.ROLE_FIELDS);
         if ("PLATFORM".equals(row.get("module")) && BUSINESS_DUTIES.containsKey(row.get("code")))
             role.put("dutyPermissions", BUSINESS_DUTIES.get(row.get("code")));
+        if ("PLATFORM".equals(row.get("module"))) {
+            // 保留原角色编号，向管理人员展示新栏目名称。
+            if (row.get("code").toString().startsWith("PARTY_EVENT_") || row.get("code").toString().startsWith("PARTY_BRIEF_"))
+                role.put("name",role.get("name").toString().replace("三会一课","组织生活").replace("党建简报","党务公开"));
+        }
         return role;
     }
 
@@ -436,7 +441,7 @@ public class DirectoryService {
             throw ApiFault.conflict("人员授权已变化，请重新选择人员后提交");
         if (!user.get("status").equals("ACTIVE"))
             throw ApiFault.conflict("请先启用账号再配置角色");
-        // 保留原 20 个任职的容量，另允许四个子项各选一档。
+        // 保留原 20 个任职的容量，另允许行政党建子项各选一档。
         List<Map<String, Object>> inputs = Inputs.objects(body.get("roles"), 20 + OfficeArea.values().length);
         Map<String, List<Map<String, Object>>> grouped = new LinkedHashMap<>();
         Set<UUID> seen = new HashSet<>();

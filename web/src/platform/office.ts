@@ -9,21 +9,33 @@ export const officeSections = [
     parent: "administration",
   },
   {
+    code: "party-branch",
+    name: "支部概况",
+    permission: "PARTY_BRANCH",
+    parent: "party",
+  },
+  {
     code: "party-events",
-    name: "三会一课",
+    name: "组织生活",
     permission: "PARTY_EVENT",
+    parent: "party",
+  },
+  {
+    code: "party-briefs",
+    name: "党务公开",
+    permission: "PARTY_BRIEF",
+    parent: "party",
+  },
+  {
+    code: "party-members",
+    name: "支部党员",
+    permission: "PARTY_MEMBER",
     parent: "party",
   },
   {
     code: "party-development",
     name: "党员发展",
     permission: "PARTY_DEVELOPMENT",
-    parent: "party",
-  },
-  {
-    code: "party-briefs",
-    name: "党建简报",
-    permission: "PARTY_BRIEF",
     parent: "party",
   },
 ] as const;
@@ -71,6 +83,17 @@ export function officeNavigation(tabs: { code: string; name: string }[]) {
   });
 }
 
+/** 只在提交期间把本地文件转成接口要求的 Base64，客户端和服务端分别校验体积。 */
+export async function partyFile(file: File, limit: number): Promise<string> {
+  if (!file.size || file.size > limit * 1024 * 1024)
+    throw new Error("请选择不超过 " + limit + " MB 的有效文件。");
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result).split(",")[1]!);
+    reader.onerror = () => reject(new Error("文件读取失败，请重新选择。"));
+    reader.readAsDataURL(file);
+  });
+}
 /** 分页台账对编辑页仅开放重载和重置方法。 */
 export interface OfficeListRef {
   refresh(): Promise<void>;

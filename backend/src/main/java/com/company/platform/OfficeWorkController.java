@@ -36,7 +36,7 @@ public class OfficeWorkController {
     }
 
     /** 不从请求体读取身份，首次设密前禁止访问。 */
-    private static Actor actor(HttpServletRequest request) {
+    static Actor actor(HttpServletRequest request) {
         if (!(request.getAttribute(HttpBoundary.ACTOR) instanceof Actor actor)) throw ApiFault.session();
         if (actor.setupRequired()) throw ApiFault.denied();
         return actor;

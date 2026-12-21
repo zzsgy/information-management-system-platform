@@ -12,14 +12,16 @@ const props = defineProps<{
   path: string;
   placeholder: string;
   empty: string;
+  categories?: Record<string, string>;
   filters?: Record<string, string>;
 }>();
 /** 暂存搜索词，回车或点击查询后才替换当前分页条件。 */
 const keyword = ref(""),
-  filter = ref("");
+  filter = ref(""),
+  category = ref("");
 let applied = "",
   revision = 0;
-const records = shallowRef<Page<T>>(),
+const records = shallowRef<Page<T> & { columns?: string[] }>(),
   loading = ref(false),
   error = ref("");
 /** 请求按本页序号提交，切换页面或筛选后忽略过期响应。 */
@@ -31,7 +33,12 @@ async function load(page = 1) {
     const result = await api<Page<T>>(
       props.path +
         "?" +
-        query({ page, keyword: applied, filter: filter.value }),
+        query({
+          page,
+          keyword: applied,
+          filter: filter.value,
+          category: category.value || undefined,
+        }),
     );
     if (current !== revision) return;
     if (!result.items.length && page > 1) return load(1);
@@ -46,7 +53,7 @@ async function load(page = 1) {
 }
 /** 切换业务或清空搜索时不沿用此前选择。 */
 function reset() {
-  applied = keyword.value = filter.value = "";
+  applied = keyword.value = filter.value = category.value = "";
   records.value = undefined;
   void load();
 }
@@ -66,6 +73,24 @@ defineExpose({ reset, refresh: () => load(records.value?.page) });
     </header>
     <div class="panel office-panel">
       <slot name="tabs" />
+      <div
+        v-if="categories"
+        class="office-tabs party-categories"
+        aria-label="分类筛选"
+      >
+        <button
+          type="button"
+          v-for="(label, key) in { '': '全部', ...categories }"
+          :key="key"
+          :aria-pressed="category === key"
+          @click="
+            category = String(key);
+            load();
+          "
+        >
+          {{ label }}
+        </button>
+      </div>
       <form
         class="office-tools"
         role="search"
@@ -96,7 +121,7 @@ defineExpose({ reset, refresh: () => load(records.value?.page) });
           <Icon name="search" :size="15" />查询
         </button>
         <button
-          v-if="applied || filter || keyword"
+          v-if="applied || filter || keyword || category"
           type="button"
           class="text-button"
           @click="reset"
@@ -124,7 +149,20 @@ defineExpose({ reset, refresh: () => load(records.value?.page) });
         }}
       </div>
       <template v-else>
-        <article v-for="row in records.items" :key="row.id" class="office-row">
+        <slot
+          v-if="$slots.table"
+          name="table"
+          :rows="records.items"
+          :columns="records.columns ?? []"
+          :page="records.page"
+          :size="records.pageSize"
+        />
+        <article
+          v-else
+          v-for="row in records.items"
+          :key="row.id"
+          class="office-row"
+        >
           <slot :row="row" />
         </article>
         <footer
@@ -279,6 +317,15 @@ defineExpose({ reset, refresh: () => load(records.value?.page) });
   color: var(--brand);
   box-shadow: inset 0 -2px var(--brand);
   font-weight: 650;
+}
+.party-categories {
+  flex-wrap: wrap;
+  gap: 0 20px;
+  padding-top: 4px;
+}
+.party-categories button {
+  padding: 14px 3px;
+  white-space: normal;
 }
 @container (max-width: 600px) {
   .office-tools input {

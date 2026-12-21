@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import WelcomeFace from "./WelcomeFace.vue";
 import EmptyState from "./EmptyState.vue";
 import { computed, onActivated, onDeactivated, ref } from "vue";
 import Icon from "../preview/PlatformIcon.vue";
@@ -88,6 +89,9 @@ const calendar = computed(() => Object.fromEntries(
 ));
 const greeting = computed(() => {
   const hour = Number(calendar.value.hour);
+  if (hour < 5) return "晚上好";
+  if (hour < 9) return "早上好";
+  if (hour >= 11 && hour < 14) return "中午好";
   return hour < 12 ? "上午好" : hour < 18 ? "下午好" : "晚上好";
 });
 /** 返回时直接显示本会话已加载的内容，并在后台获取最新数据。 */
@@ -111,11 +115,17 @@ async function loadHome(activity = true) {
   }
 }
 function confirmed() { void loadHome(false); }
+/** 常驻首页也能跨时段和零点更新。离开缓存页停止计时，不重复加载工作台。 */
+let clock: number | undefined;
 onActivated(() => {
   void loadHome();
+  clock = window.setInterval(() => { today.value = new Date(); }, 60000);
   window.addEventListener("announcement-confirmed", confirmed);
 });
-onDeactivated(() => window.removeEventListener("announcement-confirmed", confirmed));
+onDeactivated(() => {
+  window.clearInterval(clock);
+  window.removeEventListener("announcement-confirmed", confirmed);
+});
 </script>
 <template>
   <div
@@ -124,13 +134,13 @@ onDeactivated(() => window.removeEventListener("announcement-confirmed", confirm
     <div class="workspace-intro">
       <section class="welcome" aria-labelledby="workspace-greeting">
         <div class="workspace-headline">
-          <time class="calendar-leaf" :datetime="`${calendar.year}-${calendar.month}-${calendar.day}`">
-            <span>{{ calendar.month }}月</span>
-            <strong>{{ calendar.day }}</strong>
-          </time>
+          <WelcomeFace :key="profile?.user.id" :user-id="profile?.user.id" :hour="Number(calendar.hour)" />
           <div class="greeting-copy">
-            <div class="greeting-meta"><span>工作台</span><span>{{ calendar.year }}年 · {{ calendar.weekday }}</span></div>
-            <h1 id="workspace-greeting">{{ greeting }}，{{ profile?.user.name }}。</h1>
+            <h1 id="workspace-greeting">{{ greeting }}！{{ profile?.user.name }}</h1>
+            <div class="greeting-meta">
+              <time :datetime="`${calendar.year}-${calendar.month}-${calendar.day}`">{{ calendar.year }}年{{ Number(calendar.month) }}月{{ Number(calendar.day) }}日</time>
+              <span>{{ calendar.weekday }}</span>
+            </div>
           </div>
         </div>
         <HomeQuote v-if="profile" :key="profile.user.id" :preferences="quotePreferences" :user-id="profile.user.id" />
@@ -302,9 +312,9 @@ onDeactivated(() => window.removeEventListener("announcement-confirmed", confirm
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 12px 24px;
-  min-height: 84px;
+  min-height: 110px;
   margin: 0;
-  padding: 16px clamp(14px, 2vw, 24px);
+  padding: 20px clamp(16px, 2.2vw, 32px);
   border: 1px solid var(--line);
   border-radius: 14px;
   background: linear-gradient(108deg, var(--surface), var(--brand-soft));
@@ -321,36 +331,20 @@ html[data-theme="watercolor"] .workspace .welcome {
   gap: 16px;
   min-width: 0;
 }
-.calendar-leaf {
-  flex: none;
-  display: grid;
-  align-content: center;
-  justify-items: center;
-  width: 50px;
-  min-height: 50px;
-  color: var(--ink);
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: 11px;
-  font-variant-numeric: tabular-nums;
-  line-height: 1.15;
-}
-.calendar-leaf span { color: var(--brand-hover); font-size: .78rem; font-weight: 600; }
-.calendar-leaf strong { font-size: 1.35rem; }
 .greeting-copy { min-width: 0; display: flex; flex-direction: column; }
 .greeting-meta {
-  order: 1;
   display: flex;
   flex-wrap: wrap;
-  gap: 4px 10px;
-  margin-top: 3px;
+  gap: 4px 12px;
+  margin-top: 6px;
   color: var(--text-secondary);
-  font-size: .85rem;
+  font-size: clamp(13px, 1cqw, 15px);
+  font-variant-numeric: tabular-nums;
 }
 .workspace .welcome h1 {
   margin: 0;
   color: var(--ink);
-  font-size: clamp(1.2rem, 1.4vw, 1.55rem);
+  font-size: clamp(21px, 1.9cqw, 28px);
   line-height: 1.35;
   overflow-wrap: anywhere;
 }

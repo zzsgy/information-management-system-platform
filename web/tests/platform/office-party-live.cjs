@@ -17,7 +17,14 @@ assert.equal(cfg.IMS_PLATFORM_BIND_ADDRESS, "127.0.0.1");
 const origin = "https://127.0.0.1:18549";
 const suffix = randomUUID().slice(0, 8);
 const out = process.env.IMS_OFFICE_TEST_OUTPUT;
-const sections = ["VEHICLE", "PARTY_EVENT", "PARTY_DEVELOPMENT", "PARTY_BRIEF"];
+const sections = [
+  "VEHICLE",
+  "PARTY_BRANCH",
+  "PARTY_MEMBER",
+  "PARTY_EVENT",
+  "PARTY_DEVELOPMENT",
+  "PARTY_BRIEF",
+];
 const managerRoles = sections.map((name) => name + "_MANAGE"),
   userRoles = sections.map((name) => name + "_USE");
 let browser, admin, roles;
@@ -146,7 +153,7 @@ function period(begin, end) {
   };
 }
 
-/** 四个测试账号包括两位可并行派单的管理者、一名员工、平台 IT。 */
+/** 四个测试账号覆盖两名管理者、综合使用者、党务读者，另由平台 IT 负责授权。 */
 async function main() {
   admin = await login(
     cfg.IMS_PLATFORM_ADMIN_NO,
@@ -177,11 +184,20 @@ async function main() {
   }
   const manager = await employee(1, managerRoles),
     member = await employee(2, userRoles),
-    peer = await employee(3, ["VEHICLE_MANAGE"]);
+    peer = await employee(3, ["VEHICLE_MANAGE"]),
+    reader = await employee(4, ["PARTY_BRIEF_USE", "PARTY_BRANCH_USE"]);
   const it = await request(admin, "/auth/me");
   for (const code of [...managerRoles, ...userRoles])
     assert.ok(!it.actions.includes("PLATFORM." + code));
-  for (const name of ["vehicles", "trips", "events", "development", "briefs"]) {
+  for (const name of [
+    "vehicles",
+    "trips",
+    "events",
+    "development",
+    "briefs",
+    "branch",
+    "members",
+  ]) {
     await request(manager, "/office/" + name);
     await request(member, "/office/" + name);
     if (!["vehicles", "trips"].includes(name))
@@ -368,6 +384,72 @@ async function main() {
   await request(manager, brief, { ...draft, version: 3 });
   await request(manager, brief + "/publish", { version: 4 });
   console.log("签到隐私、活动归档、发展档案隔离、简报发布撤回通过");
+  // 管理接口保存支部结构与经重编码的岗位照片，过期版本不能覆盖。
+  const asset = await manager.ctx.newPage();
+  await asset.setContent(
+    '<div style="height:240px;width:200px;display:grid;place-items:center;background:#dfebff;color:#2358ad;font:bold 65px sans-serif">示</div>',
+  );
+  const png = (await asset.locator("div").screenshot({ type: "png" })).toString(
+    "base64",
+  );
+  const pdf = (await asset.pdf()).toString("base64");
+  await asset.close();
+  const branchRoute = "/office/branch";
+  const { version } = await request(manager, branchRoute);
+  const branch = {
+    name: "示例党支部",
+    summary: "本页为独立验收环境的合成资料。",
+    version,
+    officers: [
+      { name: "示例支委", duty: "支部书记", team: "支部委员会", photo: png },
+      { name: "示例委员", duty: "组织委员", team: "支部委员会" },
+    ],
+  };
+  await request(manager, branchRoute, branch);
+  await request(manager, branchRoute, branch, 409);
+  const photo = origin + "/api/v1/office/branch/" + (version + 1) + "/photos/1";
+  assert.equal((await member.ctx.request.get(photo)).status(), 200);
+  assert.equal((await peer.ctx.request.get(photo)).status(), 403);
+  const file = "/office/briefs/" + randomUUID();
+  await request(manager, file, {
+    title: "公示材料",
+    kind: "NOTICE",
+    content: "附件预览",
+    file: pdf,
+  });
+  const preview = origin + "/api/v1" + file + "/pages/1";
+  assert.equal((await reader.ctx.request.get(preview)).status(), 404);
+  await request(manager, file + "/publish", { version: 1 });
+  assert.equal((await reader.ctx.request.get(preview)).status(), 200);
+  await request(manager, file + "/withdraw", { version: 2 });
+  assert.equal((await reader.ctx.request.get(preview)).status(), 404);
+  const details = "/office/roster/members/" + randomUUID();
+  await request(manager, details, {
+    工号: member.no,
+    姓名: "分项验收2",
+    类别: "正式党员",
+    身份证号码: "000000000000000001",
+    联系电话: "12345678901",
+    家庭具体地址: "合成示例地址",
+    所在支部: "示例党支部",
+  });
+  const members = await request(member, "/office/members");
+  assert.equal(members.total, 1);
+  assert.equal(members.items[0].fields.家庭具体地址, "****");
+  assert.equal(members.items[0].fields.身份证号码, "****0001");
+  assert.equal(
+    (await request(manager, details)).fields.联系电话,
+    "12345678901",
+  );
+  await request(reader, details, undefined, 403);
+  await request(member, details, undefined, 403);
+  await request(manager, details, { version: 1, 备注: "更正资料" });
+  await request(manager, details, { version: 1, 备注: "冲突资料" }, 409);
+  assert.equal(
+    (await request(member, "/office/members")).items[0].fields.备注,
+    "更正资料",
+  );
+  console.log("支委照片、名册脱敏、党务文件发布与撤回权限通过");
   // 从侧栏切换分组，再通过对话框真实保存草稿并刷新验证。
   async function open(s, route) {
     const p = await s.ctx.newPage();
@@ -400,16 +482,53 @@ async function main() {
   await expect(m.locator(".office-row")).toHaveCount(4);
   await shot(m, "vehicles");
   await side.getByText("党建工作", { exact: true }).click();
+  await expect(m.locator(".branch-page")).toContainText("示例党支部");
+  await m.mouse.move(5, 5);
+  assert.ok((await m.locator(".branch-page").boundingBox()).width > 1000);
+  await shot(m, "branch");
+  await side.getByText("组织生活", { exact: true }).click();
   await expect(m.locator(".office-panel")).toContainText(agenda.title);
   await filter(m);
   await expect(m.locator(".office-row")).toHaveCount(3);
   await shot(m, "party");
+  await button(m, "党课").click();
+  await expect(m.locator(".office-row")).toHaveCount(1);
+  await button(m, "发起会议").click();
+  await expect(m.locator(".office-dialog select")).toHaveCount(1);
+  await button(m, "取消").click();
+  await side.getByText("支部党员", { exact: true }).click();
+  await expect(m.locator(".party-sheet th")).toHaveCount(32);
+  await expect(m.locator(".office-page h1")).toHaveText("支部党员");
+  const person = m
+    .locator(".party-sheet tbody tr")
+    .filter({ hasText: member.no });
+  await expect(person).toContainText("****0001");
+  await button(person, "编辑").click();
+  const edit = m.locator("dialog.office-dialog");
+  await expect(edit.getByLabel("身份证号码")).toHaveValue("000000000000000001");
+  await edit.getByLabel("职务", { exact: true }).fill("组织委员");
+  await button(edit, "保存资料").click();
+  await expect(person).toContainText("组织委员");
+  await button(m, "录入正式党员").click();
+  await edit.getByLabel("员工工号").fill(manager.no);
+  await button(edit, "保存资料").click();
+  await expect(m.locator(".party-sheet")).toContainText(manager.no);
   await side.getByText("党员发展", { exact: true }).click();
-  await expect(m.locator(".office-panel")).toContainText(member.no);
-  await side.getByText("党建简报", { exact: true }).click();
-  await button(m, "撰写简报").click();
+  await expect(m.locator(".office-page h1")).toHaveText("党员发展");
+  await expect(m.locator(".party-sheet")).toContainText(member.no);
+  await m.mouse.move(5, 5);
+  await expect(m.getByText("保存资料成功", { exact: true })).toHaveCount(0);
+  await shot(m, "roster");
+  await m.setViewportSize({ width: 390, height: 844 });
+  assert.ok(
+    await m.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+  );
+  await shot(m, "roster-mobile");
+  await m.setViewportSize({ width: 1470, height: 940 });
+  await side.getByText("党务公开", { exact: true }).click();
+  await button(m, "新增文件").click();
   const dlg = m.locator("dialog.office-dialog");
-  await dlg.getByLabel("简报标题").fill("界面验收" + suffix);
+  await dlg.getByLabel("文件标题").fill("界面验收" + suffix);
   await dlg.getByLabel("正文").fill("草稿内容");
   await button(dlg, "保存草稿").click();
   await expect(dlg).toHaveCount(0);
@@ -420,20 +539,41 @@ async function main() {
   await expect(e.locator(".office-panel")).not.toContainText(
     "界面验收" + suffix,
   );
-  await expect(button(e, "撰写简报")).toHaveCount(0);
+  await expect(button(e, "新增文件")).toHaveCount(0);
   await e.setViewportSize({ width: 390, height: 844 });
   assert.ok(
     await e.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
   );
   await shot(e, "mobile");
   await e.close();
+  // 首页禁用定位时不发请求。浏览器授予模拟坐标后，用受控天气响应检查网格精度与表情。
+  const home = await open(manager, "home");
+  await expect(home.locator("#workspace-greeting")).toContainText(
+    "好！分项验收1",
+  );
+  await expect(home.locator(".greeting-meta time")).toContainText("月");
+  await shot(home, "home");
+  await manager.ctx.setGeolocation({ latitude: 36.018, longitude: 104.039 });
+  await manager.ctx.grantPermissions(["geolocation"], { origin });
+  await home.route("**/portal/home/weather?**", (route) => {
+    assert.match(route.request().url(), /lat=360&lon=1040$/);
+    return route.fulfill({
+      json: { code: "OK", message: "模拟预报", data: "rain" },
+    });
+  });
+  await button(home, "天气表情设置").click();
+  await button(home, "开启定位天气").click();
+  await expect(home.locator(".weather-pop")).toContainText("有雨");
+  await button(home.locator(".weather-pop"), "关闭").click();
+  await shot(home, "weather");
+  await home.close();
   // 实际人员配置页面仅撤销一项，其他任职保持，原会话立即失效。
   const a = await open(admin, "roles");
   await button(a, "分配人员角色").click();
   const form = a
     .locator("dialog[open]")
     .filter({ has: a.locator(".office-grants") });
-  await expect(form.locator(".office-grants select")).toHaveCount(4);
+  await expect(form.locator(".office-grants select")).toHaveCount(6);
   await form.locator(".el-select").click();
   await form.locator(".el-select input").first().fill(member.no);
   await form
@@ -441,7 +581,10 @@ async function main() {
     .filter({ hasText: member.no })
     .first()
     .click();
-  const choice = form.locator(".office-grants select").last();
+  const choice = form
+    .locator(".office-grants label")
+    .filter({ hasText: "党务公开" })
+    .locator("select");
   await expect(choice.locator("option:checked")).toHaveText("使用");
   await expect(form.locator(".selected-person")).toContainText(member.no);
   await expect(form.locator(".el-select-dropdown:visible")).toHaveCount(0);
@@ -461,6 +604,12 @@ async function main() {
   const next = await login(member.no, member.password);
   await request(next, "/office/briefs", undefined, 403);
   await request(next, "/office/events");
+  assert.equal((await next.ctx.request.get(preview)).status(), 403);
+  assert.equal((await next.ctx.request.get(photo)).status(), 200);
+  await grant(reader.id, ["PARTY_BRIEF_USE"]);
+  const revoked = await login(reader.no, reader.password);
+  assert.equal((await revoked.ctx.request.get(photo)).status(), 403);
+  await request(revoked, "/office/briefs");
   assert.deepEqual(errors, []);
   console.log("浏览器导航、草稿保存、移动端、按项撤权及会话失效通过");
 }
