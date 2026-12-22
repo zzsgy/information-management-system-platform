@@ -3,6 +3,7 @@ import ConfirmedDateField from "../components/ConfirmedDateField.vue";
 import EmptyState from "./EmptyState.vue";
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import { ApiError, api, query, profile, dateTime, type Department, type Page } from "./api";
+import { systemAdministrator } from "./roleAccess";
 import Icon from "../preview/PlatformIcon.vue";
 import DriveActions from "./DriveActions.vue";
 import DriveScope from "./DriveScope.vue";
@@ -174,7 +175,7 @@ const spaceGroups = [
   { value: "COMPANY_SHARED", label: "企业共享", icon: "grid", description: "查看企业范围内的共享资料" },
   { value: "OTHER_DEPARTMENT_SHARED", label: "部门共享", icon: "people", description: "查看其他部门共享的资料" },
   { value: "OWN_INTERNAL", label: "部门内部", icon: "lock", description: "查看本部门的内部资料" },
-  { value: "ALL", label: "全部可见", icon: "eye", description: "含单独授权给你的文件" },
+  { value: "ALL", label: "我能查看的文件", icon: "eye", description: "汇总当前账号有权查看的文件，含单独授权的文件" },
 ] as const;
 /** 共享部门使用新增员工同源的组织目录，文件和目录仍按公盘权限筛选。 */
 const sharedDepartment = ref(""),
@@ -199,11 +200,7 @@ const listError = ref("");
 const folderPage = ref(1),
   moreFolders = ref(false);
 const canManage = computed(
-  () =>
-    !!selected.value?.canManage || !!selected.value?.canGrant ||
-    profile.value?.roles.some(
-      (role) => ["PLATFORM", "DRIVE"].includes(role.module) && role.code === "IT_ADMIN",
-    ),
+  () => !!selected.value?.canManage || !!selected.value?.canGrant || isIT.value,
 );
 /** 阅读会话元数据与连续阅读器分开，正文由阅读器按可见范围加载。 */
 const reading = ref<Document | null>(null),
@@ -399,7 +396,7 @@ function resetSearch() {
   filters.value = { ...emptyFilters };
   search();
 }
-/** 顶栏搜索始终查全部可见文件，清空目录和局部筛选，保留当前上传任务。 */
+/** 顶栏搜索覆盖当前账号能查看的文件，清空目录和局部筛选，保留当前上传任务。 */
 function searchFromPortal(keyword: string) {
   filters.value = { ...emptyFilters, keyword };
   applied.value = { ...filters.value };
@@ -694,6 +691,11 @@ onUnmounted(() => {
               {{ group.label }}
             </button>
           </div>
+          <p v-if="space === 'ALL' && isIT" class="drive-access-note">
+            <Icon name="shield" :size="16" />
+            <span v-if="systemAdministrator">当前为平台管理员视图，可查看和下载各部门的普通文件。受限目录仍按人员名单限制访问。</span>
+            <span v-else>当前为公盘管理员视图，可跨部门查看和下载文件，仍受访问名单及个人禁止设置限制。</span>
+          </p>
           <div v-if="space === 'OTHER_DEPARTMENT_SHARED'" class="drive-departments">
             <span class="drive-departments-label">共享部门</span>
             <select class="drive-department-select" aria-label="选择共享部门" :value="sharedDepartment"
@@ -808,7 +810,7 @@ onUnmounted(() => {
             <label class="drive-keyword">
               <Icon name="search" :size="16" />
               <input v-model="filters.keyword" type="search" maxlength="200" aria-label="按文件名称搜索"
-                :placeholder="selected ? '搜索当前目录下的文件' : space === 'ALL' ? '搜索全部可见文件' : '搜索当前范围内的文件（含子目录）'" />
+                :placeholder="selected ? '搜索当前目录下的文件' : space === 'ALL' ? '搜索我能查看的文件' : '搜索当前范围内的文件（含子目录）'" />
             </label>
             <select v-model="filters.fileType" aria-label="文件类型">
               <option value="">全部格式</option>
@@ -845,7 +847,7 @@ onUnmounted(() => {
             <span>{{ selected ? '当前目录' : departmentName || spaceLabel }} · {{ filterSummary }}</span>
             <strong v-if="!loading && !listError">共 {{ total }} 份文件</strong>
             <button v-if="space !== 'ALL' || selected" type="button" class="text-button"
-              @click="changeSpace('ALL')">在全部可见文件中查找</button>
+              @click="changeSpace('ALL')">在「我能查看的文件」中查找</button>
           </div>
         </form>
         <input
@@ -1125,6 +1127,16 @@ onUnmounted(() => {
 }
 .drive-space-card:hover, .drive-space-card[aria-pressed=true] { color: var(--drive-accent-text); }
 .drive-space-card[aria-pressed=true] { border-color: var(--drive-accent); font-weight: 700; }
+.drive-access-note {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 12px 0 0;
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.6;
+}
+.drive-access-note svg { flex: none; color: var(--drive-accent-text); }
 .drive-departments {
   padding: 10px 0;
   border-bottom: 1px solid var(--line);
@@ -1305,7 +1317,7 @@ onUnmounted(() => {
   .drive-keyword { grid-column: 1/-1; }
 }
 @media (max-width: 580px) {
-  .drive-space-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; }
+  .drive-space-grid { display: grid; grid-template-columns: repeat(3, 1fr) 1.75fr; gap: 4px; }
   .drive-space-card { justify-content: center; padding: 12px 0; font-size: 13px; }
   .drive-space-card svg { display: none; }
   .drive-heading-actions { width: 100%; gap:6px; }

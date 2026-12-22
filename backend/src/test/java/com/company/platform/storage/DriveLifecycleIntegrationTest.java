@@ -738,10 +738,74 @@ class DriveLifecycleIntegrationTest {
         });
         new TransactionTemplate(manager).executeWithoutResult(status->{db.update("SET LOCAL statement_timeout='3s'");var page=documents.documents(staff,Map.of("folderId",folder.toString(),"keyword","分页验收","pageSize","20"));assertEquals(1000L,page.get("total"));assertEquals(20,((List<?>)page.get("items")).size());});
     }
+    /** 同一文件的原有编辑授权在撤销禁止后恢复，独立禁止下载仍需保留。 */
+    @Test void documentViewDenyBlocksContentAndPreservesIndependentRules() throws Exception {
+        db.update("UPDATE drive.folder SET zone='DEPARTMENT_INTERNAL' WHERE id=?",folder);
+        UUID doc=officeDocument(),sibling=published();
+        UUID version=(UUID)documents.detail(staff,doc).get("currentVersionId");
+        documentGrant(doc,"EDIT","ALLOW");
+        staff=login(staffNo,password);
+        assertNotNull(lifecycle.download(staff,doc,version));
+        assertNotNull(policy.requireDocument(staff,doc,"EDIT"));
+        UUID session=openOffice(staff,doc);
+
+        UUID deny=documentGrant(doc,"VIEW","DENY");
+        staff=login(staffNo,password);
+        assertEquals(403,assertThrows(ApiFault.class,()->documents.detail(staff,doc)).status);
+        assertEquals(403,assertThrows(ApiFault.class,()->lifecycle.download(staff,doc,null)).status);
+        assertEquals(403,assertThrows(ApiFault.class,()->lifecycle.batchFiles(staff,List.of(version))).status);
+        assertEquals(403,assertThrows(ApiFault.class,()->policy.requireDocument(staff,doc,"EDIT")).status);
+        assertThrows(ApiFault.class,()->office.detail(staff,session));
+        assertNotNull(lifecycle.download(staff,sibling,null));
+        assertNotNull(lifecycle.download(admin,doc,null));
+
+        documentGrant(doc,"DOWNLOAD","DENY");
+        access.revokeGrant(context(leader,"DRIVE_GRANT",deny,"REVOKE_GRANT",1),deny);
+        staff=login(staffNo,password);
+        assertNotNull(documents.detail(staff,doc));
+        assertNotNull(policy.requireDocument(staff,doc,"EDIT"));
+        assertEquals(403,assertThrows(ApiFault.class,()->lifecycle.download(staff,doc,null)).status);
+    }
+
+    private UUID documentGrant(UUID doc,String action,String effect) {
+        return (UUID)access.grant(context(leader,"FOLDER",folder,"CREATE_GRANT",null),
+            Sql.map("subjectId",staff.userId().toString(),"resourceType","DOCUMENT","resourceId",doc.toString(),
+                "action",action,"effect",effect,"delegationId",delegation.toString(),"reason","验证单文件禁止范围")).get("id");
+    }
+
+    /** 上级目录的旧禁止覆盖下级允许和负责人的协作权限，保留平台管理员原有读取规则。 */
+    @Test void inheritedViewDenyOverridesContentGrantsButKeepsAdministratorRead() throws Exception {
+        UUID parent=folder;
+        folder=(UUID)access.folder(context(leader,"DRIVE_COLLECTION",ApiController.COLLECTION,"CREATE_FOLDER",null),
+            Sql.map("parentId",parent,"zone","DEPARTMENT_SHARED","departmentId",department,"name","资料子目录")).get("id");
+        UUID doc=officeDocument();
+        documentGrant(doc,"DOWNLOAD","ALLOW");
+        staff=login(staffNo,password);
+        assertNotNull(policy.requireDocument(leader,doc,"COLLABORATE"));
+        assertNotNull(lifecycle.download(staff,doc,null));
+
+        // 模拟升级前已存在的上级目录禁止，验证无需重新保存或补写各动作的禁止记录。
+        for(Actor person:List.of(staff,leader,admin)){
+            db.update("""
+                INSERT INTO drive.resource_grant(id,subject_id,resource_type,resource_id,action,effect,delegation_id,granted_by)
+                VALUES(?,?,'FOLDER',?,'VIEW','DENY',?,?)
+                """,UUID.randomUUID(),person.userId(),parent,delegation,admin.userId());
+        }
+        assertEquals(403,assertThrows(ApiFault.class,()->policy.requireFolder(staff,folder,"DOWNLOAD")).status);
+        assertEquals(403,assertThrows(ApiFault.class,()->lifecycle.download(staff,doc,null)).status);
+        for(String action:List.of("DOWNLOAD","EDIT","COLLABORATE")){
+            assertEquals(403,assertThrows(ApiFault.class,()->policy.requireDocument(leader,doc,action)).status,action);
+        }
+        assertNotNull(policy.requireFolder(admin,folder,"VIEW"));
+        assertNotNull(documents.detail(admin,doc));
+        assertNotNull(lifecycle.download(admin,doc,null));
+    }
+
     @Test void crossDepartmentDocumentGrantDoesNotExposeParentFolder()throws Exception {
         UUID doc=published(),other=UUID.randomUUID();db.update("INSERT INTO iam.department(id,code,name) VALUES(?,?,?)",other,"X"+other,"外部合成部门");db.update("UPDATE iam.user_account SET department_id=? WHERE id=?",other,staff.userId());db.update("UPDATE drive.folder SET zone='DEPARTMENT_INTERNAL' WHERE id=?",folder);
         access.grant(context(leader,"FOLDER",folder,"CREATE_GRANT",null),Sql.map("subjectId",staff.userId().toString(),"resourceType","DOCUMENT","resourceId",doc.toString(),"action","VIEW","effect","ALLOW","delegationId",delegation.toString(),"reason","只允许具体文档"));staff=login(staffNo,password);
         assertEquals(403,assertThrows(ApiFault.class,()->policy.requireFolder(staff,folder,"VIEW")).status);assertNotNull(documents.detail(staff,doc));assertEquals(1L,documents.documents(staff,Map.of("departmentId",department.toString())).get("total"));
+        assertEquals(403,assertThrows(ApiFault.class,()->lifecycle.download(staff,doc,null)).status);
         var rows=(List<?>)documents.documents(staff,Map.of("departmentId",department.toString())).get("items");var item=(Map<?,?>)rows.getFirst();assertNull(item.get("folderName"));assertEquals("验收负责人",item.get("uploadedByName"));assertNotNull(item.get("createdAt"));
         assertEquals(0L,documents.documents(staff,Map.of("departmentId",department.toString(),"folderName",db.required("SELECT name FROM drive.folder WHERE id=?",folder).get("name").toString())).get("total"));
     }

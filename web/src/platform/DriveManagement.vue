@@ -125,8 +125,8 @@ const examples = [
 ];
 const hints: Record<string, string> = {
   UPLOAD: "可以提交新文件。修改已有文件要单独开通编辑权限。",
-  VIEW: "只设置查看权限，下载权限需要单独设置。",
-  DOWNLOAD: "下载和查看分开设置。如果员工找不到文件，请先检查查看权限。",
+  VIEW: "允许查看不会自动授予下载、编辑或在线协作权限。",
+  DOWNLOAD: "已禁止查看的文件无法下载。单独禁止下载仍可保留查看权限。",
   EDIT: "仅限这份已开启协作的文件。请先确认员工能查看它。",
   DELETE: "员工默认可删除本人上传且仍可查看的文件。归档办理中不能删除。",
   MOVE: "仅适用于本人上传的文件，目标目录还需要上传权限。",
@@ -178,14 +178,17 @@ const grantSummary = computed(() => {
     person.value?.employeeNo +
     "」";
   const action = labels[grantAction.value] || "";
-  if (props.documentId) return who + action.replace("文件", "") + "「" + props.documentName + "」";
+  // 表单和身份复核共用同一份说明，关联限制随禁止查看一起生效。
+  const impact = effect.value === "DENY" && grantAction.value === "VIEW"
+    ? "，同时禁止下载、编辑和在线协作" : "";
+  if (props.documentId) return who + action.replace("文件", "") + "「" + props.documentName + "」" + impact;
   const own = ["MOVE", "DELETE", "RESTORE"].includes(grantAction.value);
   return (
     who +
     "在「" +
     props.folder?.name +
     "」及其子目录中" +
-    (own ? action.replace("文件", "本人上传的文件") : action)
+    (own ? action.replace("文件", "本人上传的文件") : action) + impact
   );
 });
 let searchRequest = 0;
@@ -479,7 +482,7 @@ onMounted(load);
                 {{
                   folder
                     ? "子目录沿用当前目录的分区与所属部门。"
-                    : "创建后可直接查看目录，也可以从公盘「全部可见」进入。"
+                    : "创建后可直接查看目录，也可以从公盘「我能查看的文件」进入。"
                 }}
               </p>
               <div class="field-row create-fields">
@@ -810,7 +813,10 @@ onMounted(load);
                     }}
                   </label>
                 </div>
-                <p v-if="grantAction" class="muted">{{ hints[grantAction] }}</p>
+                <p v-if="grantAction === 'VIEW' && effect === 'DENY'" class="muted">
+                  撤销禁止查看后，下载、编辑和在线协作按其余权限设置执行。
+                </p>
+                <p v-else-if="grantAction" class="muted">{{ hints[grantAction] }}</p>
                 <p v-else class="muted">
                   {{
                     documentId
@@ -869,7 +875,8 @@ onMounted(load);
                       {{ item.subjectName }}<br /><span class="muted">{{ item.subjectNo }}</span>
                     </td>
                     <td>{{ labels[item.action] }}</td>
-                    <td>{{ item.effect === "DENY" ? "明确禁止" : item.delegationActive ? "允许" : "允许已失效" }}</td>
+                    <td v-if="item.action === 'VIEW' && item.effect === 'DENY'">同时禁止查看、下载、编辑和在线协作</td>
+                    <td v-else>{{ item.effect === "DENY" ? "明确禁止" : item.delegationActive ? "允许" : "允许已失效" }}</td>
                     <td>
                       <button
                         class="text-button"

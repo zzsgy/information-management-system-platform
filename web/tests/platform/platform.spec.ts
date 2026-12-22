@@ -23,7 +23,7 @@ async function signIn(page: Page) {
   await page.getByRole("button", { name: "登录工作台" }).click();
   await expect(page).toHaveURL(/#\/home$/);
   await expect(
-    page.getByRole("heading", { name: /好，平台管理员/ }),
+    page.getByRole("heading", { name: /好！平台管理员/ }),
   ).toBeVisible();
 }
 
@@ -268,9 +268,12 @@ test("公盘默认可找旧文件，重置保留共享部门，回收站可查�
   const query = new URL(files.url()).searchParams;
   expect(query.get("keyword")).toBe("历史资料");
   expect(query.get("space")).toBe("ALL");
+  const adminNote = page.getByText(/当前为平台管理员视图/);
+  await expect(adminNote).toBeVisible();
   expect(query.has("uploadedFrom") || query.has("uploadedTo")).toBeFalsy();
 
   await page.getByRole("group", { name: "资料空间分组" }).getByRole("button", { name: "部门共享" }).click();
+  await expect(adminNote).toHaveCount(0);
   const departments = page.getByRole("group", { name: "共享部门" });
   const department = departments.getByRole("button").nth(1);
   await department.click();
@@ -305,7 +308,9 @@ test("公盘默认可找旧文件，重置保留共享部门，回收站可查�
   await page.getByRole("button", { name: "企业公盘", exact: true }).click();
   await page.getByRole("search", { name: "资料搜索" }).getByRole("button", { name: "搜索" }).click();
   await expect(bar.getByRole("searchbox")).toHaveValue("历史资料");
-  await expect(page.getByRole("group", { name: "资料空间分组" }).getByRole("button", { name: "全部可见" })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByRole("group", { name: "资料空间分组" }).getByRole("button", { name: "我能查看的文件" })).toHaveAttribute("aria-pressed", "true");
+  await expect(adminNote).toBeVisible();
+  await expect(bar.getByRole("searchbox")).toHaveAttribute("placeholder", "搜索我能查看的文件");
 
   // 管理面板关闭后把键盘焦点交还入口，不让 Tab 选到遮罩后的文件。
   const manage = page.getByRole("button", { name: "目录与权限", exact: true });
@@ -686,6 +691,9 @@ test("人员与部门真实创建、角色分配、权限查看及审计查询",
   await expect(employee.getByRole("link", { name: "技术文库管理", exact: true })).toHaveCount(0);
   await employee.goto("/platform.html#/drive");
   await expect(employee.getByRole("group", { name: "资料空间分组" })).toBeVisible();
+  await employee.getByRole("group", { name: "资料空间分组" }).getByRole("button", { name: "我能查看的文件" }).click();
+  await expect(employee.getByPlaceholder("搜索我能查看的文件")).toBeVisible();
+  await expect(employee.getByText(/当前为(平台|公盘)管理员视图/)).toHaveCount(0);
   await expect(employee.getByRole("button", { name: "目录与权限", exact: true })).toHaveCount(0);
   await employee.goto("/platform.html#/library-admin");
   await expect(employee.getByRole("navigation", { name: "我的应用" })).toBeVisible();
