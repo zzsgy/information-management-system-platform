@@ -61,6 +61,13 @@ describe("行政与党建的分项导航", () => {
       "党员发展",
     ]);
   });
+  it("费用统计独立授权，不附带车辆调度权限", () => {
+    for (const level of ["USE", "MANAGE"]) {
+      expect(
+        menu(["PLATFORM.EXPENSE_" + level])[0]?.items.map((t) => t.code),
+      ).toEqual(["meetings", "expenses"]);
+    }
+  });
   it("业务时段不跟随浏览器系统时区漂移", () => {
     expect(officeTime("2026-12-16T10:10")).toBe("2026-12-16T10:10:00+08:00");
   });

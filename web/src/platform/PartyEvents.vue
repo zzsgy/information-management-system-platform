@@ -9,8 +9,8 @@ import Icon from "../preview/PlatformIcon.vue";
 /** 组织生活类型与活动状态分别记录。普通参会者只能看到自己的签到状态。 */
 const kinds = {
   COMMITTEE: "支委会会议",
-  ASSEMBLY: "党员大会",
   THEME: "主题党日",
+  ASSEMBLY: "党员大会",
   CLASS: "党课",
   REVIEW: "组织生活会及民主评议党员",
   GROUP: "党小组会",

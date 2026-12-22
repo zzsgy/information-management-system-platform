@@ -37,13 +37,14 @@ public class OfficeLists {
                     """, "v.created_at DESC,v.id", Set.of("ACTIVE","SERVICE","INACTIVE"));
             case "trips" -> new Listing("""
                     t.id,u.name AS applicant,t.applicant_id=q.viewer AS mine,t.destination,t.purpose,t.passengers,
-                    t.starts_at,t.ends_at,t.state,v.plate,t.driver,t.reason,t.returned_at,t.version
+                    t.starts_at,t.ends_at,t.state,v.plate,t.driver,t.reason,t.returned_at,t.version,
+                    t.rider,t.department,t.departed_at,t.out_km,t.in_km,t.distance,t.car_check,t.clean_check,t.check_note
                     """, """
                     portal.office_trip t JOIN iam.user_account u ON u.id=t.applicant_id
                     LEFT JOIN portal.office_vehicle v ON v.id=t.vehicle_id
-                    WHERE (q.manager OR t.applicant_id=q.viewer) AND (q.category='' OR q.category=t.state)
-                      AND strpos(lower(concat_ws(' ',t.destination,t.purpose,v.plate)),q.kw)>0
-                    """, "t.created_at DESC,t.id", Set.of("PENDING","DISPATCHED","RETURNED","REJECTED","CANCELLED"));
+                    WHERE (q.manager OR t.applicant_id=q.viewer) AND (q.category='' OR q.category=t.state OR (q.category='TRAVEL' AND t.vehicle_id IS NOT NULL))
+                      AND strpos(lower(concat_ws(' ',t.destination,t.purpose,v.plate,t.rider,t.department,t.driver)),q.kw)>0
+                    """, "t.created_at DESC,t.id", Set.of("PENDING","DISPATCHED","RETURNED","REJECTED","CANCELLED","TRAVEL"));
             case "events" -> new Listing(EVENTS + (manage ? """
                     ,ARRAY(SELECT u.name FROM portal.party_attendance a JOIN iam.user_account u ON u.id=a.user_id
                             WHERE a.event_id=e.id ORDER BY a.signed_at,u.id) AS attendees
@@ -65,7 +66,9 @@ public class OfficeLists {
                     """, "p.updated_at DESC,p.id", Set.copyOf(OfficeService.STAGES));
             case "briefs" -> new Listing("""
                     b.id,b.title,b.kind,b.content,u.name AS editor,b.state,b.updated_at,b.version,
-                    (SELECT count(*) FROM portal.party_page pg WHERE pg.brief_id=b.id) AS pages
+                    (SELECT count(*) FROM portal.party_page pg WHERE pg.brief_id=b.id AND slot='attachment') AS pages,
+                    (SELECT count(*) FROM portal.party_page pg WHERE pg.brief_id=b.id AND slot='stamp') AS stamps,
+                    ARRAY(SELECT text_offset FROM portal.party_page pg WHERE pg.brief_id=b.id AND slot='inline' ORDER BY page_no) AS offsets
                     """, """
                     portal.party_brief b JOIN iam.user_account u ON u.id=b.editor_id
                     WHERE (q.manager OR b.state='PUBLISHED') AND (q.category='' OR q.category=b.state OR q.category=b.kind)
@@ -101,6 +104,7 @@ public class OfficeLists {
         // 每个 SELECT 显式列出允许对外提供的字段，再转换为网页驼峰命名。
         var items = rows.stream().map(row -> Sql.view(row,String.join(",",row.keySet()))).toList();
         if (section.equals("development") && !items.isEmpty()) history(items);
+        if (section.equals("trips") && manage && !items.isEmpty()) tripCosts(items);
         var result = Sql.map("items",items,"page",page,"pageSize",SIZE,"total",total,"hasNext",page*SIZE<total);
         if (section.equals("development") || section.equals("members")) {
             // 名册始终先脱敏，完整字段仅由管理编辑接口按单人返回。
@@ -108,6 +112,20 @@ public class OfficeLists {
             result.put("columns",PartyRoster.COLUMNS);
         }
         return result;
+    }
+
+    /** 只为车辆管理人员汇总当前页各车次的随车支出，员工申请列表不返回费用。 */
+    private void tripCosts(List<Map<String,Object>> items) {
+        Map<Object,List<Map<String,Object>>> costs=new HashMap<>();
+        for(var item:items) {
+            List<Map<String,Object>> groups=new ArrayList<>();
+            costs.put(item.get("id"),groups);
+            item.put("costs",groups);
+        }
+        String slots=String.join(",",Collections.nCopies(costs.size(),"?"));
+        for(var row:db.rows("SELECT trip_id,item,sum(amount) AS amount FROM portal.office_expense "+
+                "WHERE trip_id IN ("+slots+") GROUP BY trip_id,item ORDER BY item",costs.keySet().toArray()))
+            costs.get(row.get("trip_id")).add(Sql.view(row,"item,amount"));
     }
 
     /** 仅按本页已授权档案编号批量读取历程，不接受外部传入任意人员编号。 */

@@ -14,6 +14,7 @@ const props = defineProps<{
   empty: string;
   categories?: Record<string, string>;
   filters?: Record<string, string>;
+  preset?: string;
 }>();
 /** 暂存搜索词，回车或点击查询后才替换当前分页条件。 */
 const keyword = ref(""),
@@ -36,7 +37,7 @@ async function load(page = 1) {
         query({
           page,
           keyword: applied,
-          filter: filter.value,
+          filter: props.preset || filter.value,
           category: category.value || undefined,
         }),
     );
@@ -57,7 +58,7 @@ function reset() {
   records.value = undefined;
   void load();
 }
-watch(() => props.path, reset, { immediate: true });
+watch([() => props.path, () => props.preset], reset, { immediate: true });
 defineExpose({ reset, refresh: () => load(records.value?.page) });
 </script>
 
@@ -318,14 +319,30 @@ defineExpose({ reset, refresh: () => load(records.value?.page) });
   box-shadow: inset 0 -2px var(--brand);
   font-weight: 650;
 }
-.party-categories {
+.office-tabs.party-categories {
   flex-wrap: wrap;
-  gap: 0 20px;
-  padding-top: 4px;
+  gap: 8px;
+  padding: 18px 0;
 }
-.party-categories button {
-  padding: 14px 3px;
-  white-space: normal;
+.office-tabs.party-categories button {
+  padding: 8px 15px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  color: var(--ink);
+  background: var(--surface);
+  line-height: 1.4;
+  transition:
+    background 160ms,
+    border-color 160ms;
+}
+.office-tabs.party-categories button:hover {
+  border-color: var(--brand);
+}
+.office-tabs.party-categories button[aria-pressed="true"] {
+  background: var(--brand-soft);
+  color: var(--brand);
+  border-color: var(--brand);
+  box-shadow: none;
 }
 @container (max-width: 600px) {
   .office-tools input {

@@ -58,6 +58,7 @@ public class PlatformSetup {
             // 业务任职在系统角色初始化后创建，不随平台管理员默认授予。
             db.rows("SELECT iam.install_office_roles(?)",user);
             db.rows("SELECT iam.install_party_roles(?)",user);
+            db.rows("SELECT iam.install_expense_roles(?)",user);
             for (String module:List.of("PLATFORM","DRIVE")) {
                 var role=db.required("SELECT id,code FROM iam.role WHERE module=? AND code='IT_ADMIN'",module);
                 db.update("INSERT INTO iam.user_role(id,user_id,role_id,valid_from,assigned_by,module,role_code) VALUES(?,?,?,CURRENT_TIMESTAMP,?,?,?)",UUID.randomUUID(),user,role.get("id"),user,module,role.get("code"));

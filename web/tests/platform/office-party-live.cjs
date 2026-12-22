@@ -19,6 +19,7 @@ const suffix = randomUUID().slice(0, 8);
 const out = process.env.IMS_OFFICE_TEST_OUTPUT;
 const sections = [
   "VEHICLE",
+  "EXPENSE",
   "PARTY_BRANCH",
   "PARTY_MEMBER",
   "PARTY_EVENT",
@@ -217,7 +218,7 @@ async function main() {
     destination: "研发园区",
     purpose: "工作交流 · " + suffix,
     passengers: 4,
-    ...period(-1, 60),
+    ...period(-60, 60),
   };
   const trips = Array.from(
     { length: 3 },
@@ -246,7 +247,104 @@ async function main() {
   const done = trips[results.indexOf(200)],
     pending = trips[results.indexOf(409)];
   await request(manager, done + "/return", { version: 1 }, 409);
-  await request(manager, done + "/return", { version: 2 });
+  // 按待派单再次核对冲突。出车、收车分别验证实录时间和仪表读数。
+  const cars = await request(
+    manager,
+    "/office/fleet?trip=" + pending.split("/").pop(),
+  );
+  assert.equal(cars.find((v) => v.plate === plate).reason, "时段冲突");
+  const departure = {
+    time: period(-45, -10).startsAt,
+    km: "1020.4",
+    carCheck: "正常",
+    cleanCheck: "合格",
+    version: 2,
+  };
+  await request(
+    manager,
+    done + "/depart",
+    { ...departure, cleanCheck: "已清洁复核" },
+    400,
+  );
+  await request(manager, done + "/depart", departure);
+  assert.equal(
+    (await request(member, "/office/fleet")).find((v) => v.plate === plate)
+      .status,
+    "OUT",
+  );
+  const arrival = { time: period(-25, -5).endsAt, km: "1051.8", version: 3 };
+  await request(manager, done + "/return", { ...arrival, km: "1019" }, 400);
+  await request(
+    manager,
+    done + "/return",
+    { ...arrival, time: departure.time },
+    400,
+  );
+  await request(manager, done + "/return", arrival);
+  const log = await request(
+    member,
+    "/office/trips?filter=TRAVEL&keyword=" + suffix,
+  );
+  assert.equal(log.total, 1);
+  assert.equal(log.items[0].distance, 31.4);
+  assert.ok(log.items[0].department);
+  assert.equal(log.items[0].costs, undefined);
+  assert.equal(log.items[0].rider, "分项验收2");
+  // 管理台和车辆页共用同一条流水，跨角色更正不重复汇总。
+  const entry = randomUUID(),
+    cost = "/office/car-costs/" + entry,
+    expense = "/office/expenses/" + entry;
+  const data = {
+    category: "车辆费用",
+    item: "加油",
+    amount: "173.82",
+    plate,
+    occurredOn: "2026-12-01",
+    department: "行政部",
+    tripId: log.items[0].id,
+    note: "验收" + suffix,
+  };
+  await request(peer, cost, data);
+  await request(peer, cost, data, 409);
+  await request(peer, "/office/expenses", undefined, 403);
+  await request(manager, expense, { ...data, version: 1, amount: "176.03" });
+  await request(peer, cost, { ...data, version: 1 }, 409);
+  await request(manager, "/office/car-costs/" + randomUUID(), {
+    ...data,
+    tripId: undefined,
+    item: "保养",
+    amount: "0",
+    odometer: "1051.8",
+    nextService: "2027-06-01",
+  });
+  const other = {
+    category: "酒店",
+    item: "协议酒店住宿",
+    amount: "259.90",
+    occurredOn: "2026-12-03",
+    department: "行政部",
+    note: "接待" + suffix,
+  };
+  await request(manager, "/office/expenses/" + randomUUID(), other);
+  await request(
+    manager,
+    "/office/expenses/" + randomUUID(),
+    { ...other, amount: "2.008" },
+    400,
+  );
+  const stats = await request(member, "/office/expenses?keyword=" + suffix);
+  assert.equal(stats.total, 3);
+  assert.equal(stats.amount, 435.93);
+  assert.equal(
+    (await request(peer, "/office/car-costs?keyword=" + suffix)).total,
+    2,
+  );
+  assert.equal(
+    (await request(member, "/office/expenses?to=2026-12-01&keyword=" + suffix))
+      .amount,
+    176.03,
+  );
+  console.log("出车检查、里程、费用权限、金额精度与跨入口统计通过");
   await request(manager, pending + "/reject", {
     version: 1,
     reason: "行程变更",
@@ -415,13 +513,47 @@ async function main() {
     title: "公示材料",
     kind: "NOTICE",
     content: "附件预览",
+    stamp: pdf,
+    images: [{ offset: 2, data: png }],
     file: pdf,
   });
   const preview = origin + "/api/v1" + file + "/pages/1";
   assert.equal((await reader.ctx.request.get(preview)).status(), 404);
   await request(manager, file + "/publish", { version: 1 });
   assert.equal((await reader.ctx.request.get(preview)).status(), 200);
+  for (const slot of ["inline", "stamp"])
+    assert.equal(
+      (await reader.ctx.request.get(preview + "?slot=" + slot)).status(),
+      200,
+    );
   await request(manager, file + "/withdraw", { version: 2 });
+  for (const slot of ["inline", "stamp"])
+    assert.equal(
+      (await reader.ctx.request.get(preview + "?slot=" + slot)).status(),
+      404,
+    );
+  await request(manager, file, {
+    title: "修订测试",
+    content: "",
+    version: 3,
+    images: [{ page: 1, offset: 0 }],
+  });
+  await request(manager, file, {
+    title: "盖章文件",
+    content: "",
+    version: 4,
+    images: [],
+  });
+  await request(
+    manager,
+    file,
+    { title: "空白正文", content: "", version: 5, images: [], stamp: null },
+    400,
+  );
+  assert.equal(
+    (await manager.ctx.request.get(preview + "?slot=stamp")).status(),
+    200,
+  );
   assert.equal((await reader.ctx.request.get(preview)).status(), 404);
   const details = "/office/roster/members/" + randomUUID();
   await request(manager, details, {
@@ -433,6 +565,25 @@ async function main() {
     家庭具体地址: "合成示例地址",
     所在支部: "示例党支部",
   });
+  const candidates = await request(
+    manager,
+    "/office/candidates?scope=branch&keyword=" + suffix,
+  );
+  assert.equal(candidates.items.length, 1);
+  assert.deepEqual(Object.keys(candidates.items[0]).sort(), [
+    "employeeNo",
+    "memberId",
+    "name",
+  ]);
+  assert.equal(
+    (
+      await request(
+        manager,
+        "/office/candidates?scope=development&keyword=" + suffix,
+      )
+    ).items.length,
+    4,
+  );
   const members = await request(member, "/office/members");
   assert.equal(members.total, 1);
   assert.equal(members.items[0].fields.家庭具体地址, "****");
@@ -481,16 +632,80 @@ async function main() {
   await filter(m);
   await expect(m.locator(".office-row")).toHaveCount(4);
   await shot(m, "vehicles");
+  // 已登记车牌只能选取，座位不足的车不可派出，司机支持名单选择和手填。
+  const win = m.locator("dialog.office-dialog");
+  await button(m, "派车").click();
+  const plateSelect = win.getByLabel("调度车牌号");
+  await expect(
+    plateSelect.locator("option").filter({ hasText: plate }),
+  ).toHaveJSProperty("disabled", true);
+  await button(win, "选择驾驶员").click();
+  await win.getByLabel("搜索姓名或工号").fill(manager.no);
+  await win
+    .locator(".org-results button")
+    .filter({ hasText: manager.no })
+    .click();
+  await expect(win.getByLabel("驾驶员", { exact: true })).toHaveValue(
+    "分项验收1",
+  );
+  await win.getByLabel("驾驶员", { exact: true }).fill("测试驾驶员");
+  await shot(m, "dispatch");
+  await button(win, "取消").click();
+  await button(m, "出行记录").click();
+  await filter(m);
+  await expect(m.locator(".travel-log")).toContainText("31.4 公里");
+  await button(m, "登记费用").click();
+  await win.getByLabel("费用项目").selectOption({ label: "停车费" });
+  await win.getByLabel("金额（元）").fill("20.00");
+  await win.getByLabel("备注").fill("停车" + suffix);
+  await button(win, "保存记录").click();
+  await expect(win).toHaveCount(0);
+  await expect(m.locator(".travel-log")).toContainText("停车费");
+  await button(m, "费用与保养").click();
+  await m.locator(".cost-keyword input").fill(suffix);
+  await button(m, "查询").click();
+  await expect(m.locator(".total")).toContainText("196.03");
+  await side.getByText("费用统计", { exact: true }).click();
+  await expect(m.locator(".cost-page h1")).toHaveText("费用统计");
+  await m.locator(".cost-keyword input").fill(suffix);
+  await button(m, "查询").click();
+  await expect(m.locator(".total")).toContainText("455.93");
+  await m.mouse.move(5, 5);
+  await expect(m.getByText("保存记录成功", { exact: true })).toHaveCount(0);
+  await shot(m, "expenses");
+  await m.setViewportSize({ width: 390, height: 844 });
+  assert.ok(
+    await m.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+  );
+  await m.setViewportSize({ width: 1470, height: 940 });
+  console.log("选车、司机、行程与费用页面通过");
   await side.getByText("党建工作", { exact: true }).click();
   await expect(m.locator(".branch-page")).toContainText("示例党支部");
   await m.mouse.move(5, 5);
   assert.ok((await m.locator(".branch-page").boundingBox()).width > 1000);
   await shot(m, "branch");
+  await button(m, "编辑支部信息").click();
+  await button(win, "从支部党员中选择").last().click();
+  await win.getByLabel("搜索姓名或工号").fill(member.no);
+  await win
+    .locator(".org-results button")
+    .filter({ hasText: member.no })
+    .click();
+  await expect(win.getByLabel("姓名", { exact: true }).last()).toHaveValue(
+    "分项验收2",
+  );
+  await button(win, "取消").click();
   await side.getByText("组织生活", { exact: true }).click();
   await expect(m.locator(".office-panel")).toContainText(agenda.title);
   await filter(m);
   await expect(m.locator(".office-row")).toHaveCount(3);
   await shot(m, "party");
+  assert.deepEqual(
+    (await m.locator(".party-categories button").allTextContents())
+      .map((t) => t.trim())
+      .slice(0, 4),
+    ["全部", "支委会会议", "主题党日", "党员大会"],
+  );
   await button(m, "党课").click();
   await expect(m.locator(".office-row")).toHaveCount(1);
   await button(m, "发起会议").click();
@@ -510,7 +725,13 @@ async function main() {
   await button(edit, "保存资料").click();
   await expect(person).toContainText("组织委员");
   await button(m, "录入正式党员").click();
-  await edit.getByLabel("员工工号").fill(manager.no);
+  await button(edit, "从公司人员中选择").click();
+  await edit.getByLabel("搜索姓名或工号").fill(manager.no);
+  await edit
+    .locator(".org-results button")
+    .filter({ hasText: manager.no })
+    .click();
+  await expect(edit.getByLabel("员工工号")).toHaveValue(manager.no);
   await button(edit, "保存资料").click();
   await expect(m.locator(".party-sheet")).toContainText(manager.no);
   await side.getByText("党员发展", { exact: true }).click();
@@ -529,11 +750,74 @@ async function main() {
   await button(m, "新增文件").click();
   const dlg = m.locator("dialog.office-dialog");
   await dlg.getByLabel("文件标题").fill("界面验收" + suffix);
-  await dlg.getByLabel("正文").fill("草稿内容");
+  await dlg.getByLabel("正文", { exact: true }).fill("段落一段落二");
+  await dlg.getByLabel("正文", { exact: true }).evaluate((box, base64) => {
+    box.setSelectionRange(3, 3);
+    const data = new DataTransfer();
+    data.items.add(
+      new File(
+        [Uint8Array.from(atob(base64), (c) => c.charCodeAt(0))],
+        "图片.png",
+        { type: "image/png" },
+      ),
+    );
+    box.dispatchEvent(
+      new ClipboardEvent("paste", {
+        clipboardData: data,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+  }, png);
+  await expect(dlg.locator(".picture-editor textarea").last()).toHaveValue(
+    "段落二",
+  );
+  await dlg
+    .locator(".add-image input")
+    .setInputFiles({
+      name: "插图.png",
+      mimeType: "image/png",
+      buffer: Buffer.from(png, "base64"),
+    });
+  await expect(dlg.locator(".inserted img")).toHaveCount(2);
+  await dlg
+    .getByLabel("盖章文件")
+    .setInputFiles({
+      name: "验收.pdf",
+      mimeType: "application/pdf",
+      buffer: Buffer.from(pdf, "base64"),
+    });
+  await dlg
+    .getByLabel("附件（可选）")
+    .setInputFiles({
+      name: "附件.png",
+      mimeType: "image/png",
+      buffer: Buffer.from(png, "base64"),
+    });
   await button(dlg, "保存草稿").click();
   await expect(dlg).toHaveCount(0);
   await m.reload();
   await expect(m.locator(".office-panel")).toContainText("界面验收" + suffix);
+  await button(
+    m.locator(".office-row").filter({ hasText: "界面验收" + suffix }),
+    "阅读全文",
+  ).click();
+  await expect(dlg.locator(".reading-body img")).toHaveCount(3);
+  await expect(dlg.locator(".reading-body .office-text")).toHaveText([
+    "段落一",
+    "段落二",
+  ]);
+  const imgs = dlg.locator(".flow-dialog-body img");
+  await expect(imgs).toHaveCount(4);
+  await imgs.last().scrollIntoViewIfNeeded();
+  await expect
+    .poll(() =>
+      imgs.evaluateAll((nodes) => nodes.every((n) => n.naturalWidth > 0)),
+    )
+    .toBe(true);
+  await dlg.locator(".flow-dialog-body").evaluate((el) => (el.scrollTop = 0));
+  await shot(m, "document");
+  await button(dlg.locator("footer"), "关闭").click();
   const e = await open(member, "party-briefs");
   await expect(e.locator(".office-panel")).toContainText(content);
   await expect(e.locator(".office-panel")).not.toContainText(
@@ -573,7 +857,7 @@ async function main() {
   const form = a
     .locator("dialog[open]")
     .filter({ has: a.locator(".office-grants") });
-  await expect(form.locator(".office-grants select")).toHaveCount(6);
+  await expect(form.locator(".office-grants select")).toHaveCount(7);
   await form.locator(".el-select").click();
   await form.locator(".el-select input").first().fill(member.no);
   await form

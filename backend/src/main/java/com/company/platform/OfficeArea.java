@@ -4,7 +4,7 @@ import java.util.*;
 
 /** 行政党建独立授权域，车辆台账与用车申请共用车辆管理授权。会议沿用原域。 */
 enum OfficeArea {
-    VEHICLE, PARTY_BRANCH, PARTY_MEMBER, PARTY_EVENT, PARTY_DEVELOPMENT, PARTY_BRIEF;
+    VEHICLE, EXPENSE, PARTY_BRANCH, PARTY_MEMBER, PARTY_EVENT, PARTY_DEVELOPMENT, PARTY_BRIEF;
 
     /** 路由仅接收已实现的台账，未知名称不回显。 */
     static OfficeArea of(String section) {

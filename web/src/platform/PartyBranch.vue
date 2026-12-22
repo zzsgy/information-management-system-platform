@@ -2,12 +2,14 @@
 import { computed, onMounted, ref } from "vue";
 import { api, can } from "./api";
 import { partyFile, saveOffice } from "./office";
+import OfficePicker from "./OfficePicker.vue";
 import OfficeDialog from "./OfficeDialog.vue";
 import Icon from "../preview/PlatformIcon.vue";
 
 /** 支委按分组、顺序展示。旧位置仅在同一版本中引用原图。 */
 interface Officer {
   position?: number;
+  memberId?: string;
   team: string;
   name: string;
   duty: string;
@@ -117,6 +119,7 @@ async function save() {
       duty: row.duty,
       team: row.team,
       position: row.position,
+      memberId: row.memberId,
       photo: row.replacement,
     })),
   });
@@ -226,11 +229,29 @@ async function save() {
           </button>
         </div>
         <div class="info">
+          <OfficePicker
+            scope="branch"
+            label="从支部党员中选择"
+            @select="
+              (p) => {
+                if (row.memberId === p.memberId && row.name === p.name) return;
+                row.name = p.name;
+                row.memberId = p.memberId;
+                row.photo = false;
+                row.position = undefined;
+                row.replacement = undefined;
+              }
+            "
+          />
           <label
             >组织分组<input v-model.trim="row.team" required maxlength="80"
           /></label>
           <label
-            >姓名<input v-model.trim="row.name" required maxlength="64"
+            >姓名<input
+              v-model.trim="row.name"
+              @input="row.memberId = undefined"
+              required
+              maxlength="64"
           /></label>
           <label
             >职务<input v-model.trim="row.duty" required maxlength="80"

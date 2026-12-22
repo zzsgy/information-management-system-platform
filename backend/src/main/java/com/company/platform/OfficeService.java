@@ -2,6 +2,7 @@ package com.company.platform;
 
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import java.math.BigDecimal;
 import java.time.*;
 import java.time.format.DateTimeParseException;
 import java.util.*;
@@ -119,19 +120,20 @@ public class OfficeService {
             var time = period(body);
             if (!time.end.isAfter(OffsetDateTime.now())) throw ApiFault.invalid("预计归还时间须晚于当前时间");
             inserted(db.update("""
-                    INSERT INTO portal.office_trip(id,applicant_id,destination,purpose,passengers,starts_at,ends_at)
-                    VALUES(?,?,?,?,?,?,?) ON CONFLICT DO NOTHING
-                    """,id,user,Inputs.text(body,"destination",120),Inputs.text(body,"purpose",500),
-                    number(body,"passengers",1,99),time.start,time.end));
+                    INSERT INTO portal.office_trip(id,applicant_id,destination,purpose,passengers,starts_at,ends_at,rider,department)
+                    SELECT ?,u.id,?,?,?,?,?,u.name,d.name FROM iam.user_account u JOIN iam.department d ON d.id=u.department_id
+                    WHERE u.id=? ON CONFLICT DO NOTHING
+                    """,id,Inputs.text(body,"destination",120),Inputs.text(body,"purpose",500),
+                    number(body,"passengers",1,99),time.start,time.end,user));
             return;
         }
         // 取消时无论是否为管理员，只允许操作本人的单据。
         var row = db.required("""
-                SELECT version,state,passengers,starts_at,ends_at FROM portal.office_trip
+                SELECT version,state,passengers,starts_at,ends_at,vehicle_id,departed_at,out_km FROM portal.office_trip
                 WHERE id=? AND (? OR applicant_id=?) FOR UPDATE
                 """,id,!action.equals("cancel"),user);
         checkVersion(row,body);
-        String expected = action.equals("return") ? "DISPATCHED" : "PENDING";
+        String expected = (action.equals("return") || action.equals("depart")) ? "DISPATCHED" : "PENDING";
         if (!expected.equals(row.get("state"))) throw ApiFault.conflict("申请状态已变化，请刷新后核对");
         switch (action) {
             case "dispatch" -> dispatch(id,row,body);
@@ -144,11 +146,53 @@ public class OfficeService {
                 db.update("UPDATE portal.office_trip SET state='REJECTED',reason=?,version=version+1 WHERE id=?",
                         Inputs.text(body,"reason",500),id);
             }
-            case "return" -> {
-                Inputs.only(body,"version");
-                db.update("UPDATE portal.office_trip SET state='RETURNED',returned_at=now(),version=version+1 WHERE id=?",id);
-            }
+            case "depart", "return" -> travel(id,row,body,action.equals("depart"));
             default -> throw ApiFault.hidden();
+        }
+    }
+
+    /** 里程表最多一位小数，费用最多两位。拒绝负数及隐式舍入。 */
+    static BigDecimal decimal(Object input,int scale,String label) {
+        String value=Objects.toString(input,"");
+        if (!value.matches("[0-9]{1,"+(scale==1?9:10)+"}(\\.[0-9]{1,"+scale+"})?"))
+            throw ApiFault.invalid("请核对"+label+"，最多保留"+scale+"位小数");
+        return new BigDecimal(value);
+    }
+
+    /** 出车、收车同派单共用车辆行锁。实录时间不接受将来值；前一趟未收车时不能再次出车。 */
+    private void travel(UUID id,Map<String,Object> row,Map<String,Object> body,boolean depart) {
+        Object vehicle=row.get("vehicle_id");
+        db.required("SELECT id FROM portal.office_vehicle WHERE id=? FOR UPDATE",vehicle);
+        OffsetDateTime time;
+        try { time=OffsetDateTime.parse(Inputs.text(body,"time",40)); }
+        catch(DateTimeParseException bad){ throw ApiFault.invalid("请填写实际时间"); }
+        if(time.isAfter(OffsetDateTime.now()) || time.getYear()<1900) throw ApiFault.invalid("实际时间不能晚于当前时间");
+        var km=decimal(body.get("km"),1,"公里数");
+        if (depart) {
+            Inputs.only(body,"version","time","km","carCheck","cleanCheck","checkNote");
+            if (row.get("departed_at")!=null) throw ApiFault.conflict("本车次已出车");
+            if (time.isBefore(OffsetDateTime.parse((String)row.get("starts_at")).truncatedTo(java.time.temporal.ChronoUnit.MINUTES))
+                    || !time.isBefore(OffsetDateTime.parse((String)row.get("ends_at"))))
+                throw ApiFault.invalid("出车时间应在计划用车时段内");
+            if(db.count("""
+                    SELECT count(*) FROM portal.office_trip WHERE vehicle_id=? AND id<>?
+                      AND ((state='DISPATCHED' AND (departed_at IS NOT NULL OR starts_at<=?))
+                        OR (state='RETURNED' AND (returned_at>? OR in_km>?)))
+                    """,vehicle,id,time,time,km)>0) throw ApiFault.conflict("请核对未归还行程、上次收车时间和公里数");
+            String car=Inputs.choice(body.get("carCheck"),"正常","已检修复核"),
+                   clean=Inputs.choice(body.get("cleanCheck"),"合格","已清洁复核");
+            String note=Objects.toString(body.get("checkNote"),"").strip();
+            if(note.length()>500 || ((!car.equals("正常") || !clean.equals("合格")) && note.isEmpty()))
+                throw ApiFault.invalid("复核时请填写处理说明，最多 500 字");
+            db.update("""
+                    UPDATE portal.office_trip SET departed_at=?,out_km=?,car_check=?,clean_check=?,check_note=?,version=version+1 WHERE id=?
+                    """,time,km,car,clean,note,id);
+        } else {
+            Inputs.only(body,"version","time","km");
+            if(row.get("departed_at")==null) throw ApiFault.conflict("请先登记出车");
+            if(!time.isAfter(OffsetDateTime.parse((String)row.get("departed_at"))) || km.compareTo((BigDecimal)row.get("out_km"))<0)
+                throw ApiFault.invalid("收车时间须晚于出车时间，收车公里数不能小于出车公里数");
+            db.update("UPDATE portal.office_trip SET state='RETURNED',returned_at=?,in_km=?,version=version+1 WHERE id=?",time,km,id);
         }
     }
 
@@ -163,7 +207,7 @@ public class OfficeService {
         if (!end.isAfter(OffsetDateTime.now())) throw ApiFault.conflict("申请时段已结束，请驳回后重新申请");
         if (db.count("""
                 SELECT count(*) FROM portal.office_trip WHERE vehicle_id=? AND state='DISPATCHED'
-                AND starts_at<? AND ends_at>?
+                AND (ends_at<=now() OR (least(starts_at,departed_at)<? AND ends_at>?))
                 """,car.get("id"),end,start)>0) throw ApiFault.conflict("该车在申请时段已有安排，请更换车辆");
         db.update("""
                 UPDATE portal.office_trip SET state='DISPATCHED',vehicle_id=?,driver=?,version=version+1 WHERE id=?
@@ -251,14 +295,14 @@ public class OfficeService {
                 """,id,version,stage,date,note,user);
     }
 
-    /** 简报管理者先保存草稿再发布。撤回后可改稿，不能直接覆盖已发布的内容。 */
+    /** 党务公开管理者先保存草稿再发布。撤回后可改稿，不能直接覆盖已发布的内容。 */
     private void brief(UUID id, String action, Map<String,Object> body, UUID user) {
         if (action.isEmpty() && !body.containsKey("version")) {
-            Inputs.only(body,"title","content","kind","file");
+            Inputs.only(body,"title","content","kind","file","stamp","images");
             String kind=PartyDocuments.kind(body,"BRIEF");
             inserted(db.update("""
                     INSERT INTO portal.party_brief(id,title,content,editor_id,kind) VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING
-                    """,id,Inputs.text(body,"title",120),Inputs.text(body,"content",20000),user,kind));
+                    """,id,Inputs.text(body,"title",120),PartyDocuments.content(body),user,kind));
             PartyDocuments.replacePages(db,id,body);
             return;
         }
@@ -266,18 +310,18 @@ public class OfficeService {
         checkVersion(row,body);
         boolean published = "PUBLISHED".equals(row.get("state"));
         if (action.isEmpty()) {
-            Inputs.only(body,"title","content","version","kind","file");
-            if (published) throw ApiFault.conflict("请先撤回简报再编辑");
+            Inputs.only(body,"title","content","version","kind","file","stamp","images");
+            if (published) throw ApiFault.conflict("请先撤回文件再编辑");
             db.update("""
                     UPDATE portal.party_brief SET title=?,content=?,editor_id=?,kind=?,state='DRAFT',version=version+1,updated_at=now()
                     WHERE id=?
-                    """,Inputs.text(body,"title",120),Inputs.text(body,"content",20000),user,PartyDocuments.kind(body,(String)row.get("kind")),id);
+                    """,Inputs.text(body,"title",120),PartyDocuments.content(body),user,PartyDocuments.kind(body,(String)row.get("kind")),id);
             PartyDocuments.replacePages(db,id,body);
             return;
         }
         Inputs.only(body,"version");
         if (!Set.of("publish","withdraw").contains(action)) throw ApiFault.hidden();
-        if (published != action.equals("withdraw")) throw ApiFault.conflict("简报状态已变化，请刷新后核对");
+        if (published != action.equals("withdraw")) throw ApiFault.conflict("文件状态已变化，请刷新后核对");
         db.update("UPDATE portal.party_brief SET state=?,version=version+1,updated_at=now() WHERE id=?",
                 published ? "WITHDRAWN" : "PUBLISHED",id);
     }

@@ -19,14 +19,14 @@ public class OfficeWorkController {
     }
 
     /** 本项使用或管理权可查。仅支持页码、关键字与单项筛选，非法参数返回 400。 */
-    @GetMapping("/{section}")
+    @GetMapping("/{section:vehicles|trips|members|development|events|briefs}")
     public Object list(@PathVariable String section, @RequestParam Map<String,String> params, HttpServletRequest request) {
         var data = lists.read(actor(request), section, params);
         return ApiController.envelope("OK","查询成功",data,ApiController.requestId(request));
     }
 
     /** UUID 标识单据。除本人申请、取消、签到外要求本项管理权；越权 403、不可见 404、版本或状态冲突 409。 */
-    @PutMapping({"/{section}/{id}", "/{section}/{id}/{action}"})
+    @PutMapping({"/{section:vehicles|trips|development|events|briefs}/{id}", "/{section:vehicles|trips|development|events|briefs}/{id}/{action}"})
     public Object save(@PathVariable String section, @PathVariable UUID id,
                        @PathVariable(required=false) String action, @RequestBody Map<String,Object> body,
                        HttpServletRequest request) {

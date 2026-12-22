@@ -2,6 +2,7 @@
 import { computed, ref } from "vue";
 import { api, can } from "./api";
 import { partyFile, saveOffice, type OfficeListRef } from "./office";
+import OfficePicker from "./OfficePicker.vue";
 import OfficeList from "./OfficeList.vue";
 import OfficeDialog from "./OfficeDialog.vue";
 import Icon from "../preview/PlatformIcon.vue";
@@ -366,6 +367,17 @@ function saved() {
       <p v-else-if="mode === 'add'" class="office-note">
         工号必填，姓名可留空，系统按工号匹配。其余资料可稍后补充。
       </p>
+      <OfficePicker
+        v-if="mode === 'add'"
+        :scope="members ? 'members' : 'development'"
+        label="从公司人员中选择"
+        @select="
+          (p) => {
+            draft.工号 = p.employeeNo;
+            draft.姓名 = p.name;
+          }
+        "
+      />
       <label
         >员工工号<input
           v-model.trim="draft.工号"

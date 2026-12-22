@@ -9,6 +9,12 @@ export const officeSections = [
     parent: "administration",
   },
   {
+    code: "expenses",
+    name: "费用统计",
+    permission: "EXPENSE",
+    parent: "administration",
+  },
+  {
     code: "party-branch",
     name: "支部概况",
     permission: "PARTY_BRANCH",

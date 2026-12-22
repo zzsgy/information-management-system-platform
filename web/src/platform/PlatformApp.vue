@@ -56,6 +56,7 @@ const CommunityForum = defineAsyncComponent(() => import("./CommunityHub.vue"));
 const CommunityAdmin = defineAsyncComponent(() => import("./CommunityAdmin.vue"));
 import PortalTasks from "./PortalTasks.vue";
 /** 行政和党建分别按子项加载，导航和路由共用权限过滤结果。 */
+const ExpenseDesk = defineAsyncComponent(() => import("./ExpenseDesk.vue"));
 const VehicleDesk = defineAsyncComponent(() => import("./VehicleDesk.vue"));
 const PartyBranch = defineAsyncComponent(() => import("./PartyBranch.vue"));
 const PartyEvents = defineAsyncComponent(() => import("./PartyEvents.vue"));
@@ -765,6 +766,7 @@ onUnmounted(() => {
         <ProductionWorkspace v-else-if="allowedRoute === 'production' || allowedRoute === 'production/admin'"
           :mode="allowedRoute === 'production/admin' ? 'admin' : 'employee'" />
         <PortalSearchResults v-else-if="allowedRoute === 'search'" />
+        <ExpenseDesk v-else-if="allowedRoute === 'expenses'" />
         <VehicleDesk v-else-if="allowedRoute === 'vehicles'" />
         <PartyEvents v-else-if="allowedRoute === 'party-events'" />
         <PartyBranch v-else-if="allowedRoute === 'party-branch'" />
