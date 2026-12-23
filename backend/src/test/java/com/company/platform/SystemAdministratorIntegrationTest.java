@@ -36,6 +36,7 @@ class SystemAdministratorIntegrationTest {
     @Autowired DriveFolders driveFolders;
     @Autowired OrganizationDuties organizationDuties;
     @Autowired PersonnelContinuity continuity;
+    @Autowired com.company.platform.production.Production production;
     private Actor admin;
     @BeforeEach void login() {admin=login(System.getenv("IMS_PLATFORM_ADMIN_NO"),System.getenv("IMS_PLATFORM_ADMIN_PASSWORD"));}
     private Actor login(String number,String password) {return identity.authenticate((String)identity.login(Sql.map("employeeNo",number,"password",password),UUID.randomUUID(),"isolated-"+UUID.randomUUID()).get("token"));}
@@ -262,6 +263,48 @@ class SystemAdministratorIntegrationTest {
         assertEquals(403,assertThrows(ApiFault.class,()->organizationDuties.read(operator)).status);
         assertTrue(organizationDuties.read(admin).containsKey("duties"));
     }
+    /** 综合角色按原任职生效。历史综合拒绝继续约束新单项，单项拒绝也优先于综合允许。 */
+    @Test @Transactional void specialistDutiesRespectExistingAssignmentsAndDenials() {
+        UUID employee=person();
+        assign(context(employee,1),employee,List.of(
+            Sql.map("roleId",role("PLATFORM","COMMUNITY_MANAGER")),
+            Sql.map("roleId",role("PLATFORM","COMMUNITY_REVIEW")),
+            Sql.map("roleId",role("PLATFORM","PRODUCTION_MANAGER"))));
+        var legacy=login(employee.toString(),"test-password");
+        assertTrue(legacy.actions().containsAll(Set.of("PLATFORM.COMMUNITY_REVIEW","PLATFORM.COMMUNITY_SUGGESTIONS",
+            "PLATFORM.COMMUNITY_CONFIG","PLATFORM.PRODUCTION_BATCH","PLATFORM.PRODUCTION_EQUIPMENT")));
+        assertFalse(legacy.actions().contains("PLATFORM.APPROVAL_REASSIGN"));
+        assertTrue(admin.actions().contains("PLATFORM.APPROVAL_REASSIGN"));
+        db.update("""
+            INSERT INTO iam.permission_assignment(id,user_id,permission_id,scope_type,effect,valid_from,granted_by)
+            SELECT gen_random_uuid(),?,id,'COMPANY','DENY',CURRENT_TIMESTAMP,? FROM iam.permission
+            WHERE code IN ('PLATFORM.COMMUNITY_MANAGE','PLATFORM.PRODUCTION_EQUIPMENT')
+            """,employee,admin.userId());
+        var restricted=login(employee.toString(),"test-password");
+        for (String code : List.of("PLATFORM.COMMUNITY_REVIEW","PLATFORM.COMMUNITY_SUGGESTIONS","PLATFORM.COMMUNITY_CONFIG","PLATFORM.PRODUCTION_EQUIPMENT")) {
+            assertFalse(restricted.actions().contains(code));
+            assertEquals(false,db.required("SELECT iam.action_enabled(?,?) AS allowed",employee,code).get("allowed"));
+        }
+        assertTrue(restricted.actions().contains("PLATFORM.PRODUCTION_BATCH"));
+        assertEquals(true,db.required("SELECT iam.action_enabled(?,'PLATFORM.PRODUCTION_BATCH') AS allowed",employee).get("allowed"));
+    }
+    /** 单项岗位走正式人员授权、登录和生产服务。设备维护不附带批次原单或岗位提交资格。 */
+    @Test @Transactional void equipmentAndBatchDutiesDoNotGrantEachOther() {
+        UUID operator=person(), maintainer=person();
+        assign(context(operator,1),operator,List.of(Sql.map("roleId",role("PLATFORM","PRODUCTION_BATCH"))));
+        assign(context(maintainer,1),maintainer,List.of(Sql.map("roleId",role("PLATFORM","PRODUCTION_EQUIPMENT"))));
+        var equipment=login(maintainer.toString(),"test-password");
+        var batches=login(operator.toString(),"test-password");
+        assertFalse(batches.actions().contains("PLATFORM.PRODUCTION_SUBMIT"));
+        assertEquals(true,production.overview(batches).get("canManage"));
+        assertEquals(false,production.overview(equipment).get("canManage"));
+        var item=Sql.map("workshop","B33","code","EQ-"+operator,"name","验收设备","nodeName","设备维护","status","EXAMPLE","enabled",false);
+        var saved=production.saveEquipment(equipment,UUID.randomUUID(),UUID.randomUUID(),null,item);
+        assertTrue(production.equipment(equipment).toString().contains(saved.get("id").toString()));
+        assertFalse(production.equipment(batches).toString().contains(saved.get("id").toString()));
+        assertEquals(403,assertThrows(ApiFault.class,()->production.saveEquipment(batches,UUID.randomUUID(),UUID.randomUUID(),null,item)).status);
+        assertEquals(403,assertThrows(ApiFault.class,()->production.createBatch(equipment,UUID.randomUUID(),UUID.randomUUID(),Map.of())).status);
+    }
     /** 查询的允许清单与真实会话一致，能区分个人拒绝、角色授予和平台固定动作。 */
     @Test @Transactional @SuppressWarnings("unchecked")
     void effectivePermissionsFollowTheAuthenticatedAccount() {
@@ -297,6 +340,38 @@ class SystemAdministratorIntegrationTest {
         db.update("UPDATE iam.user_account SET password_setup_required=true WHERE id=?",employee);
         assertEquals(List.of(),directory.effectivePermissions(admin,employee).get("actions"));
     }
+    /** 用真实任职验证名单、分工、历史差异、撤权后的接手资格和普通员工访问限制。 */
+    @Test @Transactional @SuppressWarnings("unchecked")
+    void responsibilityUsesCurrentPermissionsAndPreservesAuthorizationHistory() {
+        UUID employee=person(), outsider=person(), roleId=role("PLATFORM","COMMUNITY_MANAGER");
+        var ctx=context(employee,1);
+        assign(ctx,employee,List.of(Sql.map("roleId",roleId)));
+        var assigned=login(employee.toString(),"test-password");
+        var duty=directory.duties().stream().filter(row->row.get("code").equals("PLATFORM.COMMUNITY_REVIEW")).findFirst().orElseThrow();
+        var id=(UUID)duty.get("id");
+        var query=Map.of("duty","PLATFORM.COMMUNITY_REVIEW","keyword",employee.toString());
+        assertEquals(1L, AccessReview.holders(directory,admin,query).get("total"));
+        assertEquals(1L, AccessReview.holders(directory,admin,Map.of("roleId",roleId.toString(),"keyword",employee.toString())).get("total"));
+        assertEquals(403,assertThrows(ApiFault.class,()->AccessReview.holders(directory,assigned,query)).status);
+        assertEquals(403,assertThrows(ApiFault.class,()->AccessReview.history(directory,assigned,Map.of())).status);
+        assertEquals(409,assertThrows(ApiFault.class,()->AccessReview.setContacts(db,directory,id,admin.userId(),Sql.map("principal",outsider))).status);
+        assertEquals(400,assertThrows(ApiFault.class,()->AccessReview.setContacts(db,directory,id,admin.userId(),Sql.map("principal",employee,"alternate",employee))).status);
+        var contacts=context("COLLECTION",id,"SET_DUTY_CONTACTS",1);
+        var body=Sql.map("principal",employee);
+        commands.run(contacts,body,"COLLECTION",id,"SET_DUTY_CONTACTS",()->directory.checkModule(admin,"PLATFORM",false),
+                ()->AccessReview.setContacts(db,directory,id,admin.userId(),body),key->Sql.map("objectId",key));
+        assertTrue(directory.duties().stream().anyMatch(row->id.equals(row.get("id")) && employee.toString().equals(row.get("principalId"))));
+        assign(context(employee,2),employee,List.of(Sql.map("roleId",role("PLATFORM","MEMBER"))));
+        assertEquals(0L,AccessReview.holders(directory,admin,query).get("total"));
+        assertTrue(directory.duties().stream().anyMatch(row->id.equals(row.get("id")) && row.get("principalId")==null));
+        var log=AccessReview.history(directory,admin,Map.of("userId",employee.toString(),"requestId",ctx.request().toString()));
+        assertEquals(1L,log.get("total"));
+        var event=((List<Map<String,Object>>)log.get("items")).getFirst();
+        assertEquals("隔离验收",event.get("reason"));
+        assertTrue(event.get("targetName").toString().contains(employee.toString()));
+        assertTrue(((List<Map<String,Object>>)event.get("changes")).stream().anyMatch(change->
+                "COMMUNITY_MANAGER".equals(change.get("code")) && "在任".equals(change.get("after"))));
+    }
     /** 历史独立删除任职可以保留，新授或撤去最后一项管理范围时需配套调整。 */
     @Test @Transactional void approvalDeletionRequiresScopeOnChange() {
         UUID employee=person();
@@ -306,7 +381,9 @@ class SystemAdministratorIntegrationTest {
         db.update("INSERT INTO iam.user_role(id,user_id,role_id,valid_from,assigned_by,module,role_code) VALUES(?,?,?,CURRENT_TIMESTAMP,?,'PLATFORM','APPROVAL_DELETER')",
                 UUID.randomUUID(),employee,delete.get("roleId"),admin.userId());
         assign(context(employee,1),employee,List.of(delete,Sql.map("roleId",role("PLATFORM","MEMBER"))));
+        assertTrue(directory.effectivePermissions(admin,employee).get("actions").toString().contains("缺少本人或全部流程管理范围"));
         assign(context(employee,2),employee,List.of(delete,own));
+        assertFalse(directory.effectivePermissions(admin,employee).get("actions").toString().contains("缺少本人或全部流程管理范围"));
         assertEquals(400,assertThrows(ApiFault.class,()->assign(context(employee,3),employee,List.of(delete))).status);
         var person=login(employee.toString(),"test-password");
         assertTrue(person.actions().containsAll(Set.of("PLATFORM.APPROVAL_DELETE","PLATFORM.APPROVAL_MANAGE_OWN")));
@@ -425,11 +502,12 @@ class SystemAdministratorIntegrationTest {
     }
     @Test void rolePermissionEditingNeedsNoManualEvidence() {
         UUID id=UUID.randomUUID();db.update("INSERT INTO iam.role(id,module,code,name) VALUES(?,'PLATFORM',?,?)",id,"VERIFY_"+id,"隔离角色权限验收");
-        UUID permission=(UUID)db.required("SELECT id FROM iam.permission WHERE module='PLATFORM' ORDER BY id LIMIT 1").get("id");
+        UUID permission=(UUID)db.required("SELECT id FROM iam.permission WHERE code='PLATFORM.COMMUNITY_REVIEW'").get("id");
         var body=Sql.map("permissions",List.of(Sql.map("permissionId",permission,"scopePolicy",Sql.map("code","COMPANY"),"effect","ALLOW")));
         var ctx=context("ROLE",id,"ROLE_PERMISSIONS",1);
         commands.run(ctx,body,"ROLE",id,"ROLE_PERMISSIONS",()->admin.require("PLATFORM.ROLES_MANAGE"),()->directory.rolePermissions(ctx,id,body),target->Sql.map("objectId",target));
         assertEquals(1,db.count("SELECT count(*) FROM iam.role_permission WHERE role_id=? AND permission_id=? AND effect='ALLOW'",id,permission));
+        assertTrue(AccessReview.history(directory,admin,Map.of("requestId",ctx.request().toString())).get("items").toString().contains("PLATFORM.COMMUNITY_REVIEW"));
     }
     @Test void fixedCompanyAndNineDepartments() {
         assertEquals("BLK27",directory.departments(admin,Map.of()).get("companyCode"));
@@ -439,6 +517,11 @@ class SystemAdministratorIntegrationTest {
     @Test void sharedItManagesPlatformAndCannotPerformArchiveBusiness() {
         assertTrue(admin.systemAdministrator());
         assertTrue(admin.sharedItBorrower());
+        assertEquals(true,directory.userRoles(admin,admin.userId()).get("itSharedAccount"));
+        var roleViews = (List<?>)directory.roles(admin,Map.of("module","PLATFORM","pageSize","100")).get("items");
+        assertEquals(Set.of("IT_ADMIN","MEMBER"),roleViews.stream().map(Map.class::cast)
+                .filter(role->Boolean.TRUE.equals(role.get("sharedAccountAllowed")))
+                .map(role->role.get("code")).collect(java.util.stream.Collectors.toSet()));
         assertTrue(admin.actions().containsAll(Set.of("PLATFORM.USERS_MANAGE","PLATFORM.EVIDENCE_RECORD","ARCHIVE.ROLES_MANAGE","ARCHIVE.PHYSICAL_BORROW","DRIVE.ACCESS")));
         assertTrue(admin.actions().contains("PLATFORM.ANNOUNCEMENTS_MANAGE"));
         assertFalse(archive.role(admin,"SUPER_ADMIN",null));
@@ -478,6 +561,54 @@ class SystemAdministratorIntegrationTest {
         assertFalse(login(employee.toString(),"test-password").systemAdministrator());
     }
     @Autowired com.company.platform.storage.DriveFilePolicy drive;
+    /** 在真实目录、委托和个人拒绝下，诊断与公盘的读取结果一致，受限目录不向未列入名单的 IT 泄露名称。 */
+    @Test @Transactional void driveDiagnosisChecksBothSidesAndHonorsViewRestrictions() {
+        UUID employee=person(),department=UUID.randomUUID(),folder=UUID.randomUUID(),delegation=UUID.randomUUID();
+        db.update("INSERT INTO iam.department(id,code,name) VALUES(?,?,?)",department,"D-"+department,"诊断验收部门");
+        db.update("UPDATE iam.user_account SET department_id=? WHERE id=?",department,employee);
+        assign(context(employee,1),employee,List.of(Sql.map("roleId",role("DRIVE","STAFF"))));
+        Actor staff=login(employee.toString(),"test-password");
+        db.update("INSERT INTO drive.folder(id,zone,department_id,folder_level,name,name_key) VALUES(?,'DEPARTMENT_SHARED',?,'TOP',?,?)",
+                folder,department,folder.toString(),folder.toString());
+        db.update("INSERT INTO drive.delegation(id,department_id,folder_id,role_id,allowed_actions,created_by) VALUES(?,?,?,?,'{VIEW,UPLOAD}',?)",
+                delegation,department,folder,role("DRIVE","DEPARTMENT_MANAGER"),admin.userId());
+        db.update("INSERT INTO drive.resource_grant(id,subject_id,resource_type,resource_id,action,effect,delegation_id,granted_by) VALUES(?,?,'FOLDER',?,'UPLOAD','ALLOW',?,?)",
+                UUID.randomUUID(),employee,folder,delegation,admin.userId());
+        var search=Map.of("type","FOLDER","keyword",folder.toString());
+        assertEquals(403,assertThrows(ApiFault.class,()->DriveDiagnosis.query(db,directory,staff,search)).status);
+        assertEquals(1,((List<?>)DriveDiagnosis.query(db,directory,admin,search).get("items")).size());
+        var viewers=Map.of("type","FOLDER","resourceId",folder.toString(),"keyword",employee.toString());
+        var member=(Map<?,?>)((List<?>)DriveDiagnosis.query(db,directory,admin,viewers).get("items")).getFirst();
+        assertEquals(employee,member.get("id"));
+        assertEquals(folder,drive.requireFolder(staff,folder,"UPLOAD").get("id"));
+        assertEquals(Map.of("allowed",true,"reason","目录个人授权"),member.get("UPLOAD"));
+
+        UUID document=UUID.randomUUID(),object=UUID.randomUUID(),version=UUID.randomUUID();
+        db.update("INSERT INTO drive.document(id,folder_id,publishing_department_id,uploaded_by,name,name_key) VALUES(?,?,?,?,?,?)",
+                document,folder,department,employee,document.toString(),document.toString());
+        var files=Map.of("type","DOCUMENT","keyword",document.toString());
+        assertEquals(List.of(),DriveDiagnosis.query(db,directory,admin,files).get("items"));
+        db.update("INSERT INTO storage.object(id,module,storage_key,sha256,byte_size,media_type,original_name,object_kind,state,created_by,check_result_ref) VALUES(?,'DRIVE',?,?,1,'text/plain','验收文档','ORIGINAL','READY',?,'TEST')",
+                object,object.toString(),"0".repeat(64),employee);
+        db.update("INSERT INTO drive.document_version(id,document_id,version_no,object_id,source_type,created_by) VALUES(?,?,1,?,'LOCAL_UPLOAD',?)",
+                version,document,object,employee);
+        db.update("UPDATE drive.document SET current_version_id=? WHERE id=?",version,document);
+        assertEquals(1,((List<?>)DriveDiagnosis.query(db,directory,admin,files).get("items")).size());
+        db.update("INSERT INTO drive.resource_grant(id,subject_id,resource_type,resource_id,action,effect,delegation_id,granted_by) VALUES(?,?,'DOCUMENT',?,'VIEW','DENY',?,?)",
+                UUID.randomUUID(),employee,document,delegation,admin.userId());
+        var direct=Map.of("type","DOCUMENT","resourceId",document.toString(),"userId",employee.toString());
+        var blocked=(Map<?,?>)((List<?>)DriveDiagnosis.query(db,directory,admin,direct).get("items")).getFirst();
+        for (String action : List.of("VIEW","DOWNLOAD","EDIT")) {
+            assertEquals(403,assertThrows(ApiFault.class,()->drive.requireDocument(staff,document,action)).status);
+            assertEquals(Map.of("allowed",false,"reason","文件明确禁止查看"),blocked.get(action));
+        }
+        assertEquals(List.of(),DriveDiagnosis.query(db,directory,admin,
+                Map.of("type","DOCUMENT","resourceId",document.toString(),"keyword",employee.toString())).get("items"));
+        db.update("INSERT INTO drive.folder_scope(folder_id,mode,members,changed_by) VALUES(?,'NAMED',ARRAY[?]::uuid[],?)",folder,employee,admin.userId());
+        assertEquals(List.of(),DriveDiagnosis.query(db,directory,admin,search).get("items"));
+        assertEquals(List.of(),DriveDiagnosis.query(db,directory,admin,files).get("items"));
+        assertEquals(404,assertThrows(ApiFault.class,()->DriveDiagnosis.query(db,directory,admin,direct)).status);
+    }
     @Test @Transactional void itCanReadAndDownloadOtherDepartmentDriveWithoutWriting() {
         UUID folder=UUID.randomUUID(),department=(UUID)db.required("SELECT id FROM iam.department WHERE code='DHS/MEP'").get("id");
         db.update("INSERT INTO drive.folder(id,zone,department_id,folder_level,name,name_key) VALUES(?,'DEPARTMENT_INTERNAL',?,'TOP',?,?)",folder,department,folder.toString(),folder.toString());

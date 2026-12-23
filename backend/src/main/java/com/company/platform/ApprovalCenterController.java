@@ -16,10 +16,10 @@ public class ApprovalCenterController {
         this.commands = commands;
     }
 
-    /** 当前登录员工可读取已上线的独立通用流程。 */
+    /** 所有员工可查已上线流程。按办理人筛选只允许管理人员查询自己可维护的流程。 */
     @GetMapping("/approvals/templates")
-    public Object templates(HttpServletRequest r) {
-        return ok(approvals.templates(actor(r)),r);
+    public Object templates(@RequestParam(required=false) UUID approverId,HttpServletRequest r) {
+        return ok(approvals.templates(actor(r),approverId),r);
     }
 
     /** 管理员按完整工号核对拟选审批人，停用或未知工号不可选。 */

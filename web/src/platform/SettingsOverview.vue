@@ -4,20 +4,31 @@ import Icon from "../preview/PlatformIcon.vue";
 import { api, can, dateTime } from "./api";
 import { canAssignRoles } from "./roleAccess";
 import type { NavigationGroup } from "./platformNavigation";
+import DutyCoverage from "./DutyCoverage.vue";
 
 /** 以下入口已由平台导航按本人的动作筛选。 */
-const props = defineProps<{ groups: NavigationGroup[] }>();
+const props = defineProps<{ groups: NavigationGroup[]; destinations: NavigationGroup[]; coverage: boolean }>();
 /** 常用任务只从已授权的入口中取，避免与侧栏重复罗列所有菜单。 */
 const tasks: Record<string, string> = {
-  people: "新增员工、更新资料、停用账号",
+  people: "新增员工、更新资料、重置密码、停用账号",
+  "meeting-config": "维护会议室和会议配置",
   personnel: "预览转岗影响，办理转岗或离职",
   settings: "指定部门负责人、分管领导和总经理",
   "roles?view=assign": "给一名员工分配或收回职责",
   "roles?view=effective": "核对生效动作、来源和拒绝记录",
   roles: "查看影响人数，调整一类角色的权限",
+  diagnosis: "查询公盘文件和目录的访问权限",
+  "grant-history": "核对授权对象和变更明细",
+  "duty-coverage": "指定主办、备份人员，核对未完成的交接",
 };
-const shortcuts = computed(() => props.groups.flatMap(group => group.items)
-  .filter(item => item.code !== "system-settings" && (!showSummary.value || tasks[item.code])));
+const search = ref("");
+const shortcuts = computed(() => {
+  const text = search.value.trim().toLowerCase();
+  return (text ? props.destinations : props.groups).flatMap(group => group.items)
+    .filter(item => item.code !== "system-settings" && (text
+      ? (item.name + (tasks[item.code] ?? "")).toLowerCase().includes(text)
+      : !showSummary.value || tasks[item.code]));
+});
 const showSummary = computed(() => canAssignRoles.value && can("PLATFORM.USERS_MANAGE") && can("PLATFORM.DEPARTMENTS_MANAGE"));
 interface Overview {
   /** 已设密且在用的账号。 */ ready: number;
@@ -27,17 +38,17 @@ interface Overview {
   /** 启用的组织部门。 */ departments: number;
   /** 审批人失效或与申请人相同的当前节点。 */ attention: number;
   /** 最近五条成功的任职或模板变更。 */
-  changes: { action: string; occurredAt: string; module: string; operatorName: string | null }[];
+  changes: { action: string; occurredAt: string; module: string; operatorName: string | null; requestId: string; targetName: string | null }[];
   /** 排除 IT 后具备相应动作的人数。 */
-  duties: { code: string; name: string; holders: number }[];
+  duties: { id: string; code: string; name: string; holders: number; principal: string | null; alternate: string | null; principalId: string | null; alternateId: string | null }[];
 }
 const data = ref<Overview>();
 const error = ref("");
 const busy = ref(false);
 const modules: Record<string,string> = { PLATFORM: "平台", ARCHIVE: "档案", DRIVE: "公盘" };
 const metrics = [
-  ["ready", "正常账号"], ["pending", "待设密"], ["disabled", "已停用"],
-  ["departments", "在用部门"], ["administrators", "IT 管理员"], ["attention", "需要改派"],
+  ["ready", "正常账号", "people?status=READY"], ["pending", "待设密", "people?status=PENDING"], ["disabled", "已停用", "people?status=DISABLED"],
+  ["departments", "在用部门", "people?tab=departments&status=ACTIVE"], ["administrators", "IT 管理员", "duty-coverage?duty=IT_ADMIN"], ["attention", "档案审批需要改派", "workflow?tab=attention"],
 ] as const;
 async function refresh() {
   busy.value = true;
@@ -56,19 +67,23 @@ onMounted(() => { if (showSummary.value) void refresh(); });
   <section class="summary">
     <header class="page-heading">
       <div>
-        <h1>设置概览</h1>
+        <h1>{{ coverage ? "职责与交接" : "设置概览" }}</h1>
       </div>
       <button v-if="showSummary" class="secondary" :disabled="busy" @click="refresh">{{ busy ? "正在刷新…" : "刷新" }}</button>
     </header>
     <p v-if="error" role="alert" class="form-error">{{ error }}</p>
+    <DutyCoverage v-if="coverage && data" :duties="data.duties" :attention="data.attention" @refresh="refresh" />
+    <template v-if="!coverage">
     <div v-if="data" class="panel metrics">
-      <div v-for="[key, label] in metrics" :key="key">
-        <a v-if="key === 'attention'" href="#/workflow?tab=attention">{{ label }} ↗</a>
-        <span v-else>{{ label }}</span><strong :class="{ warn: (key === 'pending' || key === 'attention') && data[key] }">{{ data[key] }}</strong>
-      </div>
+      <a v-for="[key, label, destination] in metrics" :key="key" :href="'#/' + destination">
+        <span>{{ label }} ↗</span><strong :class="{ warn: (key === 'pending' || key === 'attention') && data[key] }">{{ data[key] }}</strong>
+      </a>
     </div>
     <section class="panel">
-      <h2>常用任务</h2>
+      <header><h2>{{ search.trim() ? "搜索结果" : "常用任务" }}</h2>
+        <input type="search" v-model="search" aria-label="搜索管理功能" placeholder="搜索管理功能，如转岗、重置密码" />
+      </header>
+      <p v-if="!shortcuts.length" class="muted">没有找到可用的入口</p>
       <div class="links">
         <a v-for="item in shortcuts" :key="item.code" :href="'#/' + item.code">
           <span><strong>{{ item.name }}</strong><small v-if="tasks[item.code]">{{ tasks[item.code] }}</small></span>
@@ -79,25 +94,27 @@ onMounted(() => { if (showSummary.value) void refresh(); });
     <template v-if="data">
       <div class="review">
         <section class="panel">
-          <header><h2>近期授权变更</h2><a href="#/audit">审计查询</a></header>
+          <header><h2>近期授权变更</h2><a href="#/grant-history">查看全部</a></header>
           <p class="muted" v-if="!data.changes.length">暂无授权变更记录</p>
           <div v-for="(item, i) in data.changes" :key="i" class="event">
-            <span>{{ item.operatorName || "系统" }} · {{ modules[item.module] }}{{ item.action === "ASSIGN_ROLES" ? "人员授权" : "角色模板修改" }}</span>
+            <a :href="'#/grant-history?requestId=' + item.requestId">{{ item.targetName || "历史对象" }} · {{ modules[item.module] }}{{ item.action === "ASSIGN_ROLES" ? "人员授权" : "角色模板修改" }}</a>
+            <span>{{ item.operatorName || "系统" }}</span>
             <time :datetime="item.occurredAt">{{ dateTime(item.occurredAt) }}</time>
           </div>
         </section>
         <section class="panel">
-          <header><h2>业务职责交接</h2><a href="#/roles?view=assign">人员授权</a></header>
-          <p class="muted">以下统计具备对应权限的非 IT 账号。请核对主办人、备份人员和未办事项，人数不能代替交接确认。</p>
+          <header><h2>业务职责交接</h2><a href="#/duty-coverage">查看分工与交接</a></header>
+          <p><a href="#/duty-coverage?duty=vacant">{{ data.duties.filter(d => !d.holders).length }} 项暂无非 IT 办理人</a> · {{ data.duties.filter(d => d.holders === 1).length }} 项仅 1 人</p>
           <details>
-            <summary>{{ data.duties.filter(d => !d.holders).length }} 项暂无非 IT 办理人 · 查看全部 {{ data.duties.length }} 项</summary>
+            <summary>查看全部 {{ data.duties.length }} 项职责</summary>
             <div v-for="item in data.duties" :key="item.code" class="event">
-              <span>{{ item.name }}</span>
+              <a :href="'#/duty-coverage?duty=' + item.code">{{ item.name }}</a>
               <strong :class="{ warn: !item.holders }">{{ item.holders }} 人</strong>
             </div>
           </details>
         </section>
       </div>
+    </template>
     </template>
   </section>
 </template>
@@ -116,7 +133,9 @@ onMounted(() => { if (showSummary.value) void refresh(); });
 .links a:hover { color: var(--brand); text-decoration: none; box-shadow: inset 0 0 0 1px var(--brand); }
 .links small { display: block; margin-top: 4px; font-size: 13px; color: var(--text-secondary); }
 .metrics { grid-template-columns: repeat(6,minmax(0,1fr)); }
-.metrics > div { display: grid; gap: 6px; color: var(--text-secondary); }
+.metrics > a { display: grid; gap: 6px; color: var(--text-secondary); }
+.summary input { width: min(100%,340px); }
+.event a { overflow-wrap: anywhere; }
 .metrics strong { font-size: 26px; font-variant-numeric: tabular-nums; color: var(--ink); }
 .summary .warn { color: var(--brand); }
 .review { grid-template-columns: repeat(2,minmax(0,1fr)); align-items: start; }

@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, inject, onMounted, ref } from "vue";
 import { api, can, COLLECTION, dateTime, mutate } from "./api";
+import { portalParams } from "./portal";
 import Icon from "../preview/PlatformIcon.vue";
 
 /** 已发布模板包含公开的办理顺序，工号仅在管理员选人时显示。 */
-interface Template { id: string; name: string; instructions: string; approvers: string[]; version: number; manageable: boolean }
+interface Template { id: string; name: string; instructions: string; approvers: string[]; version: number; manageable: boolean; unavailable: boolean }
 interface Person { id: string; name: string; employeeNo: string }
 type State = "PENDING" | "APPROVED" | "REJECTED";
 interface Entry { id: string; subject: string; template: string; applicant: string; createdAt: string; state: State }
@@ -12,6 +13,8 @@ interface Step { position: number; name: string; result: State | null; note: str
 interface Detail extends Entry { details: string; currentStep: number; canDecide: boolean; steps: Step[] }
 interface RequestPage { items: Entry[]; hasNext: boolean }
 const props = defineProps<{ management: boolean }>();
+/** 离职交接入口只列该员工参与且本人可维护的流程。 */
+const approverId = props.management ? portalParams().get("approverId") : null;
 const canManage = computed(() => can("PLATFORM.APPROVAL_MANAGE_OWN") || can("PLATFORM.APPROVAL_MANAGE_ALL"));
 /** 编辑时绑定打开表单的版本，其他管理员的修改须重新读取。 */
 const editTarget = ref<{id:string; version:number}>();
@@ -46,7 +49,7 @@ async function load(target: Tab, nextPage = 1) {
   detail.value = undefined; selected.value = undefined; editing.value = false;
   try {
     if (target === "flows") {
-      const result = await api<Template[]>("/approvals/templates");
+      const result = await api<Template[]>("/approvals/templates" + (approverId ? "?approverId=" + encodeURIComponent(approverId) : ""));
       if (generation === sequence) templates.value = result;
     } else {
       const result = await api<RequestPage>("/approvals/requests?scope=" + target + "&page=" + nextPage);
@@ -186,24 +189,26 @@ onMounted(() => load("flows"));
     <p v-else-if="loading" role="status">正在读取审批信息…</p>
     <button v-else-if="error" class="secondary" @click="load(tab,page)">重新加载</button>
     <div v-else-if="tab === 'flows'" class="flow-directory">
-      <section v-if="!management && (archiveEntry || can('PLATFORM.LIBRARY_MANAGE') || can('PLATFORM.COMMUNITY_MANAGE'))" class="panel directory-section">
+      <section v-if="!management && (archiveEntry || can('PLATFORM.LIBRARY_MANAGE') || can('PLATFORM.COMMUNITY_REVIEW'))" class="panel directory-section">
         <h2>业务审批</h2>
         <div class="flow-grid">
           <a v-if="archiveEntry" class="flow" href="#/workflow"><Icon name="archive" :size="21"/><strong>档案业务审批</strong><Icon name="chevron" :size="16"/></a>
           <a v-if="can('PLATFORM.LIBRARY_MANAGE')" class="flow" href="#/library-admin"><Icon name="file" :size="21"/><strong>技术文库审核</strong><Icon name="chevron" :size="16"/></a>
-          <a v-if="can('PLATFORM.COMMUNITY_MANAGE')" class="flow" href="#/community-admin"><Icon name="message" :size="21"/><strong>社区内容审核</strong><Icon name="chevron" :size="16"/></a>
+          <a v-if="can('PLATFORM.COMMUNITY_REVIEW')" class="flow" href="#/community-admin"><Icon name="message" :size="21"/><strong>社区内容审核</strong><Icon name="chevron" :size="16"/></a>
         </div>
       </section>
       <section class="panel directory-section">
         <h2>{{ management ? '可管理的流程' : '自定义流程' }}</h2>
+        <p v-if="approverId" class="muted">仅显示该员工参与的可管理流程。编辑模板只影响后续申请，已提交的申请请单独改派。<a href="#/approval-admin">查看全部</a></p>
         <ul v-if="visibleFlows.length" class="template-list">
           <li v-for="flow in visibleFlows" :key="flow.id">
-            <div><strong>{{ flow.name }}</strong><small>{{ flow.approvers.join(' → ') }}</small></div>
+            <div><strong>{{ flow.name }}</strong><small>{{ flow.approvers.join(' → ') }}</small>
+              <small v-if="flow.unavailable" class="form-error">{{ management ? '有审批人已停用或离职，请更换审批人' : '暂不可用，请联系流程管理员' }}</small></div>
             <div class="row-actions" v-if="management">
               <button class="secondary" :disabled="busy" @click="editFlow(flow)">编辑</button>
               <button v-if="can('PLATFORM.APPROVAL_DELETE')" class="text-button" :disabled="busy" @click="removeFlow(flow)">删除</button>
             </div>
-            <button v-else class="secondary" :aria-label="'发起申请 · '+flow.name" @click="choose(flow)">发起申请</button>
+            <button v-else class="secondary" :disabled="flow.unavailable" :aria-label="'发起申请 · '+flow.name" @click="choose(flow)">发起申请</button>
           </li>
         </ul>
         <p v-else class="directory-empty"><Icon name="file" :size="22"/>{{ management ? '暂无可管理的流程' : '暂无已上线的自定义审批流程' }}</p>

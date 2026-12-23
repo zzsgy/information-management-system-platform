@@ -81,7 +81,7 @@ public class CommunityTags {
     /** 管理员目录还包括仅用于未公开帖的标签，使其可以在放行前整理。 */
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public Map<String,Object> managed(Actor actor, Map<String,String> query) {
-        actor.require(CommunityModeration.MANAGE);
+        actor.require(CommunityModeration.CONFIG);
         return list(query, true);
     }
 
@@ -117,7 +117,7 @@ public class CommunityTags {
 
     /** 权限及命令回执均绑定源标签；重放时返回它现时的最终去向。 */
     Map<String,Object> receipt(Actor actor, UUID id) {
-        actor.require(CommunityModeration.MANAGE);
+        actor.require(CommunityModeration.CONFIG);
         return Sql.view(db.required("SELECT id,name,merged_into,row_version FROM portal.community_tag WHERE id=?", id),
                 "id,name,merged_into,row_version");
     }

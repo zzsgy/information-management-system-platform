@@ -94,7 +94,7 @@ public class ArchiveController {
     @GetMapping("/workflow/steps/{id}") public Map<String,Object> step(@PathVariable String id,HttpServletRequest r) {return ok(workflow.step(actor(r),Inputs.uuid(id)),r);}
     /** 技术管理视图只返回审批状态、职责和时间。 */
     @GetMapping("/workflow/progress") public Map<String,Object> progress(@RequestParam Map<String,String> query,HttpServletRequest r) {return ok(workflow.progress(actor(r),query),r);}
-    @GetMapping("/workflow/attention") public Map<String,Object> attention(HttpServletRequest r) {return ok(workflow.attention(actor(r)),r);}
+    @GetMapping("/workflow/attention") public Map<String,Object> attention(@RequestParam Map<String,String> query,HttpServletRequest r) {return ok(workflow.attention(actor(r),query),r);}
     @GetMapping("/workflow/steps/{id}/assignment-options") public Map<String,Object> assignmentOptions(@PathVariable String id,HttpServletRequest r) {return ok(workflow.assignmentOptions(actor(r),Inputs.uuid(id)),r);}
     /** 真实当前处理人在线决定；拒绝本人审批、重复决定及失效任职。 */
     @PostMapping("/workflow/steps/{id}/decisions") public Map<String,Object> decide(@PathVariable String id,@RequestBody Map<String,Object> body,HttpServletRequest r) {return ok(workflow.decide(context(r),Inputs.uuid(id),body),r);}

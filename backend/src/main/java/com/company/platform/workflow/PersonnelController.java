@@ -11,7 +11,40 @@ public class PersonnelController {
     /** 业务协调器保证任职、事项与审计同事务提交。 */
     private final PersonnelContinuity continuity;
     private final EmployeeDeparture departures;
-    public PersonnelController(PersonnelContinuity continuity,EmployeeDeparture departures){this.continuity=continuity;this.departures=departures;}
+    private final PendingHandover handovers;
+    public PersonnelController(PersonnelContinuity continuity,EmployeeDeparture departures,PendingHandover handovers){
+        this.continuity=continuity; this.departures=departures; this.handovers=handovers;
+    }
+    /** 审批改派人员按原办理人和状态查看未办节点或交接历史。 */
+    @GetMapping("/approvals/handovers")
+    public Map<String,Object> approvals(@RequestParam Map<String,String> query,HttpServletRequest r){
+        return ok(handovers.list(actor(r),false,query),r);
+    }
+    /** 档案超级管理员查看已停用或已离职人员的遗留草稿及交接历史。 */
+    @GetMapping("/archive/draft-handovers")
+    public Map<String,Object> drafts(@RequestParam Map<String,String> query,HttpServletRequest r){
+        return ok(handovers.list(actor(r),true,query),r);
+    }
+    /** 按完整工号和申请编号核对审批人，申请人或重复审批人不可选。 */
+    @GetMapping("/approvals/handovers/{id}/candidate")
+    public Map<String,Object> approver(@PathVariable UUID id,@RequestParam String employeeNo,HttpServletRequest r){
+        return ok(handovers.candidate(actor(r),false,id,employeeNo),r);
+    }
+    /** 按完整工号和草稿编号核对接任人，无该部门目录权时拒绝。 */
+    @GetMapping("/archive/draft-handovers/{id}/candidate")
+    public Map<String,Object> manager(@PathVariable UUID id,@RequestParam String employeeNo,HttpServletRequest r){
+        return ok(handovers.candidate(actor(r),true,id,employeeNo),r);
+    }
+    /** 需审批改派权与本人再验证。原经办人或状态变化时不得覆盖。 */
+    @PostMapping("/approvals/handovers/{id}")
+    public Map<String,Object> reassign(@PathVariable UUID id,@RequestBody Map<String,Object> body,HttpServletRequest r){
+        return ok(handovers.transfer(context(r),false,id,body),r);
+    }
+    /** 需档案超级管理员、档案配置权和本人再验证。版本变化或原人仍在职时拒绝。 */
+    @PostMapping("/archive/draft-handovers/{id}")
+    public Map<String,Object> takeOver(@PathVariable UUID id,@RequestBody Map<String,Object> body,HttpServletRequest r){
+        return ok(handovers.transfer(context(r),true,id,body),r);
+    }
     /** 人员管理可选目标部门，不返回组织管理字段或关系配置。 */
     @GetMapping("/personnel-department-options") public Map<String,Object> departments(HttpServletRequest r){return ok(continuity.departmentOptions(actor(r)),r);}
     /** 最小候选资料；接任人需要在本部门有效任职资格，不能继承原人的个人授权。 */

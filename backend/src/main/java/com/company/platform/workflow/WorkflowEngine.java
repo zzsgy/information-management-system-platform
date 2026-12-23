@@ -154,7 +154,18 @@ public class WorkflowEngine {
 
     /** 概览计数与改派队列共用当前步骤的判定口径。 */
     public static final String ATTENTION_FROM = "FROM workflow.step s JOIN workflow.instance w ON w.id=s.instance_id JOIN iam.user_account u ON u.id=s.assignee_id JOIN iam.user_account a ON a.id=w.applicant_id WHERE w.state='PENDING' AND w.current_step_id=s.id AND s.state='PENDING' AND (s.assignee_id=w.applicant_id OR NOT workflow.assignment_valid(s.assignment_type,s.assignment_ref,s.assignee_id))";
-    public Map<String,Object> attention(Actor actor) {requireWorkflowManagement(actor);return Sql.map("items",db.rows("SELECT s.id,s.duty_code,s.row_version,u.name AS assignee_name,a.name AS applicant_name,w.business_type " + ATTENTION_FROM + " ORDER BY s.id LIMIT 100").stream().map(row->Sql.view(row,"id,duty_code,row_version,assignee_name,applicant_name,business_type")).toList());}
+    /** 仅组织与档案管理人员可查看待改派摘要。最早的申请优先，办完末页最后一笔后自动回到上一页。 */
+    public Map<String,Object> attention(Actor actor, Map<String,String> query) {
+        requireWorkflowManagement(actor);
+        Inputs.only(query,"page","pageSize");
+        int page=Inputs.integer(query.get("page"),1,1,100000), size=Inputs.integer(query.get("pageSize"),20,1,100);
+        long total=db.count("SELECT count(*) "+ATTENTION_FROM);
+        page=(int)Math.min(page,Math.max(1,(total+size-1)/size));
+        var rows=db.rows("SELECT s.id,s.duty_code,s.row_version,u.name AS assignee_name,a.name AS applicant_name,w.business_type,w.created_at "
+                +ATTENTION_FROM+" ORDER BY w.created_at,s.id LIMIT ? OFFSET ?",size,(page-1)*size);
+        return Sql.map("items",rows.stream().map(row->Sql.view(row,"id,duty_code,row_version,assignee_name,applicant_name,business_type,created_at")).toList(),
+                "total",total,"page",page,"pageSize",size);
+    }
     /** 候选必须是当前真实职责持有人；原任职失效但同一人重新任命时可交接到新任职。 */
     public Map<String,Object> assignmentOptions(Actor actor,UUID id) {
         requireWorkflowManagement(actor);var step=db.required("SELECT s.*,w.applicant_id FROM workflow.step s JOIN workflow.instance w ON w.id=s.instance_id WHERE s.id=? AND s.state='PENDING' AND w.state='PENDING' AND w.current_step_id=s.id",id);List<Map<String,Object>> options;

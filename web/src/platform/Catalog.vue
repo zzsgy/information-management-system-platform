@@ -3,6 +3,7 @@ import ConfirmedDateField from "../components/ConfirmedDateField.vue";
 import Icon from "../preview/PlatformIcon.vue";
 import { computed, inject, onMounted, onUnmounted, ref } from "vue";
 import { api, mutate, profile, query, type PasswordPromptOptions } from "./api";
+import { portalParams } from "./portal";
 import { classifications, uploadArchivePdf } from "./archiveFiles";
 import ArchiveReader from "./ArchiveReader.vue";
 import ArchiveBoxFields, { type ArchiveBoxForm } from "./ArchiveBoxFields.vue";
@@ -449,7 +450,7 @@ async function save() {
         ? "普通目录字段已更新并记录历史。"
         : "更正候选已保存，请核对后送审。",
     );
-    await history({ id: selected.value.id } as Row, currentType.value);
+    await history({ id: selected.value.id }, currentType.value);
     chosen.value = result;
     emit("changed");
     if (!props.embedded) await load();
@@ -460,7 +461,7 @@ async function save() {
   }
 }
 /** 历史与修订分开分页，打开时重新查询当前权限。 */
-async function history(row: Row, type = tab.value) {
+async function history(row: Pick<Row,"id">, type = tab.value) {
   error.value = "";
   currentType.value = type;
   try {
@@ -562,8 +563,20 @@ defineExpose({
   open: (type: string, id: string, withdrawal = false) =>
     open({ id }, type, withdrawal),
 });
-onMounted(() => {
-  if (!props.embedded) void load();
+onMounted(async () => {
+  if (props.embedded) return;
+  await load();
+  // 草稿接管链接只携带更正编号，仍从受权接口读取对象及历史。
+  const id = portalParams().get("changeId");
+  if (!id || !alive) return;
+  try {
+    const change = await api<CatalogChange>("/archive/catalog-changes/" + encodeURIComponent(id));
+    if (!alive) return;
+    await history({ id: change.objectId }, change.objectType);
+    chosen.value = change;
+  } catch (failure) {
+    error.value = (failure as Error).message;
+  }
 });
 onUnmounted(() => {
   alive = false;

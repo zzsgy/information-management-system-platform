@@ -14,7 +14,7 @@ const props = defineProps<{
 
 /** 检索只在当前账号获准的菜单里进行，别名不能创建入口或改变授权范围。 */
 const settingTerms: Record<string, string> = {
-  people: "姓名 工号 密码 重置 新增人员",
+  people: "姓名 工号 密码 重置密码 新增人员",
   "people?tab=departments": "部门树",
   "roles?view=assign": "分配人员角色 公盘 档案 业务管理员",
   roles: "角色与权限 批量",

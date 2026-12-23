@@ -191,7 +191,7 @@ const tab = ref(
   ),
   tasks = ref<Task[]>([]),
   requests = ref<Request[]>([]),
-  attention = ref<Task[]>([]),
+  attention = ref<(Task & { createdAt: string })[]>([]),
   progress = ref<
     {
       id: string;
@@ -295,10 +295,12 @@ async function load() {
       progress.value = data.items;
       total.value = data.total;
     } else if (tab.value === "attention") {
-      attention.value = (
-        await api<{ items: Task[] }>("/workflow/attention")
-      ).items;
-      total.value = attention.value.length;
+      const data = await api<{ items: typeof attention.value; total: number; page: number }>(
+        `/workflow/attention?${query({ page: page.value, pageSize: 20 })}`,
+      );
+      attention.value = data.items;
+      page.value = data.page;
+      total.value = data.total;
     } else if (tab.value === "grants") {
       if (grantKind.value === "policies" && security.value)
         await loadPolicies();
@@ -1026,6 +1028,7 @@ const grantFilters = ref<Record<string, string>>({});
       <table v-else-if="tab === 'attention'" class="flow-table">
         <thead>
           <tr>
+            <th>申请时间</th>
             <th>事项类型</th>
             <th>必要职责</th>
             <th>原办理人</th>
@@ -1035,6 +1038,7 @@ const grantFilters = ref<Record<string, string>>({});
         </thead>
         <tbody>
           <tr v-for="task in attention" :key="task.id">
+            <td>{{ dateTime(task.createdAt) }}</td>
             <td>{{ businessNames[task.businessType] }}</td>
             <td>{{ dutyNames[task.dutyCode] }}</td>
             <td>{{ task.assigneeName }}</td>
@@ -1046,7 +1050,7 @@ const grantFilters = ref<Record<string, string>>({});
             </td>
           </tr>
           <tr v-if="!attention.length">
-            <td colspan="5" class="flow-empty">
+            <td colspan="6" class="flow-empty">
               暂无需要回避或职责更替的当前节点
             </td>
           </tr>
@@ -1067,10 +1071,10 @@ const grantFilters = ref<Record<string, string>>({});
       </button>
       <div class="list-pagination">
         <span class="list-total">共 {{ total }} 条</span
-        ><template v-if="tab !== 'attention' && total > 20">
+        ><template v-if="total > 20">
           <button
             class="secondary"
-            :disabled="page <= 1"
+            :disabled="loading || page <= 1"
             @click="
               page--;
               load();
@@ -1080,7 +1084,7 @@ const grantFilters = ref<Record<string, string>>({});
           ><span>{{ page }} / {{ Math.ceil(total / 20) }}</span
           ><button
             class="secondary"
-            :disabled="page * 20 >= total"
+            :disabled="loading || page * 20 >= total"
             @click="
               page++;
               load();

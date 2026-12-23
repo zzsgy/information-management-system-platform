@@ -9,14 +9,20 @@ import java.util.*;
 @Service
 public class DirectoryService {
     /** 专项职责使用现有任职与授权版本。可配置动作仅限该职责所属业务。 */
-    private static final Map<String, List<String>> BUSINESS_DUTIES = Map.of(
-            "COMMUNITY_MANAGER", List.of("PLATFORM.COMMUNITY_MANAGE"),
-            "LIBRARY_MANAGER", List.of("PLATFORM.LIBRARY_MANAGE"),
-            "PRODUCTION_MANAGER", List.of("PLATFORM.PRODUCTION_VIEW","PLATFORM.PRODUCTION_SUBMIT","PLATFORM.PRODUCTION_MANAGE"),
-            "APPROVAL_OWN_MANAGER", List.of("PLATFORM.APPROVAL_MANAGE_OWN"),
-            "APPROVAL_ALL_MANAGER", List.of("PLATFORM.APPROVAL_MANAGE_ALL"),
-            "APPROVAL_DELETER", List.of("PLATFORM.APPROVAL_DELETE"),
-            "TRANSFER_MANAGER", List.of("PLATFORM.PERSONNEL_TRANSFER"));
+    private static final Map<String, List<String>> BUSINESS_DUTIES = Map.ofEntries(
+            Map.entry("COMMUNITY_MANAGER", List.of("PLATFORM.COMMUNITY_MANAGE")),
+            Map.entry("COMMUNITY_REVIEW", List.of("PLATFORM.COMMUNITY_REVIEW")),
+            Map.entry("COMMUNITY_SUGGESTIONS", List.of("PLATFORM.COMMUNITY_SUGGESTIONS")),
+            Map.entry("COMMUNITY_CONFIG", List.of("PLATFORM.COMMUNITY_CONFIG")),
+            Map.entry("LIBRARY_MANAGER", List.of("PLATFORM.LIBRARY_MANAGE")),
+            Map.entry("PRODUCTION_MANAGER", List.of("PLATFORM.PRODUCTION_VIEW","PLATFORM.PRODUCTION_SUBMIT","PLATFORM.PRODUCTION_MANAGE")),
+            Map.entry("PRODUCTION_BATCH", List.of("PLATFORM.PRODUCTION_VIEW","PLATFORM.PRODUCTION_BATCH")),
+            Map.entry("PRODUCTION_EQUIPMENT", List.of("PLATFORM.PRODUCTION_VIEW","PLATFORM.PRODUCTION_EQUIPMENT")),
+            Map.entry("APPROVAL_OWN_MANAGER", List.of("PLATFORM.APPROVAL_MANAGE_OWN")),
+            Map.entry("APPROVAL_ALL_MANAGER", List.of("PLATFORM.APPROVAL_MANAGE_ALL")),
+            Map.entry("APPROVAL_DELETER", List.of("PLATFORM.APPROVAL_DELETE")),
+            Map.entry("APPROVAL_REASSIGN", List.of("PLATFORM.APPROVAL_REASSIGN")),
+            Map.entry("TRANSFER_MANAGER", List.of("PLATFORM.PERSONNEL_TRANSFER")));
     /** 对外部门和权限字段白名单。 */
     public static final String DEPARTMENT_FIELDS = "id,code,name,parent_id,status,sort_order,row_version";
     /** 名片资料仅通过人员管理投影返回。 */
@@ -94,14 +100,29 @@ public class DirectoryService {
                                 Sql.view(row, "id,employee_no,name,department_id")));
     }
 
+    /** 预览和执行共用同一筛选范围。当前管理员和非待设密账号不参加批处理。 */
+    private String pendingPasswordScope(Actor actor, Map<String,String> filters, List<Object> args) {
+        StringBuilder where = userFilters(filters, args, true);
+        args.add(actor.userId());
+        return where + " AND status='ACTIVE' AND password_setup_required AND id<>?";
+    }
+
+    /** IT 复核跨页名单时仅返回工号、姓名和部门，按批处理顺序分页，不锁定账号。 */
+    Map<String,Object> pendingPasswordPreview(Actor actor, Map<String,String> query) {
+        Inputs.only(query, "keyword", "departmentId", "status", "email", "page", "pageSize");
+        List<Object> args = new ArrayList<>();
+        String where = pendingPasswordScope(actor, query, args);
+        var paging = new HashMap<>(query);
+        paging.put("sort", "id:asc");
+        return page("iam.user_account", where, args, paging, "id", row -> Sql.view(row,"employee_no,name,department_id"));
+    }
+
     /** 仅选中与列表筛选一致的在用待设密员工，锁定时由数据库重查账号状态。 */
     List<Map<String,Object>> pendingPasswordUsers(Actor actor, Map<String,String> filters) {
         Inputs.only(filters, "keyword", "departmentId", "status", "email");
         List<Object> args = new ArrayList<>();
-        StringBuilder where = userFilters(filters, args, true);
-        args.add(actor.userId());
+        String where = pendingPasswordScope(actor, filters, args);
         return db.rows("SELECT id,employee_no,company_email,auth_version FROM iam.user_account" + where
-                + " AND status='ACTIVE' AND password_setup_required AND id<>?"
                 + " ORDER BY id FOR UPDATE", args.toArray());
     }
 
@@ -113,7 +134,12 @@ public class DirectoryService {
             where.append(" AND department_id=?");
             args.add(Inputs.uuid(query.get("departmentId")));
         }
-        if (query.containsKey("status")) {
+        // ACTIVE 仍供人员选择器查询全部在职员工。人员管理将已设密和待设密按概览口径分开。
+        if (full && "READY".equals(query.get("status"))) {
+            where.append(" AND status='ACTIVE' AND NOT password_setup_required");
+        } else if (full && "PENDING".equals(query.get("status"))) {
+            where.append(" AND status='ACTIVE' AND password_setup_required");
+        } else if (query.containsKey("status")) {
             where.append(" AND status=?");
             args.add(Inputs.choice(query.get("status"), "ACTIVE", "DISABLED", "DEPARTED"));
         }
@@ -180,35 +206,30 @@ public class DirectoryService {
             """);
         var result = Sql.view(summary,"ready,pending,disabled,administrators,departments");
         result.put("attention", db.count("SELECT count(*) " + com.company.platform.workflow.WorkflowEngine.ATTENTION_FROM));
-        result.put("changes", db.rows("""
-            SELECT a.action,a.occurred_at,a.module,u.name AS operator_name
-            FROM ops.audit_event a LEFT JOIN iam.user_account u ON u.id=a.actor_id
-            WHERE a.record_kind='BUSINESS_EVENT' AND a.result='SUCCEEDED'
-              AND a.action IN ('ASSIGN_ROLES','ROLE_PERMISSIONS')
-            ORDER BY a.occurred_at DESC,a.id DESC LIMIT 5
-            """).stream().map(row -> Sql.view(row,"action,occurred_at,module,operator_name")).toList());
-        // 只统计已在非 IT 任职中配置的候选人，再按现有权限函数剔除拒绝、过期和未设密账号。
-        result.put("duties", db.rows("""
-            WITH candidates AS (
-                SELECT DISTINCT ur.user_id,p.code
-                FROM iam.user_role ur JOIN iam.role_permission rp ON rp.role_id=ur.role_id
-                JOIN iam.permission p ON p.id=rp.permission_id
-                WHERE ur.module='PLATFORM' AND ur.role_code<>'IT_ADMIN' AND ur.state='ACTIVE' AND rp.effect='ALLOW'
-                  AND NOT iam.system_administrator(ur.user_id)
-            )
-            SELECT p.code,p.name,count(c.user_id) AS holders
-            FROM iam.permission p LEFT JOIN candidates c ON c.code=p.code AND iam.action_enabled(c.user_id,c.code)
-              AND (p.code<>'PLATFORM.APPROVAL_DELETE' OR iam.action_enabled(c.user_id,'PLATFORM.APPROVAL_MANAGE_OWN')
-                   OR iam.action_enabled(c.user_id,'PLATFORM.APPROVAL_MANAGE_ALL'))
+        result.put("changes", AccessReview.history(this, actor, Map.of("pageSize","5")).get("items"));
+        result.put("duties", duties());
+        return result;
+    }
+
+    /** 分工不替代授权。只显示当前仍具备相应职责的主办和备份人员。 */
+    List<Map<String,Object>> duties() {
+        return db.rows("""
+            SELECT p.id,p.code,p.name,count(c.user_id) AS holders,
+                   max(u.name||' · '||u.employee_no) FILTER (WHERE c.user_id=d.principal) AS principal,
+                   max(u.name||' · '||u.employee_no) FILTER (WHERE c.user_id=d.alternate) AS alternate,
+                   max(u.id::text) FILTER (WHERE c.user_id=d.principal) AS principal_id,
+                   max(u.id::text) FILTER (WHERE c.user_id=d.alternate) AS alternate_id
+            FROM iam.permission p LEFT JOIN iam.duty_holder c ON c.code=p.code
+            LEFT JOIN iam.user_account u ON u.id=c.user_id LEFT JOIN iam.duty_contact d ON d.permission_id=p.id
             WHERE iam.it_management_action(p.code) AND p.code IN (
                 'PLATFORM.ANNOUNCEMENTS_MANAGE','PLATFORM.SITES_MANAGE','PLATFORM.FEEDBACK_MANAGE',
-                'PLATFORM.COMMUNITY_MANAGE','PLATFORM.LIBRARY_MANAGE','PLATFORM.EVIDENCE_RECORD',
-                'PLATFORM.PRODUCTION_VIEW','PLATFORM.PRODUCTION_SUBMIT','PLATFORM.PRODUCTION_MANAGE',
+                'PLATFORM.COMMUNITY_REVIEW','PLATFORM.COMMUNITY_SUGGESTIONS','PLATFORM.COMMUNITY_CONFIG',
+                'PLATFORM.LIBRARY_MANAGE','PLATFORM.EVIDENCE_RECORD','PLATFORM.APPROVAL_REASSIGN',
+                'PLATFORM.PRODUCTION_VIEW','PLATFORM.PRODUCTION_SUBMIT','PLATFORM.PRODUCTION_BATCH','PLATFORM.PRODUCTION_EQUIPMENT',
                 'PLATFORM.PRODUCTION_REGISTER','PLATFORM.PERSONNEL_TRANSFER','PLATFORM.APPROVAL_MANAGE_OWN',
                 'PLATFORM.APPROVAL_MANAGE_ALL','PLATFORM.APPROVAL_DELETE')
-            GROUP BY p.code,p.name ORDER BY holders,p.code
-            """).stream().map(row -> Sql.view(row,"code,name,holders")).toList());
-        return result;
+            GROUP BY p.id ORDER BY holders,p.code
+            """).stream().map(row -> Sql.view(row,"id,code,name,holders,principal,alternate,principal_id,alternate_id")).toList();
     }
 
     /** 仅展示当前身份动作，部门、目录、档案及流程实例仍由各业务服务按对象判定。 */
@@ -223,10 +244,21 @@ public class DirectoryService {
             names.put((String) permission.get("code"), permission.get("name"));
         names.put("ARCHIVE.IT_SHARED_BORROW", "IT 通用账号借阅");
         names.put("ARCHIVE.INITIAL_ADMIN_ASSIGN", "设立首位档案管理员");
+        if ("ACTIVE".equals(account.get("status")) && !Boolean.TRUE.equals(account.get("password_setup_required")))
+            names.keySet().stream().filter(code -> !code.equals("ARCHIVE.IT_SHARED_BORROW") && !code.equals("ARCHIVE.INITIAL_ADMIN_ASSIGN"))
+                    .forEach(code -> sources.putIfAbsent(code, List.of()));
         var actions = sources.entrySet().stream().map(entry -> {
             String code = entry.getKey();
+            String restriction = null;
+            if (resolved.actions().contains(code)) {
+                if (code.equals("PLATFORM.APPROVAL_DELETE") && !resolved.actions().contains("PLATFORM.APPROVAL_MANAGE_OWN")
+                        && !resolved.actions().contains("PLATFORM.APPROVAL_MANAGE_ALL"))
+                    restriction = "缺少本人或全部流程管理范围";
+                if (code.startsWith("PLATFORM.PRODUCTION_") && !resolved.actions().contains("PLATFORM.PRODUCTION_VIEW"))
+                    restriction = "缺少生产查看权限";
+            }
             return Sql.map("code", code, "name", names.get(code), "allowed", resolved.actions().contains(code),
-                    "sources", entry.getValue());
+                    "restriction", restriction, "sources", entry.getValue());
         }).toList();
         // 委托只汇总获准查看的管理上界，具体文件的个人授权及拒绝仍由现任负责人核对。
         var delegations = actor.actions().contains("DRIVE.ROLES_MANAGE") && resolved.actions().contains("DRIVE.ACCESS")
@@ -266,6 +298,7 @@ public class DirectoryService {
     /** 角色目录提供可分配职责，前端和服务端使用同一份动作边界。 */
     private Map<String,Object> roleView(Map<String,Object> row) {
         var role = Sql.view(row, IdentityService.ROLE_FIELDS);
+        role.put("sharedAccountAllowed", sharedAccountAllowed(row));
         if ("PLATFORM".equals(row.get("module")) && BUSINESS_DUTIES.containsKey(row.get("code")))
             role.put("dutyPermissions", BUSINESS_DUTIES.get(row.get("code")));
         if ("PLATFORM".equals(row.get("module"))) {
@@ -274,6 +307,12 @@ public class DirectoryService {
                 role.put("name",role.get("name").toString().replace("三会一课","组织生活").replace("党建简报","党务公开"));
         }
         return role;
+    }
+
+    /** 通用 IT 不能承担具名业务职责。表单禁用范围和写入校验共用此规则。 */
+    private boolean sharedAccountAllowed(Map<String,Object> role) {
+        return "PLATFORM".equals(role.get("module")) && Set.of("IT_ADMIN","MEMBER").contains(role.get("code"))
+                || "DRIVE".equals(role.get("module")) && "IT_ADMIN".equals(role.get("code"));
     }
 
     /** 查询角色详情时单独核验模块，防止通过 ID 跨模块读取配置。 */
@@ -319,12 +358,13 @@ public class DirectoryService {
         List<String> modules = managedModules(actor);
         if (modules.isEmpty())
             throw ApiFault.denied();
-        var user = db.required("SELECT auth_version FROM iam.user_account WHERE id=?", id);
+        var user = db.required("SELECT auth_version,it_shared_account FROM iam.user_account WHERE id=?", id);
         var roles = db.rows(
                 "SELECT r.* FROM iam.user_role ur JOIN iam.role r ON r.id=ur.role_id WHERE ur.user_id=? AND ur.state='ACTIVE' ORDER BY r.module,r.code",
                 id).stream().filter(r -> modules.contains(r.get("module")))
                 .map(r -> Sql.view(r, IdentityService.ROLE_FIELDS)).toList();
-        return Sql.map("userId", id, "roles", roles, "authVersion", user.get("auth_version"));
+        return Sql.map("userId", id, "roles", roles, "authVersion", user.get("auth_version"),
+                "itSharedAccount", user.get("it_shared_account"));
     }
 
     /** 初始密码使用工号，24小时内完成强制改密后才可进入业务。 */
@@ -520,7 +560,7 @@ public class DirectoryService {
         if (!user.get("status").equals("ACTIVE"))
             throw ApiFault.conflict("请先启用账号再配置角色");
         // 保留原 20 个任职的容量，另允许行政党建子项各选一档。
-        List<Map<String, Object>> inputs = Inputs.objects(body.get("roles"), 20 + OfficeArea.values().length);
+        List<Map<String, Object>> inputs = Inputs.objects(body.get("roles"), 13 + BUSINESS_DUTIES.size() + OfficeArea.values().length);
         Map<String, List<Map<String, Object>>> grouped = new LinkedHashMap<>();
         Set<UUID> seen = new HashSet<>();
         // PUT 替换操作者真正获准管理模块的任职；其他模块保留，空集合可撤销本域全部角色。
@@ -540,9 +580,7 @@ public class DirectoryService {
                     throw ApiFault.denied();
             } else
                 checkModule(ctx.actor(), module, false);
-            if (Boolean.TRUE.equals(user.get("it_shared_account"))
-                    && !(module.equals("PLATFORM") && Set.of("IT_ADMIN", "MEMBER").contains(role.get("code"))
-                    || module.equals("DRIVE") && "IT_ADMIN".equals(role.get("code"))))
+            if (Boolean.TRUE.equals(user.get("it_shared_account")) && !sharedAccountAllowed(role))
                 throw ApiFault.invalid("请使用具名人员账号承担业务角色");
             UUID department = Inputs.nullableUuid(input.get("departmentId"));
             if (role.get("code").equals("DEPARTMENT_ARCHIVIST") || role.get("code").equals("DEPARTMENT_MANAGER")) {
@@ -568,7 +606,7 @@ public class DirectoryService {
         Map<String, List<Map<String, Object>>> removals = new LinkedHashMap<>(), additions = new LinkedHashMap<>();
         // PUT携带完整选择；只增删真正变化的任职，保留未变身份的编号、任期和审批引用。
         for (var entry : grouped.entrySet()) {
-            var current = db.rows("SELECT * FROM iam.user_role WHERE user_id=? AND module=? AND state='ACTIVE'", id, entry.getKey());
+            var current = db.rows("SELECT ur.*,r.name FROM iam.user_role ur JOIN iam.role r ON r.id=ur.role_id WHERE ur.user_id=? AND ur.module=? AND ur.state='ACTIVE'", id, entry.getKey());
             var removed = current.stream().filter(old -> entry.getValue().stream().noneMatch(next -> sameRoleScope(old, next))).toList();
             var added = entry.getValue().stream().filter(next -> current.stream().noneMatch(old -> sameRoleScope(old, next))).toList();
             if (!removed.isEmpty() || !added.isEmpty()) {
@@ -583,7 +621,7 @@ public class DirectoryService {
                 && (additions.getOrDefault("PLATFORM", List.of()).stream().anyMatch(role -> "APPROVAL_DELETER".equals(role.get("code")))
                 || removals.getOrDefault("PLATFORM", List.of()).stream().anyMatch(role -> approvalScopes.contains(role.get("role_code")))))
             throw ApiFault.invalid("授予审批流程删除职责时，请同时选择管理本人流程或管理全部流程");
-        optionalRoleText(body, "reason", 1000);
+        String reason = optionalRoleText(body, "reason", 1000);
         String approval = optionalRoleText(body, "approvalRef", 256);
         if (removals.isEmpty())
             return Commands.result(ctx, id, ((Number) user.get("row_version")).intValue());
@@ -600,7 +638,13 @@ public class DirectoryService {
                         "INSERT INTO iam.user_role(id,user_id,role_id,department_id,valid_from,assigned_by,approval_ref,module,role_code) VALUES(?,?,?,?,CURRENT_TIMESTAMP,?,?,?,?)",
                         UUID.randomUUID(), id, role.get("id"), role.get("assignment_department"), ctx.actor().userId(),
                         approval, module, role.get("code"));
-            audit.event(ctx.actor().userId(), module, "USER", id, "ASSIGN_ROLES", "SUCCEEDED", ctx.request());
+            UUID event = audit.event(ctx.actor().userId(), module, "USER", id, "ASSIGN_ROLES", "SUCCEEDED", ctx.request());
+            var changes = new ArrayList<Map<String,Object>>();
+            for (var old : removals.get(module))
+                changes.add(Sql.map("name",old.get("name"),"code",old.get("role_code"),"before","在任","after","已收回"));
+            for (var added : additions.get(module))
+                changes.add(Sql.map("name",added.get("name"),"code",added.get("code"),"before","未分配","after","在任"));
+            saveChange(event, user.get("name")+"（"+user.get("employee_no")+"）", changes, reason);
         }
         db.update("UPDATE iam.user_account SET row_version=row_version+1,updated_at=CURRENT_TIMESTAMP WHERE id=?", id);
         identity.invalidate(id, "ROLE_CHANGE", ctx.operation());
@@ -612,7 +656,13 @@ public class DirectoryService {
         return current.get("role_id").equals(selected.get("id")) && Objects.equals(current.get("department_id"), selected.get("assignment_department"));
     }
 
-    /** 兼容旧页面提交的选填说明；当前角色管理不再要求手填依据或原因。 */
+    /** 只存实际改变的任职和授权结果，不记录口令、凭据或原始请求。 */
+    private void saveChange(UUID event, String name, List<Map<String,Object>> changes, String reason) {
+        db.update("INSERT INTO iam.authorization_change(event_id,target_name,changes,reason) VALUES(?,?,?::jsonb,?)",
+                event,name,Crypto.json(changes),reason);
+    }
+
+    /** 兼容旧页面提交的选填说明。 */
     private String optionalRoleText(Map<String, Object> body, String field, int maximum) {
         Object value = body.get(field);
         if (value == null || value instanceof String text && text.isBlank()) return null;
@@ -622,7 +672,7 @@ public class DirectoryService {
     /** 平台 IT 配置各模块的权限，平台 IT 自身的权限由系统固定。 */
     public Map<String, Object> rolePermissions(Commands.Context ctx, UUID id, Map<String, Object> body) {
         Inputs.only(body, "permissions", "changeReason", "approvalRef");
-        optionalRoleText(body, "changeReason", 1000);
+        String reason = optionalRoleText(body, "changeReason", 1000);
         optionalRoleText(body, "approvalRef", 256);
         var role = db.required("SELECT * FROM iam.role WHERE id=? FOR UPDATE", id);
         checkModule(ctx.actor(), (String) role.get("module"), false);
@@ -654,6 +704,7 @@ public class DirectoryService {
                 throw ApiFault.invalid("本批管理权限仅支持固定 COMPANY 范围");
             Inputs.choice(input.get("effect"), "ALLOW", "DENY");
         }
+        var before = db.rows("SELECT permission_id,effect FROM iam.role_permission WHERE role_id=?",id);
         if (duty == null) {
             db.update("DELETE FROM iam.role_permission WHERE role_id=?", id);
         } else {
@@ -670,8 +721,18 @@ public class DirectoryService {
         for (var user : db.rows("SELECT user_id FROM iam.user_role WHERE role_id=? AND state='ACTIVE' ORDER BY user_id",
                 id))
             identity.invalidate((UUID) user.get("user_id"), "ROLE_PERMISSION_CHANGE", UUID.randomUUID());
-        audit.event(ctx.actor().userId(), (String) role.get("module"), "ROLE", id, "ROLE_PERMISSIONS", "SUCCEEDED",
+        UUID event = audit.event(ctx.actor().userId(), (String) role.get("module"), "ROLE", id, "ROLE_PERMISSIONS", "SUCCEEDED",
                 ctx.request());
+        // 以实际写入结果比较，保留的历史动作不记作撤销。
+        var changes = db.rows("""
+            WITH old AS (SELECT * FROM jsonb_to_recordset(?::jsonb) AS previous(permission_id uuid,effect text)),
+                 current_grants AS (SELECT permission_id,effect FROM iam.role_permission WHERE role_id=?)
+            SELECT p.code,p.name,old.effect AS before,g.effect AS after
+            FROM old FULL JOIN current_grants g USING(permission_id)
+            JOIN iam.permission p ON p.id=coalesce(old.permission_id,g.permission_id)
+            WHERE old.effect IS DISTINCT FROM g.effect ORDER BY p.code
+            """,Crypto.json(before),id);
+        saveChange(event, (String)role.get("name"), changes, reason);
         return Sql.map("objectId", id, "state", "SUCCEEDED", "operationId", ctx.operation(), "rowVersion",
                 ((Number) role.get("row_version")).intValue() + 1);
     }

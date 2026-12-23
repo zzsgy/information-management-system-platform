@@ -20,6 +20,39 @@ import static org.junit.jupiter.api.Assertions.*;
  properties={"spring.config.name=platform","server.ssl.enabled=false","platform.file-worker.enabled=false"})
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class EvidenceContinuityIntegrationTest {
+    @Autowired PendingHandover pending;
+    @Autowired EmployeeDeparture departures;
+
+    /** 离职直接撤权后，原草稿只能转给具备范围的经办人，原创建人不变。 */
+    @Test void departedArchivistDraftRequiresQualifiedTakeover() {
+        UUID record=paperRecord(paperBox(b,"PAPER"),1);
+        var draft=change(record,Sql.map("title","接管前保留的更正草稿"),"CORRECTION");
+        UUID id=(UUID)draft.get("id"), former=archivistB.userId();
+        int version=((Number)draft.get("rowVersion")).intValue();
+        var body=Sql.map("fromUserId",former,"toUserId",supervisor.userId(),"reason","离职后补充接管");
+        var transfer=context(supervisor,"ARCHIVE_REVISION",id,"TAKE_OVER_CATALOG_DRAFT",version);
+        assertThrows(ApiFault.class,()->pending.transfer(transfer,true,id,body));
+        var impact=(Map<?,?>)departures.preview(admin,former).get("impact");
+        assertEquals(1L,impact.get("catalogDrafts"));
+        assertEquals(1L,impact.get("archivistRoles"));
+        int userVersion=((Number)directory.user(former).get("rowVersion")).intValue();
+        departures.depart(context(admin,"USER",former,"EMPLOYEE_DEPARTURE",userVersion),former,Sql.map("reason","离职实测"));
+        var filter=Map.of("userId",former.toString());
+        assertThrows(ApiFault.class,()->pending.list(admin,true,filter));
+        assertEquals(1L,pending.list(supervisor,true,filter).get("total"));
+        body.put("toUserId",archivistA.userId());
+        assertThrows(ApiFault.class,()->pending.transfer(transfer,true,id,body));
+        assertNull(db.required("SELECT managed_by FROM archive.catalog_change WHERE id=?",id).get("managed_by"));
+        body.put("toUserId",supervisor.userId());
+        pending.transfer(transfer,true,id,body);
+        assertEquals(0L,pending.list(supervisor,true,filter).get("total"));
+        assertEquals(1L,pending.list(supervisor,true,Map.of("userId",former.toString(),"scope","history")).get("total"));
+        assertEquals(former,db.required("SELECT created_by FROM archive.catalog_change WHERE id=?",id).get("created_by"));
+        maintenance.cancel(context(supervisor,"ARCHIVE_REVISION",id,"CANCEL_CATALOG_CHANGE",version+1),
+                id,Sql.map("reason","接手后撤回"));
+        assertEquals("WITHDRAWN",db.required("SELECT state FROM archive.catalog_change WHERE id=?",id).get("state"));
+    }
+
     /** 本批凭据和人员连续性采用实际事务服务。 */
     @Autowired WorkflowEvidence consent; @Autowired PersonnelContinuity continuity;
     @Autowired PhysicalLoans loans;

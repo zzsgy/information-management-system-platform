@@ -95,6 +95,32 @@ public class ApiController {
     @GetMapping("/admin/roles/{id}") public Map<String,Object> role(@PathVariable String id,HttpServletRequest r) { return ok(directory.role(actor(r),Inputs.uuid(id)),r); }
     /** 仅具备角色管理的平台主管可按账号 UUID 查询当前动作来源。越权拒绝，账号不存在返回未找到，不切换员工会话。 */
     @GetMapping("/admin/users/{id}/effective-permissions") public Map<String,Object> effectivePermissions(@PathVariable String id,HttpServletRequest r) { return ok(directory.effectivePermissions(actor(r),Inputs.uuid(id)),r); }
+    /** 按当前可管理模块回查人员和模板授权，仅返回成功变更。 */
+    @GetMapping("/admin/grant-history")
+    public Map<String,Object> grants(@RequestParam Map<String,String> query,HttpServletRequest r) {
+        return ok(AccessReview.history(directory,actor(r),query),r);
+    }
+    /** 角色管理人员查看模板影响名单或有效职责名单，按工号分页。 */
+    @GetMapping("/admin/holders")
+    public Map<String,Object> holders(@RequestParam Map<String,String> query,HttpServletRequest r) {
+        return ok(AccessReview.holders(directory,actor(r),query),r);
+    }
+    /** 分工仅限具备人员与授权管理权的 IT。未获得有效职责的员工不能被指定为联系人。 */
+    @PutMapping("/admin/duties/{id}/contacts")
+    public Map<String,Object> contacts(@PathVariable String id,@RequestBody Map<String,Object> body,HttpServletRequest r) {
+        var ctx=context(r);
+        UUID permission=Inputs.uuid(id);
+        return ok(commands.run(ctx,body,"COLLECTION",permission,"SET_DUTY_CONTACTS",()->{
+            directory.checkModule(ctx.actor(),"PLATFORM",false);
+            ctx.actor().require("PLATFORM.USERS_MANAGE");
+        },()->AccessReview.setContacts(db,directory,permission,ctx.actor().userId(),body),
+                key->Sql.map("objectId",key,"state","SUCCEEDED")),r);
+    }
+    /** 平台和公盘授权管理员在本人可见的范围内查找文件或目录，指定对象后核对权限。 */
+    @GetMapping("/admin/drive-diagnosis")
+    public Map<String,Object> diagnosis(@RequestParam Map<String,String> query,HttpServletRequest r) {
+        return ok(DriveDiagnosis.query(db,directory,actor(r),query),r);
+    }
     /** API-IAM-024：改角色权限需再验证和配置版本；使全部关联账号原会话失效。 */
     @PutMapping("/admin/roles/{id}/permissions")
     public Map<String,Object> rolePermissions(@PathVariable String id,@RequestBody Map<String,Object> body,HttpServletRequest r) {
@@ -120,9 +146,11 @@ public class ApiController {
         if(actor.actions().contains("ARCHIVE.ACCESS")) {apps.add(Sql.map("code","ARCHIVE","name","档案中心","entry","#/archive","canManage",actor.actions().contains("ARCHIVE.CATALOG_MANAGE")));apps.add(Sql.map("code","WORKFLOW","name","流程中心","entry","#/workflow","canManage",false));}
         apps.add(Sql.map("code","MEETINGS","name","会议预约","entry","#/meetings","canManage",false));
         // 所有已完成账号设置的员工都可进入同事圈，审核入口单独鉴权。
-        apps.add(Sql.map("code","COMMUNITY","name","百林社区 · 同事圈","entry","#/community","canManage",actor.actions().contains("PLATFORM.COMMUNITY_MANAGE")));
+        boolean communityWork = actor.actions().contains("PLATFORM.COMMUNITY_REVIEW") || actor.actions().contains("PLATFORM.COMMUNITY_SUGGESTIONS");
+        boolean communityAdmin = communityWork || actor.actions().contains("PLATFORM.COMMUNITY_CONFIG");
+        apps.add(Sql.map("code","COMMUNITY","name","百林社区 · 同事圈","entry","#/community","canManage",communityAdmin));
         if(actor.actions().contains("PLATFORM.LIBRARY_MANAGE")) apps.add(Sql.map("code","LIBRARY_ADMIN","name","技术文库管理","entry","#/library-admin","canManage",true));
-        if(actor.actions().contains("PLATFORM.COMMUNITY_MANAGE")) apps.add(Sql.map("code","COMMUNITY_ADMIN","name","社区管理","entry","#/community-admin","canManage",true));
+        if(communityAdmin) apps.add(Sql.map("code","COMMUNITY_ADMIN","name","社区管理","entry",communityWork ? "#/community-admin" : "#/community-admin?view=settings","canManage",true));
         if(actor.actions().contains("PLATFORM.USERS_MANAGE")) apps.add(Sql.map("code","PEOPLE","name","组织与人员","entry","#/people","canManage",true));
         if(!directory.managedModules(actor).isEmpty()) apps.add(Sql.map("code","ROLES","name","角色与权限","entry","#/roles","canManage",true));
         if(actor.systemAdministrator()) apps.add(Sql.map("code","AUDIT","name","操作记录","entry","#/audit","canManage",true));

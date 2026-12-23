@@ -3,6 +3,8 @@ import { officeRoles } from "./office";
 import Icon from "../preview/PlatformIcon.vue";
 import { computed, inject, onMounted, ref } from "vue";
 import RoleAssignment from "./RoleAssignment.vue";
+import HolderList from "./HolderList.vue";
+import { canDiagnoseDrive } from "./roleAccess";
 import { availableModules, systemAdministrator } from "./roleAccess";
 import {
   api,
@@ -26,13 +28,14 @@ const askPassword =
     inject<(title: string) => Promise<string | null>>("askPassword")!,
   inform = inject<(message: string) => void>("inform")!;
 const saving = ref(false);
-const assigning = ref(view === "assign");
+const targetId = routeParams.get("userId");
+const assigning = ref(view === "assign" && !targetId);
 /** 仅按姓名、工号检索在用账号，详情使用后台即时结算的动作及其来源。 */
 type Recipient = Pick<User, "id" | "name" | "employeeNo" | "departmentId">;
 interface EffectivePermissions {
   user: Recipient & Pick<User, "passwordSetupRequired" | "itSharedAccount" | "status">;
   roles: Role[];
-  actions: { code: string; name: string; sources: string[]; allowed: boolean }[];
+  actions: { code: string; name: string; sources: string[]; allowed: boolean; restriction: string | null }[];
   driveDelegations: { action: string; total: number }[];
 }
 /** 各项委托的目录数量只描述管理范围，不代表逐文件的实际权限。 */
@@ -44,15 +47,20 @@ const employeeQuery = ref("");
 const employees = ref<Page<{ selector: Recipient }> | null>(null);
 const effective = ref<EffectivePermissions | null>(null);
 const actionQuery = ref("");
-const resultFilter = ref("all");
+const resultFilter = ref("configured");
 const moduleFilter = ref("");
 /** 结果筛选项中的数量以当前模块和关键词匹配到的动作为准。 */
 const matchedActions = computed(() => effective.value?.actions.filter(action =>
   (!moduleFilter.value || action.code.startsWith(moduleFilter.value + ".")) &&
   matches(action, actionQuery.value)) ?? []);
+function outcome(action: EffectivePermissions["actions"][number]) {
+  if (action.restriction) return "restricted";
+  if (action.allowed) return "allowed";
+  return action.sources.length ? "denied" : "missing";
+}
+const labels = { allowed: "已生效", restricted: "缺少前置权限", denied: "未生效", missing: "未分配" };
 const effectiveActions = computed(() => matchedActions.value.filter(action =>
-  resultFilter.value === "all" || action.allowed === (resultFilter.value === "allowed")));
-const allowedCount = computed(() => matchedActions.value.filter(action => action.allowed).length);
+  resultFilter.value === "all" || (resultFilter.value === "configured" && action.sources.length > 0) || outcome(action) === resultFilter.value));
 
 /** 同名员工由操作人按工号选择。仅一个匹配项时直接加载该员工。 */
 async function searchEmployees(page = 1) {
@@ -79,7 +87,7 @@ async function inspectEmployee(id: string) {
   error.value = "";
   actionQuery.value = "";
   moduleFilter.value = "";
-  resultFilter.value = "all";
+  resultFilter.value = "configured";
   try {
     effective.value = await api<EffectivePermissions>(`/admin/users/${id}/effective-permissions`);
   } catch (failure) {
@@ -109,6 +117,8 @@ const permissionDialog = ref<HTMLDialogElement | null>(null),
 const inheritedActions = ref<Permission[]>([]);
 /** 打开时保存原值，只有明确进入编辑模式且有差异时才提交。 */
 const holderCount = ref(0);
+const showHolders = ref(false);
+const changeReason = ref("");
 const editingTemplate = ref(false);
 const originalEffects = ref<Record<string, string>>({});
 const changedPermissions = computed(() => permissions.value.filter(item =>
@@ -134,6 +144,8 @@ const canEditRole = computed(
 );
 /** 平台 IT 的固定管理权限单独展示。 */
 async function inspectRole(role: Role) {
+  showHolders.value = false;
+  changeReason.value = "";
   editingTemplate.value = false;
   permissionError.value = "";
   editingRole.value = role;
@@ -177,6 +189,7 @@ async function savePermissions() {
     );
     if (password === null) return;
     const body = {
+      changeReason: changeReason.value.trim(),
       permissions: permissions.value
         .filter((permission) => effects.value[permission.id])
         .map((permission) => ({
@@ -231,8 +244,14 @@ function reloadAfterAssignment(employeeId: string) {
     ? selectedModule.value : availableModules.value[0]?.code ?? "PLATFORM");
 }
 /** 从档案开通指引进入时定位档案域；参数不能打开本人无权管理的模块。 */
-onMounted(() => {
-  if (personal) return;
+onMounted(async () => {
+  if (personal) {
+    if (targetId) {
+      await inspectEmployee(targetId);
+      assigning.value = view === "assign" && effective.value?.user.status === "ACTIVE";
+    }
+    return;
+  }
   const requested = routeParams.get("module");
   void load(
     availableModules.value.find((module) => module.code === requested)?.code ??
@@ -247,7 +266,7 @@ onMounted(() => {
       <h1>{{ view === "assign" ? "人员授权" : "有效权限查询" }}</h1>
       <p>按姓名或工号查找在用账号，核对当前任职、动作来源与限制。分配角色只影响所选员工。</p>
     </div>
-    <button class="primary" :disabled="loading" @click="assigning = true">{{ effective ? "调整此人角色" : "分配人员角色" }}</button>
+    <button class="primary" :disabled="loading || (!!effective && effective.user.status !== 'ACTIVE')" @click="assigning = true">{{ effective ? "调整此人角色" : "分配人员角色" }}</button>
   </section>
   <section v-if="personal" class="panel management-panel">
     <div class="role-directory">
@@ -275,6 +294,10 @@ onMounted(() => {
       <p v-else-if="loading" class="muted" role="status">正在查询…</p>
       <div v-else-if="effective" class="effective-permissions">
         <h2>{{ effective.user.name }} · {{ effective.user.employeeNo }}{{ effective.user.itSharedAccount ? "（IT 通用账号）" : "" }}</h2>
+        <div class="employee-results">
+          <a class="text-button" :href="'#/grant-history?userId=' + effective.user.id">此人授权变更</a>
+          <a v-if="canDiagnoseDrive && effective.user.status === 'ACTIVE'" class="text-button" :href="'#/diagnosis?userId=' + effective.user.id">诊断公盘权限</a>
+        </div>
         <p v-if="effective.user.status !== 'ACTIVE'" class="info-note">账号已停用，当前无可用动作。</p>
         <p v-else-if="effective.user.passwordSetupRequired" class="info-note">该员工尚未完成首次设密。完成设密后，已分配的角色才可用于业务操作。</p>
         <template v-else>
@@ -300,17 +323,17 @@ onMounted(() => {
               <option value="ARCHIVE">档案</option>
             </select>
             <select v-model="resultFilter" aria-label="按权限结果筛选">
+              <option value="configured">已配置（{{ matchedActions.filter(item => item.sources.length).length }}）</option>
               <option value="all">全部动作（{{ matchedActions.length }}）</option>
-              <option value="allowed">已生效（{{ allowedCount }}）</option>
-              <option value="denied">未生效（{{ matchedActions.length - allowedCount }}）</option>
+              <option v-for="(label, key) in labels" :key="key" :value="key">{{ label }}（{{ matchedActions.filter(item => outcome(item) === key).length }}）</option>
             </select>
           </div>
           <div v-if="effectiveActions.length" class="action-list">
             <div class="action-row action-header"><span>动作名称与编码</span><span>结果</span><span>权限来源</span></div>
             <div v-for="action in effectiveActions" :key="action.code" class="action-row">
               <span>{{ action.name }}<small class="muted">{{ action.code }}</small></span>
-              <strong :class="{ denied: !action.allowed }">{{ action.allowed ? "已生效" : "未生效" }}</strong>
-              <span>{{ action.sources.join("、") }}</span>
+              <strong :class="{ denied: !action.allowed || action.restriction }">{{ labels[outcome(action)] }}</strong>
+              <span>{{ action.sources.join("、") || "无授权来源" }}<small v-if="action.restriction">{{ action.restriction }}</small></span>
             </div>
           </div>
           <p v-else class="muted" role="status">{{ effective.actions.length ? "没有匹配的权限" : "当前没有已配置的身份动作。" }}</p>
@@ -398,6 +421,8 @@ onMounted(() => {
       </header>
       <div class="flow-dialog-body">
         <p class="template-impact">当前有 <strong>{{ holderCount }}</strong> 个在任账号使用此模板。<template v-if="canEditRole">修改后，这些账号需要重新登录。</template></p>
+        <button v-if="holderCount" type="button" class="text-button" :aria-expanded="showHolders" @click="showHolders = !showHolders">{{ showHolders ? "收起人员名单" : "查看受影响人员" }}</button>
+        <HolderList v-if="showHolders && editingRole" :role-id="editingRole.id" />
         <p
           v-if="
             editingRole?.module === 'PLATFORM' &&
@@ -445,6 +470,7 @@ onMounted(() => {
           此角色另有历史配置，本次仅编辑上方专项职责。历史配置：
           {{ inheritedActions.map(item => item.name + (effects[item.id] === 'DENY' ? '（拒绝）' : '（允许）')).join('、') }}
         </p>
+        <label v-if="editingTemplate">变更原因（选填）<input v-model="changeReason" maxlength="1000" :disabled="saving" /></label>
         <p v-if="permissionError" class="form-error" role="alert">
           {{ permissionError }}
         </p>

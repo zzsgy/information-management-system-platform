@@ -376,6 +376,23 @@ class EmployeeProfileIntegrationTest {
         }
         var filters=Map.of("keyword",keyword,"departmentId",admin.user().get("departmentId").toString(),"email",emailFilter);
         assertEquals(20,((List<?>)directory.users(admin,filters).get("items")).size());
+        var criteria = new HashMap<>(filters);
+        criteria.put("status","READY");
+        assertEquals(1L,directory.users(admin,criteria).get("total"));
+        criteria.put("status","PENDING");
+        assertEquals(21L,directory.users(admin,criteria).get("total"));
+        var preview = new org.springframework.mock.web.MockHttpServletRequest("GET","/api/v1/admin/users/pending-password-reset");
+        preview.setAttribute(HttpBoundary.REQUEST,UUID.randomUUID());
+        preview.setAttribute(HttpBoundary.ACTOR,normal);
+        assertEquals(403,assertThrows(ApiFault.class,()->accounts.previewPending(criteria,preview)).status);
+        preview.setAttribute(HttpBoundary.ACTOR,admin);
+        criteria.put("page","2");
+        var lastPage = (Map<?,?>)accounts.previewPending(criteria,preview).get("data");
+        assertEquals(21L,lastPage.get("total"));
+        var lastUsers = (List<?>)lastPage.get("items");
+        assertEquals(1,lastUsers.size());
+        assertEquals(Set.of("name","employeeNo","departmentId"),((Map<?,?>)lastUsers.getFirst()).keySet());
+        assertEquals(oldPending.sessionId(),identity.background(oldPending.sessionId()).sessionId());
         var incorrect=batchPasswordRequest(credentialContext("COLLECTION",ApiController.COLLECTION,"CREATE_USER",null),admin);
         assertEquals(403,assertThrows(ApiFault.class,()->accounts.resetPending(filters,incorrect)).status);
         var ctx=credentialContext("COLLECTION",ApiController.COLLECTION,AccountRecovery.RESET_PENDING_PASSWORDS,null);

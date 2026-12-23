@@ -136,6 +136,7 @@ export interface ProductionDetail extends ProductionBatch {
 export interface ProductionOverview {
   canRegister?:boolean; versions?:ProductionRoute[];
   /** 可维护批次、进度和报警。 */ canManage: boolean;
+  /** 单独持有设备维护职责时，仍然不能管理批次或查看其原件。 */ canManageEquipment: boolean;
   /** 可提交节点单据。 */ canSubmit: boolean;
   /** 可用生产路线。 */ routes: ProductionRoute[];
   /** 可查看的批次。 */ batches: ProductionBatch[];

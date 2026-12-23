@@ -6,6 +6,26 @@ function menu(route: string, actions: string[], it = false, shared = false, arch
 }
 
 describe("工作台与管理入口按实际职责分区", () => {
+  it("社区审核、建议办理和配置只开放各自入口，直接访问配置同样受限", () => {
+    const config = "community-admin?view=settings";
+    for (const [action, label] of [["REVIEW","内容审核"],["SUGGESTIONS","建议办理"]] as const) {
+      const permission = ["PLATFORM.COMMUNITY_" + action];
+      expect(menu("community-admin", permission).groups[0]?.items.map(item => item.name)).toEqual(["社区动态",label]);
+      expect(menu(config, permission).page).toBe("home");
+    }
+    expect(menu(config, ["PLATFORM.COMMUNITY_CONFIG"]).active).toBe(config);
+    expect(menu("community-admin", ["PLATFORM.COMMUNITY_CONFIG"]).page).toBe("home");
+  });
+  it("批次人员不能维护设备，设备人员不能建批，两项均需生产查看", () => {
+    const route = "production/admin?view=equipment";
+    const equipment = ["PLATFORM.PRODUCTION_VIEW", "PLATFORM.PRODUCTION_EQUIPMENT"];
+    const batches = ["PLATFORM.PRODUCTION_VIEW", "PLATFORM.PRODUCTION_BATCH"];
+    expect(menu(route, equipment).active).toBe(route);
+    expect(menu("production/admin", equipment).page).toBe("home");
+    expect(menu(route, batches).page).toBe("home");
+    expect(menu("production/admin", batches).active).toBe("production/admin");
+    expect(menu(route, ["PLATFORM.PRODUCTION_EQUIPMENT"]).page).toBe("home");
+  });
   it("普通员工和文库审核员不能通过旧入口进入设置或运维", () => {
     for (const actions of [[], ["PLATFORM.LIBRARY_MANAGE"]]) {
       for (const route of ["management", "system-settings", "operations-console", "roles?view=assign", "community-admin"]) {

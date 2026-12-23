@@ -16,10 +16,12 @@ public class Audit {
         return db.one("SELECT e.request_digest,e.operation_result::text FROM ops.audit_identity k JOIN ops.audit_event e ON e.id=k.id AND e.occurred_at=k.occurred_at WHERE k.actor_id=? AND k.operation_key=? AND k.operation_key IS NOT NULL AND e.record_kind='IDEMPOTENCY_RECEIPT'",actor,key);
     }
     /** 不保存请求正文或凭据，只记录对象、动作、实际结果和追踪号。 */
-    public void event(UUID actor, String module, String type, UUID target, String action, String result, UUID request) {
+    public UUID event(UUID actor, String module, String type, UUID target, String action, String result, UUID request) {
+        UUID id=UUID.randomUUID();
         // 入库时点使用真实时钟；事务开始时间会让本次查询结束后追加的审计混入旧票据。
         try { db.update("INSERT INTO ops.audit_event(id,event_id,occurred_at,actor_id,module,resource_type,resource_id,action,result,request_id,record_kind,severity,ingested_at) VALUES(?,?,CURRENT_TIMESTAMP,?,?,?,?,?,?,?,'BUSINESS_EVENT',?,clock_timestamp())",
-            UUID.randomUUID(),UUID.randomUUID(),actor,module,type,target,action,result,request,"DENIED".equals(result)?"WARN":Set.of("FAILED","MANUAL").contains(result)?"ERROR":"INFO");
+            id,UUID.randomUUID(),actor,module,type,target,action,result,request,"DENIED".equals(result)?"WARN":Set.of("FAILED","MANUAL").contains(result)?"ERROR":"INFO");
+            return id;
         } catch(org.springframework.dao.DataAccessException failure) { throw SystemFailure.AUDIT_WRITE_FAILED.fault(failure); }
     }
     /** 拒绝事件使用独立事务，避免业务回滚抹掉越权与失败证据。 */

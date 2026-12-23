@@ -25,7 +25,7 @@ interface AuditRow {
 }
 const kind = ref("BUSINESS"),
   employee = ref(""),
-  requestId = ref(""),
+  requestId = ref(portalParams().get("requestId") ?? ""),
   queryId = ref(""),
   exporting = ref(false),
   loadedFilter = ref("");
@@ -41,9 +41,10 @@ const rows = ref<AuditRow[]>([]),
   result = ref("");
 /** 本页默认最近七天，显式限定查询时间避免全历史无界扫描。 */
 const defaultRange = recentDateRange(7);
-const from = ref(defaultRange.from),
-  to = ref(defaultRange.to);
-const module = ref("PLATFORM");
+const linkedDate = portalParams().get("day");
+const from = ref(linkedDate || defaultRange.from),
+  to = ref(linkedDate || defaultRange.to);
+const module = ref(["DRIVE", "ARCHIVE"].find(code => portalParams().get("module") === code && can(code + ".AUDIT_READ")) ?? "PLATFORM");
 let version = 0;
 /** 只保存服务端游标，返回上一页仍使用同一查询截点，不保存业务记录副本。 */
 const cursors = ref<string[]>([]),

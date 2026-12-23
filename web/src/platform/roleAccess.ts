@@ -13,6 +13,8 @@ export const archiveSuperAdministrator = computed(() =>
   !!profile.value?.roles.some(role => role.module === "ARCHIVE" && role.code === "SUPER_ADMIN"),
 );
 export const canAssignRoles = computed(() => systemAdministrator.value && can("PLATFORM.ROLES_MANAGE"));
+/** 入口与公盘诊断接口一致，对象可见性由公盘继续核验。 */
+export const canDiagnoseDrive = computed(() => canAssignRoles.value && can("DRIVE.ROLES_MANAGE") && can("DRIVE.ACCESS"));
 
 const modules = [
   { code: "PLATFORM", name: "平台" },

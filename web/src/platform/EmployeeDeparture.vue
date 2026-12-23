@@ -3,6 +3,7 @@ import { computed, inject, onMounted, ref } from "vue";
 import { api, dateTime, mutate, query } from "./api";
 import EmptyState from "./EmptyState.vue";
 import MeetingPeoplePicker from "./MeetingPeoplePicker.vue";
+import DepartureHandoverNotice from "./DepartureHandoverNotice.vue";
 import type { MeetingPerson } from "./meeting";
 
 /** 具名员工候选及服务端返回的当前行版本。 */
@@ -18,10 +19,11 @@ interface ArchiveSummary {
   reason: string;
 }
 interface Archive extends ArchiveSummary {
+  userId: string;
   impact: Record<string, number>;
   /** 同一笔借阅的每位审批人对应一条跟进记录。 */
   paperFollowupCount: number;
-  remainingWork: { openMeetings: number; assignedTodos: number };
+  remainingWork: Record<string, number>;
   handovers: { workType: "MEETING" | "TODO_CREATOR" | "TODO_ASSIGNEE"; successorName: string; employeeNo: string; count: number }[];
   recordCounts: { recordType: string; count: number }[];
 }
@@ -55,11 +57,13 @@ const needsSuccessor = computed(() => !!(preview.value?.impact.openMeetings || p
 const busy = ref(false);
 const error = ref("");
 const pendingHandover = computed(() => preview.value &&
-  (preview.value.impact.pendingApprovals || preview.value.impact.outstandingLoans || preview.value.impact.openTodos || preview.value.impact.reservedLoans));
+  (preview.value.impact.outstandingLoans || preview.value.impact.reservedLoans));
 
 const impactLabels: Record<string, string> = {
   roles: "角色任职", personalPermissions: "个人权限", archiveGrants: "档案授权",
-  driveGrants: "公盘授权", duties: "部门及公司职责", pendingApprovals: "待接手的审批节点",
+  driveGrants: "公盘授权", duties: "部门及公司职责", pendingApprovals: "档案审批节点",
+  currentApprovals: "通用审批 · 当前", laterApprovals: "通用审批 · 后续", approvalTemplates: "关联审批模板",
+  archivistRoles: "部门档案员任职", catalogDrafts: "档案更正草稿",
   outstandingLoans: "未归还的纸质档案", openTodos: "未办结的个人待办", reservedLoans: "已批准未取件", openMeetings: "待交接会议", assignedTodos: "待交接分派事项",
 };
 const handoverLabels = { MEETING: "会议", TODO_CREATOR: "待办确认", TODO_ASSIGNEE: "待办执行" };
@@ -303,8 +307,10 @@ onMounted(() => void loadList());
           <dl class="impact-grid">
             <div v-for="(label, key) in impactLabels" :key="key"><dt>{{ label }}</dt><dd>{{ preview.impact[key] ?? 0 }}</dd></div>
           </dl>
+          <DepartureHandoverNotice :work="preview.impact" :user-id="preview.user.id" />
           <p v-if="pendingHandover" class="departure-note">已取件的原件会通知原审批人跟进。已批准未取件的占用和未归还原件均由所属部门档案员登记，实收复核后解除占用。</p>
           <div v-if="needsSuccessor">
+            <p class="muted">以下接手人只负责会议与分派待办。审批和档案请分别办理交接。</p>
             <MeetingPeoplePicker :departments="[]" :excluded="[preview.user.id]" label="选择工作接手人" @select="successor = $event" />
             <p v-if="successor">{{ successor.name }} · {{ successor.employeeNo }}</p>
           </div>
@@ -318,6 +324,7 @@ onMounted(() => void loadList());
         </form>
         <div v-else-if="receipt" class="departure-result" role="status">
           <h3>{{ receipt.employeeName }} 已办理离职</h3>
+          <DepartureHandoverNotice :work="receipt.remainingWork" :user-id="receipt.userId" departed />
           <p class="muted">{{ dateTime(receipt.departedAt) }} · {{ receipt.employeeNo }}</p>
           <p v-if="receipt.impact.outstandingLoans" class="muted">未归还纸质档案 {{ receipt.impact.outstandingLoans }} 笔，已生成归还跟进待办 {{ receipt.paperFollowupCount }} 条。</p>
           <button class="secondary" type="button" :disabled="busy" @click="viewReceipt">查看离职档案</button>
@@ -330,6 +337,7 @@ onMounted(() => void loadList());
           <h3>{{ receipt.employeeName }} · {{ receipt.employeeNo }}</h3>
           <p class="muted">{{ receipt.departmentName }} · {{ dateTime(receipt.departedAt) }}</p>
           <p class="departure-reason">{{ receipt.reason }}</p>
+          <DepartureHandoverNotice :work="receipt.remainingWork" :user-id="receipt.userId" departed />
           <p v-for="group in receipt.handovers" :key="group.workType + group.employeeNo">
             {{ group.successorName }}（{{ group.employeeNo }}）已接手 {{ group.count }} 项{{ handoverLabels[group.workType] }}。
           </p>
@@ -340,8 +348,9 @@ onMounted(() => void loadList());
             <button class="secondary" type="button" :disabled="busy || !successor" @click="transferRemaining">补办工作交接</button>
           </div>
           <p v-if="receipt.impact.outstandingLoans" class="muted">离职时生成归还跟进待办 {{ receipt.paperFollowupCount }} 条。</p>
+          <h3>离职时的影响快照</h3>
           <dl class="impact-grid">
-            <div v-for="(label, key) in impactLabels" :key="key"><dt>{{ label }}</dt><dd>{{ receipt.impact[key] ?? 0 }}</dd></div>
+            <div v-for="(label, key) in impactLabels" :key="key"><dt>{{ label }}</dt><dd>{{ receipt.impact[key] ?? "未记录" }}</dd></div>
           </dl>
           <label class="departure-filter">
             历史类别

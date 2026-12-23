@@ -55,12 +55,19 @@ public class ApprovalCenterService {
     }
 
     /** 流程发布后所有员工可看见名称、填写说明以及从前至后的办理人。 */
-    public Object templates(Actor actor) {
+    public Object templates(Actor actor, UUID approverId) {
+        if (approverId != null) requireAdmin(actor);
         return db.rows("""
             SELECT t.id,t.name,t.instructions,t.row_version AS version,(? OR (? AND t.created_by=?)) AS manageable,ARRAY(SELECT u.name FROM portal.approval_template_step s
-                JOIN iam.user_account u ON u.id=s.approver_id WHERE s.template_id=t.id ORDER BY s.position) AS approvers
-            FROM portal.approval_template t WHERE t.deleted_at IS NULL ORDER BY t.created_at DESC,t.id
-            """,actor.actions().contains("PLATFORM.APPROVAL_MANAGE_ALL"),actor.actions().contains("PLATFORM.APPROVAL_MANAGE_OWN"),actor.userId());
+                JOIN iam.user_account u ON u.id=s.approver_id WHERE s.template_id=t.id ORDER BY s.position) AS approvers,
+                EXISTS(SELECT 1 FROM portal.approval_template_step s JOIN iam.user_account u ON u.id=s.approver_id
+                       WHERE s.template_id=t.id AND u.status<>'ACTIVE') AS unavailable
+            FROM portal.approval_template t WHERE t.deleted_at IS NULL
+              AND (?::uuid IS NULL OR ((? OR t.created_by=?) AND EXISTS (
+                  SELECT 1 FROM portal.approval_template_step s WHERE s.template_id=t.id AND s.approver_id=?)))
+            ORDER BY t.created_at DESC,t.id
+            """,actor.actions().contains("PLATFORM.APPROVAL_MANAGE_ALL"),actor.actions().contains("PLATFORM.APPROVAL_MANAGE_OWN"),actor.userId(),
+                approverId,actor.actions().contains("PLATFORM.APPROVAL_MANAGE_ALL"),actor.userId(),approverId);
     }
 
     /** 在统一管理命令事务内校验节点和同名模板；任一步无效则整单回滚。 */

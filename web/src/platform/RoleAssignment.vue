@@ -5,7 +5,7 @@ import "element-plus/es/components/select/style/css";
 import Icon from "../preview/PlatformIcon.vue";
 import { api, mutate, query, can, profile, setProfile, type Page, type Role, type User, type Profile } from "./api";
 import { officeRoles, officeSections } from "./office";
-import { availableModules, systemAdministrator } from "./roleAccess";
+import { archiveSuperAdministrator, availableModules, systemAdministrator } from "./roleAccess";
 
 type Recipient = Pick<User, "id" | "name" | "employeeNo" | "departmentId">;
 const props = defineProps<{ employee?: Recipient }>();
@@ -38,6 +38,22 @@ function changeOfficeRole(options: string[], selected: string) {
 }
 const businessRole = computed(() => allRoles.value.find(role => role.module === "PLATFORM" && role.code === "BUSINESS_ADMIN"));
 const duties = computed(() => allRoles.value.filter(role => role.dutyPermissions));
+/** 综合任职放在同一业务的末尾，方便在收窄权限时一起核对。 */
+const dutyGroups = computed(() => {
+  const groups = new Map<string, Role[]>([["百林社区", []], ["生产中心", []], ["审批中心", []], ["文库与人员", []]]);
+  for (const role of duties.value) {
+    const name = role.code.startsWith("COMMUNITY_") ? "百林社区" :
+      role.code.startsWith("PRODUCTION_") ? "生产中心" :
+      role.code.startsWith("APPROVAL_") ? "审批中心" : "文库与人员";
+    groups.get(name)!.push(role);
+  }
+  return [...groups].filter(([, roles]) => roles.length).map(([name, roles]) => ({
+    name, roles: roles.sort((a, b) => Number(isCombined(a)) - Number(isCombined(b)) || a.code.localeCompare(b.code)),
+  }));
+});
+function isCombined(role: Role) {
+  return role.code === "COMMUNITY_MANAGER" || role.code === "PRODUCTION_MANAGER";
+}
 const businessSelected = computed({
   get: () => !!businessRole.value && selectedRoles.value.includes(businessRole.value.id),
   set(checked: boolean) {
@@ -71,6 +87,10 @@ const selectedDriveRole = computed({
 });
 
 const originalRoles = ref<string[]>([]);
+const sharedAccount = ref(false);
+/** 已在任档案员必须先移交未完事项，不能直接在授权页取消。 */
+const archivistRole = computed(() => standardRoles.value.find(role =>
+  role.module === "ARCHIVE" && role.code === "DEPARTMENT_ARCHIVIST" && originalRoles.value.includes(role.id)));
 /** 未变的历史单项删除职责只做提示，新授或取消最后一项管理范围时阻止提交。 */
 const approvalScope = computed(() => {
   const assigned = (ids: string[], code: string) => duties.value.some(role => role.code === code && ids.includes(role.id));
@@ -78,9 +98,6 @@ const approvalScope = computed(() => {
   if (!assigned(selectedRoles.value, "APPROVAL_DELETER") || hasScope(selectedRoles.value)) return "valid";
   return assigned(originalRoles.value, "APPROVAL_DELETER") && !hasScope(originalRoles.value) ? "legacy" : "missing";
 });
-function roleCaption(role: Role) {
-  return role.code === "PRODUCTION_MANAGER" ? "生产中心管理" : role.name;
-}
 const changes = computed(() => {
   const added: string[] = [], removed: string[] = [];
   for (const role of allRoles.value) {
@@ -88,7 +105,7 @@ const changes = computed(() => {
     const after = selectedRoles.value.includes(role.id);
     if (before === after) continue;
     const domain = availableModules.value.find(item => item.code === role.module)!.name;
-    (after ? added : removed).push(domain + " · " + roleCaption(role));
+    (after ? added : removed).push(domain + " · " + role.name);
   }
   return { added, removed, changed: !!(added.length || removed.length) };
 });
@@ -150,16 +167,20 @@ async function loadUsers(keyword = "", append = false) {
 /** 选择员工后读取真实任职和授权版本，不沿用上一次表单内容。 */
 async function chooseUser() {
   const user = props.employee ?? users.value.find((item) => item.id === selectedUserId.value);
+  reason.value = "";
   target.value = null;
   selectedRoles.value = [];
+  originalRoles.value = [];
+  sharedAccount.value = false;
   formError.value = "";
   if (!user) return;
   try {
-    const result = await api<{ roles: Role[]; authVersion: number }>(
+    const result = await api<{ roles: Role[]; authVersion: number; itSharedAccount: boolean }>(
       `/admin/users/${user.id}/roles`,
     );
     if (selectedUserId.value !== user.id) return;
     target.value = user;
+    sharedAccount.value = result.itSharedAccount;
     originalRoles.value = result.roles.map((role) => role.id);
     selectedRoles.value = [...originalRoles.value];
     authVersion.value = result.authVersion;
@@ -169,6 +190,7 @@ async function chooseUser() {
     target.value = null;
   }
 }
+const reason = ref("");
 /** 直接提交角色选择；任职差异及交接要求由后端核对。 */
 async function save() {
   const user = target.value;
@@ -181,6 +203,7 @@ async function save() {
     );
     if (password === null) return;
     const body = {
+      reason: reason.value.trim(),
       roles: selectedRoles.value.map((id) => {
         const role = allRoles.value.find((item) => item.id === id)!;
         return {
@@ -288,10 +311,15 @@ async function save() {
             正在读取该员工的角色…
           </p>
           <div v-if="target" class="selected-person">
-            <span>当前员工</span>
+            <span>{{ sharedAccount ? "IT 通用账号" : "当前员工" }}</span>
             <strong>{{ target.name }}</strong>
             <span>{{ target.employeeNo }}</span>
           </div>
+          <p v-if="sharedAccount" class="muted">IT 通用账号仅可分配平台成员、平台 IT 和公盘 IT 角色。其他业务请选用具名员工账号。</p>
+          <p v-if="archivistRole" class="muted">
+            该员工正在担任部门档案员，需先由档案超级管理员在「档案管理 → 档案交接」移交职责。
+            <a v-if="archiveSuperAdministrator && can('ARCHIVE.CONFIG_MANAGE')" class="text-button" href="#/personnel?tab=handover">前往档案交接</a>
+          </p>
         </section>
         <section class="flow-dialog-section">
           <h3>个人任职</h3>
@@ -326,28 +354,34 @@ async function save() {
                 v-model="selectedDriveRole"
                 type="radio"
                 name="drive-role"
+                :disabled="sharedAccount && !role.sharedAccountAllowed"
                 :value="role.id"
               /><input
                 v-else
                 v-model="selectedRoles"
                 type="checkbox"
+                :disabled="role.id === archivistRole?.id || (sharedAccount && !role.sharedAccountAllowed)"
                 :value="role.id"
               />{{ role.name }}</label
             >
             <template v-if="module.code === 'PLATFORM' && businessRole">
-              <label class="checkbox-label"><input type="checkbox" v-model="businessSelected" />业务管理员</label>
-              <fieldset v-if="businessSelected" class="role-options duty-options">
+              <label class="checkbox-label"><input type="checkbox" v-model="businessSelected" :disabled="sharedAccount" />业务管理员</label>
+              <fieldset v-if="businessSelected" class="role-options duty-options" :disabled="sharedAccount">
                 <legend>负责的业务（可多选）</legend>
-                <label v-for="role in duties" :key="role.id" class="checkbox-label">
-                  <input v-model="selectedRoles" type="checkbox" :value="role.id" />
-                  {{ roleCaption(role) }}
-                </label>
+                <p class="muted">只授予部分职责时，请取消对应的综合管理。保存后可在「有效权限查询」核对结果。</p>
+                <template v-for="group in dutyGroups" :key="group.name">
+                  <strong>{{ group.name }}</strong>
+                  <label v-for="role in group.roles" :key="role.id" class="checkbox-label" :class="{ combined: isCombined(role) }">
+                    <input v-model="selectedRoles" type="checkbox" :value="role.id" />
+                    {{ role.name }}
+                  </label>
+                </template>
                 <small v-if="missingDuty">请选择至少一项管理职责。</small>
                 <small v-else-if="approvalScope === 'missing'" role="alert">授予审批流程删除职责时，请同时选择「管理本人」或「管理全部」。</small>
                 <small v-else-if="approvalScope === 'legacy'" role="status">原有删除职责未配套管理范围，仍可保存其他变更。建议补选「管理本人」或「管理全部」。</small>
               </fieldset>
             </template>
-            <fieldset v-if="module.code === 'PLATFORM' && officeGrants.length" class="office-grants">
+            <fieldset v-if="module.code === 'PLATFORM' && officeGrants.length" class="office-grants" :disabled="sharedAccount">
               <legend>行政与党建 · 分项授权</legend>
               <small>管理包含该项的使用权限，各项互不影响。</small>
               <label v-for="item in officeGrants" :key="item.code">
@@ -362,6 +396,7 @@ async function save() {
             </fieldset>
           </fieldset>
         </section>
+        <label v-if="target && changes.changed">变更原因（选填）<input v-model="reason" maxlength="1000" :disabled="saving" placeholder="填写岗位调整、授权依据等信息" /></label>
         <p v-if="formError" class="form-error" role="alert">{{ formError }}</p>
       </div>
       <footer class="flow-dialog-footer">
@@ -429,6 +464,9 @@ async function save() {
 .office-grants label { display: grid; grid-template-columns: 7em 1fr; align-items: center; }
 .office-grants select { min-width: 0; width: 100%; }
 .duty-options { grid-column: 1 / -1; margin-block: 6px 0; }
+.duty-options :is(p, strong, .combined) { grid-column: 1 / -1; font-size: 13px; }
+.duty-options p { margin: 4px 6px; }
+.duty-options strong { padding: 8px 6px 2px; border-top: 1px solid var(--line); }
 .duty-options small { grid-column: 1 / -1; color: var(--danger); }
 .assignment-summary {
   flex: 1 1 180px;

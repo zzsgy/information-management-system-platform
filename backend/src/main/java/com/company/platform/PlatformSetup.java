@@ -55,6 +55,7 @@ public class PlatformSetup {
             db.rows("SELECT portal.install_production_trial_batches(?)",user);
             db.rows("SELECT iam.install_business_roles(?)",user);
             db.rows("SELECT iam.install_approval_roles(?)",user);
+            db.rows("SELECT iam.install_specialist_roles(?)",user);
             // 业务任职在系统角色初始化后创建，不随平台管理员默认授予。
             db.rows("SELECT iam.install_office_roles(?)",user);
             db.rows("SELECT iam.install_party_roles(?)",user);

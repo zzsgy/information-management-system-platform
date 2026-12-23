@@ -277,8 +277,13 @@ class ArchiveWorkflowIntegrationTest {
         try {
             int version=((Number)db.required("SELECT row_version FROM iam.department WHERE id=?",a).get("row_version")).intValue();organization.department(context(admin,"DEPARTMENT",a,"MANAGEMENT_DUTIES",version),a,Sql.map("duties",List.of(Sql.map("dutyType","DEPARTMENT_MANAGER","userId",replacement.toString(),"validFrom",Instant.now().toString())),"changeReason","合成续借负责人交接","approvalRef","TEST-RENEW-CHANGE"));
             actors.put(manager,login("AR-"+manager,password));actors.put(replacement,login("AR-"+replacement,password));assertEquals(403,assertThrows(ApiFault.class,()->workflow.decide(context(actors.get(manager),"WORKFLOW_STEP",stepId,"DECIDE_STEP",1),stepId,Sql.map("result","APPROVE","comment","旧任职不能审批"))).status);
-            assertTrue(((List<?>)workflow.attention(supervisor).get("items")).stream().anyMatch(item->((Map<?,?>)item).get("id").equals(stepId)));
+            assertEquals(403,assertThrows(ApiFault.class,()->workflow.attention(applicant,Map.of())).status);
+            var attention=workflow.attention(supervisor,Map.of("pageSize","1","page","100000"));
+            assertEquals(1,((List<?>)attention.get("items")).size());
+            assertEquals(((Number)attention.get("total")).intValue(),attention.get("page"));
+            assertTrue(((List<?>)workflow.attention(supervisor,Map.of("pageSize","100")).get("items")).stream().anyMatch(item->((Map<?,?>)item).get("id").equals(stepId)));
             workflow.reassign(context(supervisor,"WORKFLOW_STEP",stepId,"REASSIGN_STEP",1),stepId,Sql.map("assigneeId",replacement.toString(),"reason","交接给实际负责人","approvalReference","TEST-REASSIGN"));approveBatch(renewal);assertEquals(1,db.count("SELECT count(*) FROM workflow.assignment_event WHERE step_id=?",stepId));assertEquals(manager,step.get("assignee_id"));
+            assertEquals(((Number)attention.get("total")).longValue()-1,workflow.attention(supervisor,Map.of()).get("total"));
         } finally {int version=((Number)db.required("SELECT row_version FROM iam.department WHERE id=?",a).get("row_version")).intValue();organization.department(context(admin,"DEPARTMENT",a,"MANAGEMENT_DUTIES",version),a,Sql.map("duties",List.of(Sql.map("dutyType","DEPARTMENT_MANAGER","userId",manager.toString(),"validFrom",Instant.now().toString())),"changeReason","恢复合成负责人","approvalRef","TEST-RESTORE"));}
     }
     /** 真实到期提醒按接收人和期限去重，已读不续权，其他员工不能确认本人通知。 */

@@ -241,9 +241,22 @@ public class EmployeeDeparture {
         return result;
     }
 
-    /** 当前待接手的会议与分派事项数，历史离职档案也复用相同筛选口径。 */
+    /** 历史快照保留离职时的数量，实时清单按当前责任人重新统计待补办事项。 */
     private Map<String,Object> workCounts(UUID user){
-        return Sql.map("openMeetings",db.count("SELECT count(*) FROM portal.meeting_booking WHERE organizer_id=? AND cancelled_at IS NULL AND closed_at IS NULL",user),
+        var approvals=db.required("""
+                SELECT count(*) FILTER (WHERE s.position=r.current_step) AS current_approvals,
+                       count(*) FILTER (WHERE s.position>r.current_step) AS later_approvals
+                FROM portal.approval_step s JOIN portal.approval_request r ON r.id=s.request_id
+                WHERE s.approver_id=? AND r.state='PENDING' AND s.result IS NULL
+                """,user);
+        return Sql.map("currentApprovals",approvals.get("current_approvals"),"laterApprovals",approvals.get("later_approvals"),
+                "approvalTemplates",db.count("""
+                        SELECT count(*) FROM portal.approval_template_step s JOIN portal.approval_template t ON t.id=s.template_id
+                        WHERE s.approver_id=? AND t.deleted_at IS NULL
+                        """,user),
+                "catalogDrafts",db.count("SELECT count(*) FROM archive.catalog_change WHERE COALESCE(managed_by,created_by)=? AND state='DRAFT'",user),
+                "archivistRoles",db.count("SELECT count(*) FROM iam.user_role WHERE user_id=? AND module='ARCHIVE' AND role_code='DEPARTMENT_ARCHIVIST' AND state='ACTIVE'",user),
+                "openMeetings",db.count("SELECT count(*) FROM portal.meeting_booking WHERE organizer_id=? AND cancelled_at IS NULL AND closed_at IS NULL",user),
                 "assignedTodos",db.count("SELECT count(*) FROM portal.employee_todo WHERE state IN ('OPEN','SUBMITTED') AND creator_id<>assignee_id AND (creator_id=? OR assignee_id=?)",user,user));
     }
 

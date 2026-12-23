@@ -81,6 +81,41 @@ test("管理侧栏保留选中底色，业务数据接入旧链接回到首页",
   await expect(apps).toHaveCount(0);
   await expect(settings.getByRole("link", { name: "设置概览" })).toHaveAttribute("aria-current", "page");
   await expect(page.getByRole("heading", { name: "业务职责交接" })).toBeVisible();
+  const main = page.getByRole("main");
+  const quick = main.getByRole("searchbox", { name: "搜索管理功能" });
+  await quick.fill("转岗");
+  await expect(main.getByRole("link", { name: /员工异动/ })).toHaveAttribute("href", "#/personnel");
+  await quick.fill("在途审批改派");
+  await expect(main.getByRole("link", { name: "在途审批改派", exact: true })).toHaveAttribute("href", "#/approval-handover");
+  await quick.fill("职责与交接");
+  await main.getByRole("link", { name: /^职责与交接/ }).click();
+  await expect(settings.getByRole("link", { name: "职责与交接" })).toHaveAttribute("aria-current", "page");
+  await expect(main.getByRole("heading", { name: "业务职责分工" })).toBeVisible();
+  await expect(main.getByRole("link", { name: /通用审批改派\s*\d+/ })).toHaveAttribute("href", "#/approval-handover");
+  await main.getByRole("button", { name: /查看\s*IT 管理员名单/ }).click();
+  await expect(main.getByRole("region", { name: "人员名单" }).getByRole("link").first()).toBeVisible();
+  await settings.getByRole("link", { name: "授权变更记录" }).click();
+  await expect(main.getByRole("heading", { name: "授权变更记录" })).toBeVisible();
+  await expect(main.locator(".grant-history .filters .confirmed-date-field")).toHaveCount(2);
+  const historyWidth = await main.locator(".grant-history").evaluate(el => el.clientWidth);
+  await expect(main.getByText(/没有匹配的授权变更|共 \d+ 条 · 第 1 页/)).toBeVisible();
+
+  // 仅在管理员持有公盘授权管理和访问权时，核查诊断入口和两种查询方式。
+  const profile = (await (await page.request.get("/api/v1/auth/me")).json()).data;
+  const diagnosis = settings.getByRole("link", { name: "公盘权限诊断" });
+  if (profile.actions.includes("DRIVE.ROLES_MANAGE") && profile.actions.includes("DRIVE.ACCESS")) {
+    await diagnosis.click();
+    await expect(main.getByRole("heading", { name: "公盘权限诊断" })).toBeVisible();
+    await expect(main.getByRole("form", { name: "查找公盘资源" })).toBeVisible();
+    expect(await main.locator(".diagnosis").evaluate(el => el.clientWidth)).toBeGreaterThanOrEqual(historyWidth * 0.9);
+    await main.getByRole("button", { name: "按员工核对" }).click();
+    await expect(main.getByRole("button", { name: "按员工核对" })).toHaveAttribute("aria-pressed", "true");
+    await main.getByRole("button", { name: "可查看人员" }).click();
+    await expect(main.getByRole("button", { name: "可查看人员" })).toHaveAttribute("aria-pressed", "true");
+  } else {
+    await expect(diagnosis).toHaveCount(0);
+  }
+  await settings.getByRole("link", { name: "设置概览" }).click();
   await page.getByRole("main").getByRole("link", { name: "需要改派", exact: false }).click();
   await expect(page.getByRole("button", { name: "需要改派" })).toHaveAttribute("aria-pressed", "true");
   await page.getByRole("link", { name: "系统设置", exact: true }).click();
@@ -246,6 +281,28 @@ test("工作台优化回归：搜索焦点、待办入口与生产中心入口",
   await expect(page.getByRole("button", { name: "新增流程" })).toHaveCount(0);
   await apps.getByRole("link", { name: "审批流程管理", exact: true }).click();
   await expect(page.getByRole("button", { name: "新增流程" })).toBeVisible();
+  // 用同一次真实请求的结果核对空状态、分页总数和记录数量，避免依赖固定业务数据。
+  for (const [scope, name, empty] of [
+    ["attention", "异常审批人", "暂无符合条件的待交接事项"],
+    ["pending", "全部未办节点", "暂无符合条件的待交接事项"],
+    ["history", "交接记录", "暂无交接记录"],
+  ] as const) {
+    const response = page.waitForResponse(res => {
+      const url = new URL(res.url());
+      return url.pathname === "/api/v1/admin/approvals/handovers" && url.searchParams.get("scope") === scope;
+    });
+    const tab = page.getByRole("navigation", { name: "交接范围" }).getByRole("button", { name });
+    if (scope === "attention") await apps.getByRole("link", { name: "在途审批改派", exact: true }).click();
+    else await tab.click();
+    const result = await response;
+    expect(result.ok()).toBeTruthy();
+    const data = (await result.json()).data;
+    await expect(page.getByRole("heading", { name: "通用审批改派" })).toBeVisible();
+    await expect(tab).toHaveAttribute("aria-pressed", "true");
+    await expect(page.getByText("共 " + data.total + " 项 · 第 1 页", { exact: true })).toBeVisible();
+    if (data.items.length) await expect(page.getByRole("main").locator("tbody tr")).toHaveCount(data.items.length);
+    else await expect(page.getByText(empty, { exact: true })).toBeVisible();
+  }
   await page.getByRole("link", { name: "返回工作台首页" }).click();
 
   const newTask = page.getByRole("button", { name: "新建待办", exact: true });
@@ -780,6 +837,18 @@ test("人员与部门真实创建、角色分配、权限查看及审计查询",
   await page.getByLabel("搜索姓名或工号").fill("WEB" + suffix);
   await page.getByRole("form", { name: "人员筛选" }).getByRole("button", { name: "搜索", exact: true }).click();
   const staffRow = page.getByRole("row").filter({ hasText: "网页验收人员" + suffix });
+  await page.getByLabel("筛选账号状态").selectOption("PENDING");
+  await expect(staffRow).toContainText("待设密");
+  await page.getByRole("button", { name: "一键重置待设密密码" }).click();
+  const pendingList = page.getByRole("dialog", { name: "核对批量重置名单" });
+  await expect(pendingList).toContainText("1 个待设密账号");
+  await expect(pendingList.getByRole("row").last()).toContainText("网页验收部门" + suffix);
+  await pendingList.getByRole("button", { name: "取消" }).click();
+  await staffRow.getByRole("link", { name: "查看权限" }).click();
+  await expect(page).toHaveURL(/roles\?view=effective&userId=/);
+  await page.goBack();
+  await expect(page.getByLabel("搜索姓名或工号")).toHaveValue("WEB" + suffix);
+  await expect(page.getByLabel("筛选账号状态")).toHaveValue("PENDING");
   await staffRow.getByRole("button", { name: "编辑", exact: true }).click();
   const editor = page.getByRole("dialog", { name: "编辑人员" });
   const department = editor.getByLabel("所属部门");
@@ -800,6 +869,11 @@ test("人员与部门真实创建、角色分配、权限查看及审计查询",
   await expect(page.getByLabel("新部门")).toHaveValue(target!);
   await expect(page.getByLabel("批准依据")).toHaveValue("");
   await expect(page.getByRole("button", { name: "确认转岗并回收旧授权" })).toBeDisabled();
+  await page.getByLabel("批准依据").fill("前一人的记录");
+  await page.getByRole("searchbox", { name: "姓名或工号", exact: true }).fill("无匹配的员工" + suffix);
+  await page.getByRole("button", { name: "查询", exact: true }).click();
+  await expect(page.getByText("未找到员工", { exact: true })).toBeVisible();
+  await expect(page.getByLabel("批准依据")).toHaveCount(0);
   await peopleNav.getByRole("link", { name: "员工账号", exact: true }).click();
   await expect(page.getByRole("form", { name: "人员筛选" })).toBeVisible();
   // 使用独立浏览器会话核对授权前后同一员工实际可达的页面。
@@ -820,6 +894,16 @@ test("人员与部门真实创建、角色分配、权限查看及审计查询",
   await employeeLogin(password);
   await expect(employee.getByRole("navigation", { name: "我的应用" })).toBeVisible();
   await expect(employee.getByRole("link", { name: "系统设置", exact: true })).toHaveCount(0);
+  const employeeApps = employee.getByRole("navigation", { name: "我的应用" });
+  await employeeApps.getByRole("link", { name: "审批中心", exact: true }).click();
+  await expect(employee.getByRole("heading", { name: "审批中心", exact: true })).toBeVisible();
+  await expect(employeeApps.getByRole("link", { name: /在途审批改派|审批流程管理/ })).toHaveCount(0);
+  // 直接打开管理链接也须回到本人工作台，不能沿用管理员的选中页面。
+  for (const route of ["approval-handover", "draft-handover", "duty-coverage", "grant-history", "diagnosis"]) {
+    await employee.goto("/platform.html#/" + route);
+    await expect(employeeApps.getByRole("link", { name: "首页", exact: true })).toHaveAttribute("aria-current", "page");
+    await expect(employee.getByRole("heading", { name: /通用审批改派|遗留草稿接管|职责与交接|授权变更记录|公盘权限诊断/ })).toHaveCount(0);
+  }
   await employee.goto("/platform.html#/technical-library");
   await expect(employee.locator(".tech-index-heading")).toBeVisible();
   await expect(employee.getByRole("link", { name: "技术文库管理", exact: true })).toHaveCount(0);

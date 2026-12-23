@@ -24,7 +24,7 @@ public record ActionPermissions(
                 """, user).stream().map(r -> Sql.view(r, IdentityService.ROLE_FIELDS)).toList();
         Set<String> allow = new HashSet<>(), deny = new HashSet<>();
         for (var row : db.rows("""
-                SELECT p.code,rp.effect,r.name FROM iam.user_role ur JOIN iam.role r ON r.id=ur.role_id
+                SELECT iam.expand_management_action(p.code) AS code,rp.effect,r.name FROM iam.user_role ur JOIN iam.role r ON r.id=ur.role_id
                 JOIN iam.role_permission rp ON rp.role_id=r.id JOIN iam.permission p ON p.id=rp.permission_id AND p.module=r.module
                 WHERE ur.user_id=? AND ur.state='ACTIVE' AND r.status='ACTIVE'
                   AND ur.valid_from<=CURRENT_TIMESTAMP AND (ur.valid_until IS NULL OR ur.valid_until>CURRENT_TIMESTAMP)
@@ -37,7 +37,7 @@ public record ActionPermissions(
         }
         // 历史个人授权只采纳拒绝记录。平台 IT 固定能力在普通角色和个人拒绝结算后单列。
         for (var row : db.rows("""
-                SELECT p.code FROM iam.permission_assignment pa JOIN iam.permission p ON p.id=pa.permission_id
+                SELECT iam.expand_management_action(p.code) AS code FROM iam.permission_assignment pa JOIN iam.permission p ON p.id=pa.permission_id
                 WHERE pa.user_id=? AND pa.state='ACTIVE' AND pa.effect='DENY'
                   AND pa.valid_from<=CURRENT_TIMESTAMP AND (pa.valid_until IS NULL OR pa.valid_until>CURRENT_TIMESTAMP)
                 """, user)) {

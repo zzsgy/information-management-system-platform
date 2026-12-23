@@ -70,6 +70,9 @@ const PortalSearchResults = defineAsyncComponent(() => import("./PortalSearchRes
 
 /** 管理页面按访问需求加载，员工首页不下载全部管理代码。 */
 const SettingsOverview = defineAsyncComponent(() => import("./SettingsOverview.vue"));
+const GrantHistory = defineAsyncComponent(() => import("./GrantHistory.vue"));
+const DriveDiagnosis = defineAsyncComponent(() => import("./DriveDiagnosis.vue"));
+const PendingHandover = defineAsyncComponent(() => import("./PendingHandover.vue"));
 /** 凭据核验和人员交接独立按需加载，入口权限分别判断。 */
 const EvidenceDesk = defineAsyncComponent(() => import("./EvidenceDesk.vue"));
 const Personnel = defineAsyncComponent(() => import("./Personnel.vue"));
@@ -531,7 +534,13 @@ onUnmounted(() => {
         :class="{ 'management-content': inManagement }"
         :key="route"
       >
-        <SettingsOverview v-if="allowedRoute === 'system-settings'" :groups="navigation.settings" />
+        <SettingsOverview v-if="allowedRoute === 'system-settings' || allowedRoute === 'duty-coverage'"
+          :coverage="allowedRoute === 'duty-coverage'" :groups="navigation.settings"
+          :destinations="[...navigation.settings, ...navigation.maintenance, ...navigation.applications.flatMap(item => item.groups)]" />
+        <GrantHistory v-else-if="allowedRoute === 'grant-history'" />
+        <DriveDiagnosis v-else-if="allowedRoute === 'diagnosis'" />
+        <PendingHandover v-else-if="allowedRoute === 'approval-handover' || allowedRoute === 'draft-handover'"
+          :archive="allowedRoute === 'draft-handover'" />
         <ProductionDashboard v-else-if="allowedRoute === 'production/dashboard'" />
         <ProductionWorkspace v-else-if="allowedRoute === 'production' || allowedRoute === 'production/admin'"
           :mode="allowedRoute === 'production/admin' ? 'admin' : 'employee'" />

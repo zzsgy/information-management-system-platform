@@ -8,10 +8,11 @@ import java.util.*;
 @Service
 public class CommunityModeration {
     /** 专项权限独立于普通员工的社区浏览权限。 */
-    static final String MANAGE = "PLATFORM.COMMUNITY_MANAGE";
+    static final String CONFIG = "PLATFORM.COMMUNITY_CONFIG";
+    static final String SUGGESTIONS = "PLATFORM.COMMUNITY_SUGGESTIONS";
     /** 评论沿用主帖所属版面。列表、审核回执和配图使用同一范围条件。 */
     enum Desk {
-        COMMUNITY(MANAGE, "coalesce(p.kind,c.kind)<>'BLOG'"),
+        COMMUNITY("PLATFORM.COMMUNITY_REVIEW", "coalesce(p.kind,c.kind)<>'BLOG'"),
         LIBRARY("PLATFORM.LIBRARY_MANAGE", "coalesce(p.kind,c.kind)='BLOG'");
         final String permission;
         final String condition;
@@ -40,7 +41,7 @@ public class CommunityModeration {
 
     /** 按审核状态或建议办理状态查询，服务端先验权，再计数与分页。 */
     public Map<String,Object> contents(Actor actor, Map<String,String> query, Desk desk) {
-        actor.require(desk.permission);
+        actor.require(desk == Desk.COMMUNITY && query.containsKey("echo") ? SUGGESTIONS : desk.permission);
         Inputs.only(query, "status", "echo", "page", "pageSize","kind");
         String where;
         List<Object> args = new ArrayList<>();
@@ -66,7 +67,7 @@ public class CommunityModeration {
 
     /** 有界读取管理员词库，按字面搜索，初始展示启用的词。 */
     public Map<String,Object> terms(Actor actor, Map<String,String> query) {
-        actor.require(MANAGE);
+        actor.require(CONFIG);
         Inputs.only(query, "page", "pageSize", "search");
         List<Object> args = new ArrayList<>();
         String where = " WHERE true" + new ListConditions(query, args).contains("search", "term").sql();
@@ -94,7 +95,7 @@ public class CommunityModeration {
     }
     /** 读取单条词条，用于操作回执。 */
     Map<String,Object> term(Actor actor, UUID id) {
-        actor.require(MANAGE);
+        actor.require(CONFIG);
         return Sql.view(db.required("SELECT id,term,enabled,row_version FROM portal.community_term WHERE id=?", id), TERM_FIELDS);
     }
 

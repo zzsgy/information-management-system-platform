@@ -3,7 +3,7 @@ import ConfirmedDateField from "../components/ConfirmedDateField.vue";
 import EmptyState from "./EmptyState.vue";
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import { ApiError, api, query, profile, dateTime, type Department, type Page } from "./api";
-import { systemAdministrator } from "./roleAccess";
+import { canDiagnoseDrive, systemAdministrator } from "./roleAccess";
 import Icon from "../preview/PlatformIcon.vue";
 import DriveActions from "./DriveActions.vue";
 import DriveScope from "./DriveScope.vue";
@@ -664,6 +664,7 @@ onUnmounted(() => {
         </button>
       </nav>
       <button v-if="!recycle && isIT" type="button" class="secondary" @click="scopeEditor = true">访问范围</button>
+      <a v-if="!recycle && selected && canDiagnoseDrive" class="secondary" :href="'#/diagnosis?type=FOLDER&resourceId=' + selected.id">权限诊断</a>
       <button v-if="!recycle && canManage" type="button" class="secondary drive-manage-button"
         @click="management = true"><Icon name="settings" :size="16" />{{ selected?.canGrant ? "员工权限" : "目录与权限" }}</button>
     </div>

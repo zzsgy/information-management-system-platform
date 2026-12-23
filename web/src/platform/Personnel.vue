@@ -2,6 +2,7 @@
 import { computed, defineAsyncComponent, inject, onMounted, ref, watch } from "vue";
 import { api, can, mutate, profile, query } from "./api";
 import { portalParams } from "./portal";
+import { canAssignRoles } from "./roleAccess";
 import DepartmentChangeImpact from "./DepartmentChangeImpact.vue";
 import { departmentChangePreview, type DepartmentChangePreview } from "./departmentChange";
 import EmptyState from "./EmptyState.vue";
@@ -51,6 +52,7 @@ const busy = ref(false),
 const keyword = ref(""),
   users = ref<Person[]>([]),
   transfer = ref<DepartmentChangePreview | null>(null),
+  transferred = ref<Person | null>(null),
   targetDepartment = ref(""),
   transferApproval = ref(""),
   handoverNote = ref(""),
@@ -148,10 +150,22 @@ async function commitHandover() {
     busy.value = false;
   }
 }
+const departmentName = (id: string) => departments.value.find(item => item.id === id)?.name || "—";
+/** 选人和重新搜索都清空上次核对，搜索为空时也不能提交前一人的授权回收。 */
+function clearTransfer() {
+  transfer.value = null;
+  transferred.value = null;
+  targetDepartment.value = "";
+  transferConfirmed.value = false;
+  transferApproval.value = "";
+  handoverNote.value = "";
+}
 /** 专项转岗经办人使用最小人员选择视图，实物及授权只统计数量。 */
 async function search() {
   busy.value = true;
   error.value = "";
+  clearTransfer();
+  users.value = [];
   try {
     const [result, options] = await Promise.all([
       api<{ items: { selector: Person }[] }>(
@@ -171,14 +185,11 @@ async function search() {
 async function selectUser(id: string, target = "") {
   busy.value = true;
   error.value = "";
-  transfer.value = null;
+  clearTransfer();
   try {
     transfer.value = await departmentChangePreview(id);
     targetDepartment.value = departments.value.some((item) => item.id === target && item.id !== transfer.value?.user.departmentId)
       ? target : "";
-    transferConfirmed.value = false;
-    transferApproval.value = "";
-    handoverNote.value = "";
   } catch (e) {
     error.value = (e as Error).message;
   } finally {
@@ -197,7 +208,9 @@ async function commitTransfer() {
     !handoverNote.value.trim()
   )
     return;
-  const password = await askPassword(`确认${item.user.name}正式转岗并回收全部角色和个人授权`);
+  const password = await askPassword(
+    `确认将 ${item.user.name}（${item.user.employeeNo}）从「${departmentName(item.user.departmentId)}」转到「${departmentName(targetDepartment.value)}」，并回收全部角色和个人授权。`,
+  );
   if (!password) return;
   busy.value = true;
   error.value = "";
@@ -216,9 +229,9 @@ async function commitTransfer() {
       password,
       item.user.rowVersion,
     );
-    transfer.value = null;
     inform("转岗已完成，旧授权和会话已失效；请按批准依据配置新岗位权限");
     await search();
+    transferred.value = item.user;
   } catch (e) {
     error.value = (e as Error).message;
   } finally {
@@ -387,7 +400,7 @@ function switchTab(name: "transfer" | "departure") {
         <h2>核对转岗影响</h2>
         <template v-if="transfer">
           <h3>{{ transfer.user.name }} · {{ transfer.user.employeeNo }}</h3>
-          <p class="muted">原部门 · {{ departments.find((value) => value.id === transfer?.user.departmentId)?.name || "—" }}</p>
+          <p class="muted">原部门 · {{ departmentName(transfer.user.departmentId) }}</p>
           <DepartmentChangeImpact :preview="transfer" />
           <p v-if="transfer.user.id === profile?.user.id" class="form-error">本人转岗请由其他经办人办理。</p>
           <label
@@ -436,6 +449,11 @@ function switchTab(name: "transfer" | "departure") {
             确认转岗并回收旧授权
           </button></template
         >
+        <div v-else-if="transferred" role="status">
+          <p>{{ transferred.name }}（{{ transferred.employeeNo }}）已完成转岗，旧授权和原会话已失效。</p>
+          <a v-if="canAssignRoles" class="text-button" :href="'#/roles?view=assign&userId=' + transferred.id">配置新岗位权限</a>
+          <p v-else class="muted">请联系人员授权管理员为新岗位分配职责。</p>
+        </div>
         <div v-else class="empty-pane">
           选择员工，核对原有权限、在审事项与实物归还责任。
         </div>

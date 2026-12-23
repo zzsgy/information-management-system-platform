@@ -7,6 +7,8 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import java.util.*;
+import com.company.platform.workflow.EmployeeDeparture;
+import com.company.platform.workflow.PendingHandover;
 import static org.junit.jupiter.api.Assertions.*;
 
 /** 通用审批使用真实员工会话和事务验证越权、回滚、办理顺序和幂等回执。 */
@@ -18,6 +20,8 @@ class ApprovalCenterIntegrationTest {
     @Autowired Sql db;
     @Autowired ApprovalCenterService service;
     @Autowired IdentityService identity;
+    @Autowired PendingHandover handovers;
+    @Autowired EmployeeDeparture departures;
 
     /** 独立测试库的端口和库名双重匹配，禁止使用日常预览配置。 */
     @DynamicPropertySource static void isolated(DynamicPropertyRegistry properties) {
@@ -47,6 +51,61 @@ class ApprovalCenterIntegrationTest {
                 """,id,admin.userId(),role));
         }
         return login(id.toString(),password);
+    }
+
+    /** 由当前管理员取得绑定测试对象的一次性凭据，不跳过管理操作验证。 */
+    private Commands.Context verified(Actor actor,UUID id,String type,String action,Integer version) {
+        var scope=Sql.map("objectType",type,"objectId",id.toString(),"actions",List.of(action));
+        var proof=identity.reauthenticate(actor,Sql.map("password",System.getenv("IMS_PLATFORM_ADMIN_PASSWORD"),
+                "purpose","MANAGE","objectIds",List.of(id.toString()),"scopeItems",List.of(scope)),UUID.randomUUID());
+        return new Commands.Context(actor,UUID.randomUUID(),UUID.randomUUID(),"TEST "+action,
+                (String)proof.get("verificationToken"),version);
+    }
+
+    /** 同一离职员工在两份单据分别为当前和后续节点。只处理本人未办节点，历史决定不动。 */
+    @Test void departureTransfersCurrentAndUpcomingStepsWithoutEditingHistory() {
+        Actor admin=login(System.getenv("IMS_PLATFORM_ADMIN_NO"),System.getenv("IMS_PLATFORM_ADMIN_PASSWORD"));
+        Actor applicant=employee(admin), first=employee(admin), former=employee(admin), next=employee(admin);
+        var template=service.create(admin,Sql.map("name","改派-"+UUID.randomUUID(),"instructions","填写用途",
+                "approvers",List.of(first.userId(),former.userId())));
+        UUID current=UUID.randomUUID(), later=UUID.randomUUID(), user=former.userId();
+        var body=Sql.map("templateId",template.get("id"),"subject","单据","details","申请内容");
+        service.submit(applicant,current,body);
+        service.submit(applicant,later,body);
+        service.decide(first,current,1,Sql.map("result","APPROVED","note","保留原意见"));
+        var preview=(Map<?,?>)departures.preview(admin,user).get("impact");
+        assertEquals(1L,preview.get("currentApprovals"));
+        assertEquals(1L,preview.get("laterApprovals"));
+        assertEquals(1L,preview.get("approvalTemplates"));
+        var departure=departures.depart(verified(admin,user,"USER","EMPLOYEE_DEPARTURE",1),user,Sql.map("reason","隔离离职验收"));
+        assertThrows(ApiFault.class,()->handovers.list(first,false,Map.of()));
+        assertThrows(ApiFault.class,()->service.templates(first,user));
+        assertEquals(1,((List<?>)service.templates(admin,user)).size());
+        var filter=Map.of("userId",user.toString(),"scope","attention","pageSize","1");
+        var backlog=handovers.list(admin,false,filter);
+        assertEquals(2L,backlog.get("total"));
+        assertEquals(1,((List<?>)backlog.get("items")).size());
+        assertEquals(next.userId(),handovers.candidate(admin,false,current,next.userId().toString()).get("id"));
+        var change=Sql.map("position",2,"fromUserId",user,"reason","审批职责调整","toUserId",applicant.userId());
+        var ctx=verified(admin,current,"APPROVAL_REQUEST","REASSIGN_APPROVAL",null);
+        assertThrows(ApiFault.class,()->handovers.transfer(ctx,false,current,change));
+        change.put("toUserId",first.userId());
+        assertThrows(ApiFault.class,()->handovers.transfer(ctx,false,current,change));
+        assertEquals(0L,db.count("SELECT count(*) FROM iam.pending_work_handover WHERE approval_id=?",current));
+        change.put("toUserId",next.userId());
+        var saved=handovers.transfer(ctx,false,current,change);
+        assertEquals(saved,handovers.transfer(ctx,false,current,change));
+        handovers.transfer(verified(admin,later,"APPROVAL_REQUEST","REASSIGN_APPROVAL",null),false,later,change);
+        assertEquals(0L,handovers.list(admin,false,filter).get("total"));
+        assertEquals(2L,handovers.list(admin,false,Map.of("userId",user.toString(),"scope","history")).get("total"));
+        var archive=(Map<?,?>)departures.records(admin,(UUID)departure.get("id"),Map.of()).get("archive");
+        assertEquals(0L,((Map<?,?>)archive.get("remainingWork")).get("currentApprovals"));
+        assertEquals(1,((Map<?,?>)archive.get("impact")).get("currentApprovals"));
+        service.decide(next,current,2,Sql.map("result","APPROVED"));
+        assertEquals("保留原意见",db.required("SELECT note FROM portal.approval_step WHERE request_id=? AND position=1",current).get("note"));
+        assertThrows(ApiFault.class,()->service.decide(next,later,2,Sql.map("result","APPROVED")));
+        service.decide(first,later,1,Sql.map("result","APPROVED"));
+        service.decide(next,later,2,Sql.map("result","APPROVED"));
     }
 
     /** 从真实任职读取动作，验证删除能力、管理范围以及旧申请的快照。 */

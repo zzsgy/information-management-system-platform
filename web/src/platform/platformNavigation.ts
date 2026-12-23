@@ -30,7 +30,10 @@ export function platformNavigation(
   const announcements = can("PLATFORM.ANNOUNCEMENTS_MANAGE");
   const feedback = can("PLATFORM.FEEDBACK_MANAGE");
   const production = can("PLATFORM.PRODUCTION_VIEW");
-  const manageProduction = can("PLATFORM.PRODUCTION_MANAGE");
+  const manageProduction = production && can("PLATFORM.PRODUCTION_BATCH");
+  const equipment = production && can("PLATFORM.PRODUCTION_EQUIPMENT");
+  const review = can("PLATFORM.COMMUNITY_REVIEW");
+  const suggestions = can("PLATFORM.COMMUNITY_SUGGESTIONS");
   const jobs = production && can("PLATFORM.PRODUCTION_SUBMIT");
   const register = production && (can("PLATFORM.PRODUCTION_REGISTER") || manageProduction);
   const link = (code: string, name: string, visible = true) => visible ? [{ code, name }] : [];
@@ -49,7 +52,10 @@ export function platformNavigation(
     ...group("权限管理",
       link("roles?view=assign", "人员授权", grant),
       link("roles", "角色权限模板", grant),
-      link("roles?view=effective", "有效权限查询", grant)),
+      link("roles?view=effective", "有效权限查询", grant),
+      link("diagnosis", "公盘权限诊断", grant && can("DRIVE.ROLES_MANAGE") && can("DRIVE.ACCESS")),
+      link("grant-history", "授权变更记录", grant)),
+    ...group("业务交接", link("duty-coverage", "职责与交接", grant && users && departments)),
     ...group("平台配置",
       link("portal-admin?tab=sites", "网站管理", can("PLATFORM.SITES_MANAGE")),
       link("scanning?tab=devices", "扫描设备", can("PLATFORM.SCAN_DEVICES_MANAGE"))),
@@ -87,29 +93,31 @@ export function platformNavigation(
       link("evidence", "凭据补录", can("PLATFORM.EVIDENCE_RECORD"))),
     ...group("档案管理",
       link("personnel?tab=handover", "档案交接", handover),
+      link("draft-handover", "遗留草稿接管", handover),
       link("settings?tab=fileTypes", "档案文件类型", it),
       link("operations", "档案通知", !it && delivery)),
   ]);
   application("production", "生产中心", "chart", [
     ...group("生产业务",
       link("production", "岗位办理", jobs),
-      link(manageProduction ? "production/admin?view=products" : "production?view=products", "产品登记", register),
+      link(manageProduction ? "production/admin?view=products" : "production?view=products", can("PLATFORM.PRODUCTION_REGISTER") ? "产品登记" : "产品目录", register),
       link("production/admin", "批次管理", manageProduction),
       link("production/dashboard", "生产经营大屏", production)),
-    ...group("生产配置", link("production/admin?view=equipment", "设备配置", manageProduction)),
+    ...group("生产配置", link("production/admin?view=equipment", "设备配置", equipment)),
   ]);
   for (const item of officeNavigation(officeTabs(can, it, shared).filter(tab => tab.visible))) {
     application(item.code, item.name, item.code === "party" ? "flag" : "briefcase", group("", item.items));
   }
   application("community", "百林社区", "message", group("",
     link("community", "社区动态"),
-    link("community-admin", "内容审核与建议", can("PLATFORM.COMMUNITY_MANAGE")),
-    link("community-admin?view=settings", "社区配置", can("PLATFORM.COMMUNITY_MANAGE"))));
+    link("community-admin", review && suggestions ? "内容审核与建议" : review ? "内容审核" : "建议办理", review || suggestions),
+    link("community-admin?view=settings", "社区配置", can("PLATFORM.COMMUNITY_CONFIG"))));
   application("technical-library", "技术文库", "file", group("",
     link("technical-library", "阅读与写作"),
     link("library-admin", "技术文库管理", can("PLATFORM.LIBRARY_MANAGE"))));
   application("approvals", "审批中心", "check", group("",
     link("approvals", "审批办理"),
+    link("approval-handover", "在途审批改派", can("PLATFORM.APPROVAL_REASSIGN")),
     link("approval-admin", "审批流程管理", can("PLATFORM.APPROVAL_MANAGE_OWN") || can("PLATFORM.APPROVAL_MANAGE_ALL"))));
   application("portal", "公告与反馈", "bell", group("",
     link("portal-admin?tab=announcements", "公告管理", announcements),
@@ -139,6 +147,9 @@ export function platformNavigation(
   if (target === "production" && !jobs && (!register || params.get("view") !== "products")) target = "production/dashboard";
   if (target === "production" && manageProduction && params.get("view") === "products") target = "production/admin";
   if (target === "production/admin" && params.get("view") === "jobs" && jobs) target = "production";
+  // 两个配置页与办理页使用同一路径，不能将无配置权限的直达地址回退为办理页。
+  if (target === "production/admin" && params.get("view") === "equipment" && !equipment) target = "home";
+  if (target === "community-admin" && params.get("view") === "settings" && !can("PLATFORM.COMMUNITY_CONFIG")) target = "home";
 
   const entries = [
     { code: "management", groups: settings }, { code: "maintenance", groups: maintenance }, ...applications,

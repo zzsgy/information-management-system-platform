@@ -31,7 +31,7 @@ public class CommunityAdminController {
     public Object merge(@PathVariable UUID id, @RequestBody Map<String,Object> body, HttpServletRequest r) {
         var ctx = context(r);
         return ok(commands.run(ctx, body, "COMMUNITY_TAG", id, "MERGE_COMMUNITY_TAG",
-                () -> ctx.actor().require(CommunityModeration.MANAGE), () -> tags.merge(ctx, id, body),
+                () -> ctx.actor().require(CommunityModeration.CONFIG), () -> tags.merge(ctx, id, body),
                 key -> tags.receipt(ctx.actor(), key)), r);
     }
 
@@ -59,7 +59,7 @@ public class CommunityAdminController {
     public Object resolve(@PathVariable UUID id, @RequestBody Map<String,Object> body, HttpServletRequest r) {
         var ctx = context(r);
         return ok(commands.run(ctx, body, "COMMUNITY_CONTENT", id, "RESOLVE_COMMUNITY_IDEA",
-                () -> ctx.actor().require(CommunityModeration.MANAGE), () -> moderation.resolve(ctx, id, body),
+                () -> ctx.actor().require(CommunityModeration.SUGGESTIONS), () -> moderation.resolve(ctx, id, body),
                 key -> moderation.content(key, CommunityModeration.Desk.COMMUNITY)), r);
     }
     /** 管理员新增并启用一个敏感词；重复词返回冲突，首次添加绑定集合对象再验证。 */
@@ -67,7 +67,7 @@ public class CommunityAdminController {
     public Object addTerm(@RequestBody Map<String,Object> body, HttpServletRequest r) {
         var ctx = context(r);
         return ok(commands.run(ctx, body, "COMMUNITY_TERM", ApiController.COLLECTION, "CREATE_COMMUNITY_TERM",
-                () -> ctx.actor().require(CommunityModeration.MANAGE), () -> moderation.addTerm(ctx, body),
+                () -> ctx.actor().require(CommunityModeration.CONFIG), () -> moderation.addTerm(ctx, body),
                 key -> moderation.term(ctx.actor(), key)), r);
     }
     /** 管理员启停词条，省略或使用旧版本无法覆盖当前值。 */
@@ -75,7 +75,7 @@ public class CommunityAdminController {
     public Object setTerm(@PathVariable UUID id, @RequestBody Map<String,Object> body, HttpServletRequest r) {
         var ctx = context(r);
         return ok(commands.run(ctx, body, "COMMUNITY_TERM", id, "SET_COMMUNITY_TERM",
-                () -> ctx.actor().require(CommunityModeration.MANAGE), () -> moderation.setTerm(ctx, id, body),
+                () -> ctx.actor().require(CommunityModeration.CONFIG), () -> moderation.setTerm(ctx, id, body),
                 key -> moderation.term(ctx.actor(), key)), r);
     }
     /** 只使用平台认证过滤器写入的身份。 */

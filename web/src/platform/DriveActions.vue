@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, inject, ref } from "vue";
 import { api, dateTime, mutate, profile, query, type Page } from "./api";
+import { canDiagnoseDrive } from "./roleAccess";
 import DriveDeleteReason from "./DriveDeleteReason.vue";
 import ConfirmedDateField from "../components/ConfirmedDateField.vue";
 
@@ -100,6 +101,7 @@ defineExpose({ open });
       <div class="selection"><div v-for="row in items" :key="row.id">{{ row.location ? row.location + " / " : "" }}{{ row.name }} · V{{ row.currentVersion.versionNo }}</div></div>
       <template v-if="mode === 'MENU'">
         <button v-if="items.length === 1" type="button" class="secondary" @click="emit('detail',items[0].id); items = []">文件与版本</button>
+        <a v-if="items.length === 1 && canDiagnoseDrive" class="secondary" :href="'#/diagnosis?type=DOCUMENT&resourceId=' + items[0].id">权限诊断</a>
         <button v-if="items.every(row => row.canFile)" type="button" class="secondary" @click="open(items,'SUBMIT_FILING')">提交归档</button>
         <button v-if="items.every(row => row.canMove)" type="button" class="secondary" @click="open(items,'MOVE')">移动文件</button>
         <button v-if="owner" type="button" class="secondary" @click="open(items,'SET_DUE')">设置合同到期日</button>

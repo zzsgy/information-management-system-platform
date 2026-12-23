@@ -228,6 +228,33 @@ class CommunityIntegrationTest {
         manage(path,"PUT",Map.of("roles",roles),target,"USER","ASSIGN_ROLES",read(admin,path).path("authVersion").asInt());
     }
 
+    /** 同一个员工分次接手审核、建议、配置。换岗后不能沿用前一岗位的管理接口。 */
+    @Test void communitySpecialistsSeeOnlyTheirOwnDesk() throws Exception {
+        var body=post("请增加园区座椅"); body.put("image",imageData("png"));
+        String id=ok(submit(posts,body)).path("id").asString();
+        duties(reader,"COMMUNITY_REVIEW"); reader=loginAgain(reader);
+        assertTrue(read(reader,manage+"/content?status=PENDING").toString().contains(id));
+        assertEquals(403,request(reader,manage+"/content?echo=OPEN","GET",null,Map.of()).statusCode());
+        assertEquals(403,request(reader,manage+"/terms","GET",null,Map.of()).statusCode());
+        ok(request(reader,manage+"/content/"+id+"/review","POST",Map.of("status","PUBLISHED"),
+            Map.of("X-Reauth-Token",readProof(reader,id,"COMMUNITY_CONTENT","REVIEW_COMMUNITY_CONTENT"),
+                "X-Operation-Id",UUID.randomUUID().toString(),"X-Expected-Version","1")));
+
+        duties(reader,"COMMUNITY_SUGGESTIONS"); reader=loginAgain(reader);
+        assertEquals(403,request(reader,manage+"/content","GET",null,Map.of()).statusCode());
+        assertEquals(403,request(reader,manage+"/content/"+id+"/image","GET",null,Map.of()).statusCode());
+        assertEquals(200,request(reader,posts+"/"+id+"/image","GET",null,Map.of()).statusCode());
+        assertTrue(read(reader,manage+"/content?echo=OPEN").toString().contains(id));
+        ok(request(reader,manage+"/content/"+id+"/resolve","POST",Map.of("response","已安排现场核查"),
+            Map.of("X-Reauth-Token",readProof(reader,id,"COMMUNITY_CONTENT","RESOLVE_COMMUNITY_IDEA"),
+                "X-Operation-Id",UUID.randomUUID().toString(),"X-Expected-Version","2")));
+        assertTrue(read(reader,manage+"/content?echo=RESOLVED").toString().contains(id));
+
+        duties(reader,"COMMUNITY_CONFIG"); reader=loginAgain(reader);
+        assertEquals(403,request(reader,manage+"/content","GET",null,Map.of()).statusCode());
+        assertEquals(403,request(reader,manage+"/content?echo=RESOLVED","GET",null,Map.of()).statusCode());
+        assertEquals(200,request(reader,manage+"/terms","GET",null,Map.of()).statusCode());
+    }
     /** 文库评论的记录类型是普通评论，审核队列、图片和写命令须跟随所属文章。 */
     @Test void delegatedDesksSeparateArticlesCommentsAndSettings() throws Exception {
         String article=UUID.randomUUID().toString(), library="/admin/technical-library";

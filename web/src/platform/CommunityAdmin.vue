@@ -6,7 +6,7 @@ import { computed, inject, onMounted, ref } from "vue";
 import EmptyState from "./EmptyState.vue";
 import CommunityTagAdmin from "./CommunityTagAdmin.vue";
 import { channels } from "./community";
-import { api, COLLECTION, dateTime, mutate, query, type Page } from "./api";
+import { api, can, COLLECTION, dateTime, mutate, query, type Page } from "./api";
 
 /** 管理接口只投影公开名和内容，匿名记录也使用独立马甲。 */
 interface ReviewItem {
@@ -58,8 +58,13 @@ const channelNames: Record<string, string> = Object.fromEntries(
 );
 const props = defineProps<{ library?: boolean }>();
 const configuring = !props.library && new URLSearchParams(location.hash.split("?")[1]).get("view") === "settings";
-const visibleTabs = tabs.filter(item => ["terms", "tags"].includes(item.key) === configuring);
-const tab = ref<Tab>(configuring ? "terms" : "review"),
+const visibleTabs = tabs.filter(item => {
+  if (props.library) return item.key === "review";
+  if (item.key === "review") return !configuring && can("PLATFORM.COMMUNITY_REVIEW");
+  if (item.key === "echo") return !configuring && can("PLATFORM.COMMUNITY_SUGGESTIONS");
+  return configuring && can("PLATFORM.COMMUNITY_CONFIG");
+});
+const tab = ref<Tab>(visibleTabs[0]!.key),
   status = ref("PENDING"),
   echo = ref("OPEN");
 const kind = ref('');
@@ -88,6 +93,10 @@ function toggleArticle(id: string) {
   else expandedArticles.value.add(id);
 }
 const base = props.library ? "/admin/technical-library" : "/admin/community";
+/** 建议列表只含已公开的主帖，配图使用员工端接口，无需获取审核队列权限。 */
+function imageUrl(id: string) {
+  return tab.value === "echo" ? `/api/v1/community/posts/${id}/image` : `/api/v1${base}/content/${id}/image`;
+}
 /** 防止慢请求覆盖切换后的审核分组或页码。 */
 let generation = 0;
 
@@ -241,12 +250,12 @@ onMounted(load);
   <section class="community-admin" :class="{ 'library-admin': library }">
     <header class="portal-heading">
       <div>
-        <h1>{{ library ? "技术文库管理" : configuring ? "社区配置" : "内容审核与建议" }}</h1>
-        <p class="muted">{{ library ? "审核技术文章和文章评论，管理已发布的内容。" : configuring ? "维护敏感词库和社区分类标签。" : "审核动态、评论和投票，办理员工建议。" }}</p>
+        <h1>{{ library ? "技术文库管理" : configuring ? "社区配置" : visibleTabs.length === 2 ? "内容审核与建议" : tab === "echo" ? "建议办理" : "内容审核" }}</h1>
+        <p class="muted">{{ library ? "审核技术文章和文章评论，管理已发布的内容。" : configuring ? "维护敏感词库和社区分类标签。" : tab === "echo" ? "查看员工建议，公开回复办理结果。" : "审核动态、评论和投票。" }}</p>
       </div>
       <a v-if="library" class="return-library" href="#/technical-library">返回技术文库</a>
     </header>
-    <nav v-if="!library" class="module-tabs" aria-label="社区管理分类">
+    <nav v-if="visibleTabs.length > 1" class="module-tabs" aria-label="社区管理分类">
       <button
         v-for="item in visibleTabs"
         :key="item.key"
@@ -389,13 +398,13 @@ onMounted(load);
           </ul>
           <a
             v-if="item.hasImage"
-            :href="`/api/v1${base}/content/${item.id}/image`"
+            :href="imageUrl(item.id)"
             target="_blank"
             rel="noopener"
             aria-label="查看原图（新窗口）"
             ><img
               class="review-image"
-              :src="`/api/v1${base}/content/${item.id}/image`"
+              :src="imageUrl(item.id)"
               alt="提交审核的配图"
               loading="lazy"
           /></a>

@@ -178,7 +178,7 @@ onBeforeUnmount(() => {
     <div class="page-heading">
       <div>
         <h1>生产中心</h1>
-        <p>{{ equipmentView ? "维护生产设备和关联工序。" : productsView ? "登记产品和生产路线。" :
+        <p>{{ equipmentView ? "维护生产设备和关联工序。" : productsView ? (overview?.canRegister ? "登记产品和生产路线。" : "查看产品和生产路线。") :
           admin ? "建立生产批次，跟踪生产进度和报警。" : "选择生产批号，查看当前进度并提交节点单据。" }}</p>
       </div>
       <a v-if="overview" class="secondary" href="#/production/dashboard"><Icon name="chart" :size="16" />经营大屏</a>
@@ -193,7 +193,7 @@ onBeforeUnmount(() => {
       正在读取生产批次…
     </div>
     <template v-if="overview">
-      <div v-if="admin && !overview.canManage" class="pr-card" role="alert">
+      <div v-if="admin && !(equipmentView ? overview.canManageEquipment : overview.canManage)" class="pr-card" role="alert">
         当前账号没有生产管理权限。
       </div>
       <template v-else>

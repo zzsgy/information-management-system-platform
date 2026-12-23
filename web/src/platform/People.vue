@@ -41,15 +41,21 @@ interface DirectoryUser extends User {
   mobilePhone: string | null;
   contactEmail: string | null;
 }
-/** 列表状态按当前页维护，任何查询过期后都不能覆盖较新的结果。 */
-const tab = ref(portalParams().get("tab") === "departments" ? "departments" : "users"),
-  keyword = ref(""),
+/** 后退只恢复当前操作员在本条浏览记录中的查询位置，名单由服务端重新读取。 */
+const params = portalParams();
+const snapshot = history.state?.employeeList;
+const restored = snapshot?.user === profile.value?.user.id ? snapshot : null;
+const filterStatus = params.get("status") || "";
+const tab = ref(params.get("tab") === "departments" ? "departments" : "users"),
+  keyword = ref<string>(restored?.filters.keyword ?? ""),
   /** 按当前人员或部门标签页提交的补充条件。 */
-  departmentFilter = ref(""),
+  departmentFilter = ref<string>(restored?.filters.departmentId ?? ""),
   parentFilter = ref(""),
-  emailFilter = ref(""),
-  status = ref(""),
-  page = ref(1),
+  emailFilter = ref<string>(restored?.filters.email ?? ""),
+  status = ref<string>(restored?.filters.status ??
+    (tab.value === "departments" && filterStatus === "ACTIVE" ? "ACTIVE" :
+     tab.value === "users" && ["READY","PENDING","DISABLED","DEPARTED"].includes(filterStatus) ? filterStatus : "")),
+  page = ref<number>(restored?.page ?? 1),
   total = ref(0),
   hasNext = ref(false),
   loading = ref(false),
@@ -65,6 +71,10 @@ let queryVersion = 0;
 /** 批量重置使用屏幕上已经应用的筛选，未提交的输入不改变作用范围。 */
 const appliedUserFilters = ref<Record<string, string> | null>(null);
 const resettingPending = ref(false);
+const pendingDialog = ref<HTMLDialogElement | null>(null);
+const pendingPreview = ref<Page<Pick<User, "name" | "employeeNo" | "departmentId">>>();
+const previewLoading = ref(false);
+const previewError = ref("");
 const userCriteria = computed(() => ({
   keyword: keyword.value, status: status.value,
   departmentId: departmentFilter.value, email: emailFilter.value,
@@ -232,18 +242,35 @@ async function resetPassword() {
     saving.value = false;
   }
 }
+/** 预览只读，切页仍沿用人员列表最后一次成功查询的范围。 */
+async function previewPendingPasswords(current: number) {
+  if (!appliedUserFilters.value) return;
+  previewLoading.value = true;
+  previewError.value = "";
+  if (!pendingDialog.value?.open) pendingDialog.value?.showModal();
+  try {
+    pendingPreview.value = await api(
+      `/admin/users/pending-password-reset?${query({ ...appliedUserFilters.value, page: current, pageSize: 20 })}`,
+    );
+  } catch (failure) {
+    previewError.value = (failure as Error).message;
+  } finally {
+    previewLoading.value = false;
+  }
+}
 /** 交给服务端按筛选跨页处理，只需验证一次 IT 本人密码。 */
 async function resetPendingPasswords() {
-  if (!appliedUserFilters.value || resettingPending.value) return;
+  if (!appliedUserFilters.value || !pendingPreview.value?.total || resettingPending.value) return;
   const filters = appliedUserFilters.value;
   resettingPending.value = true;
   error.value = "";
   try {
     const password = await askPassword(
-      "将当前筛选结果中所有页的待设密账号密码重置为各自工号，24 小时内首次登录须修改密码。请输入本人密码。",
+      `本次筛选包含 ${pendingPreview.value.total} 个待设密账号。将其密码重置为各自工号，24 小时内首次登录须修改密码。请输入本人密码。`,
       { heading: "一键重置待设密密码", confirmLabel: "确认批量重置", danger: true },
     );
     if (password === null) return;
+    pendingDialog.value?.close();
     const result = await mutate<{ resetCount: number }>(
       "/admin/users/pending-password-reset",
       "POST",
@@ -474,6 +501,13 @@ function flip(delta: number) {
   page.value += delta;
   void load(appliedUserFilters.value ?? undefined);
 }
+function rememberList() {
+  if (!appliedUserFilters.value) return;
+  history.replaceState({
+    ...history.state,
+    employeeList: { user: profile.value?.user.id, filters: { ...appliedUserFilters.value }, page: page.value, scroll: window.scrollY },
+  }, "");
+}
 function clearFilters() {
   keyword.value = "";
   status.value = "";
@@ -490,6 +524,7 @@ onMounted(async () => {
   try {
     await loadDepartments();
     await load();
+    if (restored) await nextTick(() => window.scrollTo(0, restored.scroll));
   } catch (failure) {
     error.value = (failure as Error).message;
   }
@@ -556,7 +591,8 @@ onMounted(async () => {
           @change="search"
         >
           <option value="">全部状态</option>
-          <option value="ACTIVE">正常</option>
+          <option :value="tab === 'users' ? 'READY' : 'ACTIVE'">正常</option>
+          <option v-if="tab === 'users'" value="PENDING">待设密</option>
           <option value="DISABLED">已停用</option>
           <option v-if="tab === 'users'" value="DEPARTED">已离职</option>
         </select></label
@@ -590,8 +626,8 @@ onMounted(async () => {
       <span v-if="filtersChanged" role="status">筛选条件有改动，请先搜索再批量重置。</span>
       <span v-else>批量操作仅处理当前查询所有页中的待设密账号。</span>
       <button type="button" class="text-button people-bulk-reset"
-        :disabled="loading || resettingPending || !appliedUserFilters || !!filtersChanged || !total"
-        @click="resetPendingPasswords">
+        :disabled="loading || previewLoading || resettingPending || !appliedUserFilters || !!filtersChanged || !total || (!!status && status !== 'PENDING')"
+        @click="previewPendingPasswords(1)">
         {{ resettingPending ? "正在重置…" : "一键重置待设密密码" }}
       </button>
     </div>
@@ -667,6 +703,10 @@ onMounted(async () => {
               >
                 {{ user.status === "ACTIVE" ? "停用" : "启用" }}
               </button>
+              <div v-if="canAssignRoles" class="people-inspection">
+                <a v-if="user.status === 'ACTIVE'" class="text-button" :href="'#/roles?view=effective&userId=' + user.id" @click="rememberList">查看权限</a>
+                <a class="text-button" :href="'#/grant-history?userId=' + user.id" @click="rememberList">授权记录</a>
+              </div>
             </td>
           </tr>
         </tbody>
@@ -753,6 +793,47 @@ onMounted(async () => {
       </div>
     </footer>
   </section>
+  <dialog
+    ref="pendingDialog"
+    class="form-dialog flow-dialog"
+    aria-labelledby="pending-preview-title"
+    @close="pendingPreview = undefined"
+  >
+    <div class="flow-dialog-shell">
+      <header class="flow-dialog-header">
+        <h2 id="pending-preview-title">核对批量重置名单</h2>
+        <button type="button" class="icon-button" aria-label="关闭名单" @click="pendingDialog?.close()">×</button>
+      </header>
+      <div class="flow-dialog-body">
+        <p v-if="previewError" class="form-error" role="alert">{{ previewError }}</p>
+        <p v-else-if="previewLoading" role="status">正在读取待设密账号…</p>
+        <template v-else-if="pendingPreview?.total">
+          <p>本次将重置当前筛选所有页中的 <strong>{{ pendingPreview.total }}</strong> 个待设密账号，密码将设为各自工号。</p>
+          <div class="table-scroll">
+            <table class="pending-table">
+              <thead><tr><th>姓名</th><th>工号</th><th>所属部门</th></tr></thead>
+              <tbody>
+                <tr v-for="item in pendingPreview.items" :key="item.employeeNo">
+                  <td>{{ item.name }}</td><td>{{ item.employeeNo }}</td>
+                  <td>{{ departmentNames.get(item.departmentId) || "—" }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <div v-if="pendingPreview.total > pendingPreview.pageSize" class="list-pagination">
+            <button class="secondary" :disabled="pendingPreview.page <= 1" @click="previewPendingPasswords(pendingPreview.page - 1)">上一页</button>
+            <span>第 {{ pendingPreview.page }} 页</span>
+            <button class="secondary" :disabled="!pendingPreview.hasNext" @click="previewPendingPasswords(pendingPreview.page + 1)">下一页</button>
+          </div>
+        </template>
+        <p v-else>当前筛选结果中没有可重置的待设密账号。</p>
+      </div>
+      <footer class="flow-dialog-footer">
+        <button class="secondary" @click="pendingDialog?.close()">取消</button>
+        <button class="primary" :disabled="previewLoading || !!previewError || !pendingPreview?.total || resettingPending" @click="resetPendingPasswords">核对无误，继续验证</button>
+      </footer>
+    </div>
+  </dialog>
   <dialog
     ref="importDialog"
     aria-labelledby="people-import-title"
@@ -851,7 +932,7 @@ onMounted(async () => {
               <p v-else-if="editUser.id === profile?.user.id" class="field-note">本人转岗请由其他经办人办理。</p>
               <template v-else>
                 <p class="field-note">转岗需另填批准依据和交接说明。仅带入员工和新部门，本页其他修改不会保存。</p>
-                <a class="transfer-link" :href="'#/personnel?' + query({ tab: 'transfer', userId: editUser.id, targetDepartmentId: departmentId })">
+                <a class="transfer-link" :href="'#/personnel?' + query({ tab: 'transfer', userId: editUser.id, targetDepartmentId: departmentId })" @click="rememberList">
                   前往办理正式转岗 →
                 </a>
               </template>
@@ -1189,6 +1270,8 @@ onMounted(async () => {
   color: var(--text-secondary);
 }
 .people-bulk-reset { font-size: 12px; }
+.pending-table { table-layout: fixed; white-space: normal; overflow-wrap: anywhere; }
+.people-inspection a { display: inline-block; padding-block: 4px; text-decoration: none; }
 .directory-list { container-type: inline-size; }
 .directory-table { table-layout: fixed; white-space: normal; }
 .directory-table td { overflow-wrap: anywhere; }
@@ -1213,7 +1296,7 @@ onMounted(async () => {
     .directory-table td { min-width: 0; padding: 0; border: none; }
     .directory-table td:first-child { grid-area: 1 / 1; }
     .directory-table td:nth-child(4) { grid-area: 1 / 2; }
-    .directory-table td:last-child { grid-area: 1 / 3; }
+    .directory-table td:last-child { grid-area: 1 / 3; max-width: 266px; }
     .directory-table td[data-label] { grid-column: 1 / -1; }
     .directory-table td[data-label]::before { content: attr(data-label); margin-right: 12px; color: var(--text-secondary); }
     .directory-table small { display: inline; margin-left: 8px; }

@@ -16,15 +16,24 @@ public class AccountController {
     @PostMapping("/auth/password-recovery/complete") public Map<String,Object> complete(@RequestBody Map<String,Object> body,HttpServletRequest r){return ok(recovery.complete(body,r.getRemoteAddr(),ApiController.requestId(r)),r);}
     /** 管理重置复用既有权限、再验证、版本与幂等事务，不直接返回临时密码。 */
     @PostMapping("/admin/users/{id}/password-reset") public Map<String,Object> reset(@PathVariable String id,@RequestBody Map<String,Object> body,HttpServletRequest r){UUID target=Inputs.uuid(id);var ctx=context(r);return ok(commands.run(ctx,body,"USER",target,"RESET_PASSWORD",()->ctx.actor().require("PLATFORM.USERS_MANAGE"),()->recovery.reset(ctx,target,body),key->Sql.map("objectId",key,"state","SUCCEEDED")),r);}
+    private void requirePendingReset(Actor actor) {
+        actor.require("PLATFORM.USERS_MANAGE");
+        if (!actor.systemAdministrator()) throw ApiFault.denied();
+    }
+    /** 仅可重置的 IT 管理员可按人员筛选分页核对名单，不读取凭据。 */
+    @GetMapping("/admin/users/pending-password-reset")
+    public Map<String,Object> previewPending(@RequestParam Map<String,String> query, HttpServletRequest r) {
+        var operator = actor(r);
+        requirePendingReset(operator);
+        return ok(directory.pendingPasswordPreview(operator,query),r);
+    }
     /** 仅平台 IT 可操作；接收人员列表筛选，返回重置数量，失败沿用管理事务回滚。 */
     @PostMapping("/admin/users/pending-password-reset")
     public Map<String,Object> resetPending(@RequestBody Map<String,String> filters, HttpServletRequest r) {
         var ctx=context(r);
         return ok(commands.run(ctx,new LinkedHashMap<>(filters),"COLLECTION",ApiController.COLLECTION,
-            AccountRecovery.RESET_PENDING_PASSWORDS,()->{
-                ctx.actor().require("PLATFORM.USERS_MANAGE");
-                if(!ctx.actor().systemAdministrator())throw ApiFault.denied();
-            },()->recovery.resetPending(ctx,filters),recovery::pendingResetReceipt),r);
+            AccountRecovery.RESET_PENDING_PASSWORDS,()->requirePendingReset(ctx.actor()),
+            ()->recovery.resetPending(ctx,filters),recovery::pendingResetReceipt),r);
     }
 
     /** 本人资料只读接口，基础身份和当前角色沿用现有投影。 */

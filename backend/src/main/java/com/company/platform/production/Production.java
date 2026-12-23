@@ -13,7 +13,9 @@ import org.springframework.transaction.annotation.Transactional;
 /** 生产台账与人工报警。业务单据保留提交事实，批次进度由有管理权的岗位登记。 */
 @Service
 public class Production {
-    public static final String VIEW="PLATFORM.PRODUCTION_VIEW", SUBMIT="PLATFORM.PRODUCTION_SUBMIT", MANAGE="PLATFORM.PRODUCTION_MANAGE";
+    public static final String VIEW="PLATFORM.PRODUCTION_VIEW", SUBMIT="PLATFORM.PRODUCTION_SUBMIT";
+    /** 批次、报警和原单查阅由批次管理人员负责，单独的设备管理员只维护目录。 */
+    private static final String MANAGE="PLATFORM.PRODUCTION_BATCH", EQUIPMENT="PLATFORM.PRODUCTION_EQUIPMENT";
     private final Sql db;
     private final ProductionWork work;
     private final IdentityService identity;
@@ -48,7 +50,7 @@ public class Production {
             SELECT id,workshop,code,name,node_name,status,enabled,version
             FROM portal.production_equipment WHERE enabled OR ?
             ORDER BY workshop,lower(code)
-            """, actor.actions().contains(MANAGE));
+            """, actor.actions().contains(EQUIPMENT));
         return Sql.map("items", items.stream()
                 .map(row -> Sql.view(row, "id,workshop,code,name,node_name,status,enabled,version")).toList());
     }
@@ -57,7 +59,7 @@ public class Production {
     @Transactional
     public Map<String,Object> saveEquipment(Actor actor, UUID operation, UUID request, UUID id, Map<String,Object> body) {
         boolean create = id == null;
-        return command(actor, operation, request, MANAGE, create ? "PRODUCTION_EQUIPMENT_CREATE" : "PRODUCTION_EQUIPMENT_UPDATE", id, body, () -> {
+        return command(actor, operation, request, EQUIPMENT, create ? "PRODUCTION_EQUIPMENT_CREATE" : "PRODUCTION_EQUIPMENT_UPDATE", id, body, () -> {
             if (create) Inputs.only(body, "workshop","code","name","nodeName","status","enabled");
             else Inputs.only(body, "workshop","code","name","nodeName","status","enabled","version");
             String workshop = Inputs.choice(body.get("workshop"), "B33","B15");
@@ -106,7 +108,8 @@ public class Production {
         var mine=new HashSet<>(db.rows("SELECT DISTINCT batch_id FROM portal.production_duty WHERE person_id=?",actor.userId()).stream().map(d->d.get("batch_id")).toList());
         for(var batch:batches)batch.put("myDuty",mine.contains(batch.get("id")));
         var alerts=db.rows(ALARM_SQL+" WHERE a.resolved_at IS NULL OR a.resolved_at >= now()-interval '7 days' ORDER BY active DESC,a.occurred_at DESC,a.id").stream().map(a->Sql.view(a,ALARM_FIELDS)).toList();
-        return Sql.map("canManage",actor.actions().contains(MANAGE),"canRegister",actor.actions().contains(ProductionWork.REGISTER),"canSubmit",actor.actions().contains(SUBMIT),
+        return Sql.map("canManage",actor.actions().contains(MANAGE),"canManageEquipment",actor.actions().contains(EQUIPMENT),
+                "canRegister",actor.actions().contains(ProductionWork.REGISTER),"canSubmit",actor.actions().contains(SUBMIT),
             "routes",routes.stream().filter(r->r.get("template")==null).toList(),"versions",routes.stream().filter(r->r.get("template")!=null).toList(),"batches",batches,"alarms",alerts);
     }
     /** 经营大屏按批次标识联动当前筛选。仅限查看生产监控的账号，不返回单据、人员或异常原文。 */
