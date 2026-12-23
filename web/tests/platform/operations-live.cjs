@@ -37,7 +37,7 @@ async function login(p, no) {
     .getByLabel("登录密码", { exact: true })
     .fill(config.IMS_PLATFORM_ADMIN_PASSWORD);
   await p.getByRole("button", { name: "登录工作台" }).click();
-  await expect(p.getByRole("navigation", { name: "主导航" })).toBeVisible();
+  await expect(p.getByRole("navigation", { name: "我的应用" })).toBeVisible();
 }
 async function get(p, route) {
   const response = await p.request.get(base + "/api/v1" + route);
@@ -110,11 +110,12 @@ async function create(p, kind, sourceBackupId) {
     browser = await chromium.launch({ channel: "msedge", headless: true });
     const admin = await page();
     await login(admin, config.IMS_PLATFORM_ADMIN_NO);
-    await admin.locator(".portal-management-menu summary").click();
-    await admin.getByRole("link", { name: "运维与保护", exact: true }).click();
+    await admin.getByRole("link", { name: "运维与审计", exact: true }).click();
     await expect(
-      admin.getByRole("heading", { name: "运行状态与维护中心" }),
+      admin.getByRole("heading", { name: "运行监控", exact: true }),
     ).toBeVisible();
+    await expect(admin.getByRole("region", { name: "部署运行配置" })).toHaveCount(0);
+    await expect(admin.getByRole("region", { name: "备份计划" })).toHaveCount(0);
     const phase = process.env.IMS_OPS_BROWSER_PHASE || "initial";
     if (phase === "initial") {
       // 关闭本轮测试遗留的等待请求，保留记录及审计，确保队列仍可操作。
@@ -135,7 +136,7 @@ async function create(p, kind, sourceBackupId) {
           );
       }
       const reason = "页面保护检查-" + crypto.randomUUID().slice(0, 8);
-      await admin.getByLabel(/^任务类型/).selectOption("PROTECTION_CHECK");
+      await admin.getByRole("region", { name: "检查与维护申请" }).getByLabel(/^任务类型/).selectOption("PROTECTION_CHECK");
       await admin.getByLabel("申请依据", { exact: true }).fill(reason);
       await admin
         .getByRole("button", { name: "提交申请", exact: true })
@@ -158,7 +159,7 @@ async function create(p, kind, sourceBackupId) {
       assert.equal(detail.summary.protection.ready, false);
       assert.ok(!JSON.stringify(detail).includes("D:/"));
       await admin
-        .getByRole("button", { name: "刷新状态", exact: true })
+        .getByRole("button", { name: "刷新列表", exact: true })
         .click();
       await expect(admin.getByText("最近检查：发现未就绪项")).toBeVisible();
       passed("真实保护探针与PDF子进程；未配置项不伪报保护成功");
@@ -201,6 +202,9 @@ async function create(p, kind, sourceBackupId) {
       );
       assert.equal(cancelled.state, "CANCELLED");
       passed("维护排队和取消保留完整记录");
+      await admin.getByRole("link", { name: "备份与恢复", exact: true }).click();
+      await expect(admin.getByRole("heading", { name: "备份与恢复", exact: true })).toBeVisible();
+      await expect(admin.getByRole("region", { name: "检查与维护申请" })).toHaveCount(0);
       await admin.getByLabel("保留天数", { exact: true }).fill("30");
       await admin
         .getByLabel("变更依据", { exact: true })
@@ -223,7 +227,7 @@ async function create(p, kind, sourceBackupId) {
       await login(staff, employeeNo);
       assert.equal(
         await staff
-          .getByRole("link", { name: "运维与保护", exact: true })
+          .getByRole("link", { name: "运维与审计", exact: true })
           .count(),
         0,
       );
@@ -287,6 +291,7 @@ async function create(p, kind, sourceBackupId) {
       assert.equal(restore.summary.recordDigestsMatched, true);
       assert.equal(restore.summary.fileDigestsMatched, true);
       assert.equal(failure.state, "FAILED");
+      await admin.getByRole("link", { name: "备份与恢复", exact: true }).click();
       await admin
         .getByRole("navigation", { name: "运维分类" })
         .getByRole("button", { name: "独立备份", exact: true })

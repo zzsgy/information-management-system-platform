@@ -1,0 +1,64 @@
+import { describe, expect, it } from "vitest";
+import { platformNavigation } from "../../src/platform/platformNavigation";
+
+function menu(route: string, actions: string[], it = false, shared = false, archiveSuper = false) {
+  return platformNavigation(route, action => actions.includes(action), it, shared, archiveSuper);
+}
+
+describe("工作台与管理入口按实际职责分区", () => {
+  it("普通员工和文库审核员不能通过旧入口进入设置或运维", () => {
+    for (const actions of [[], ["PLATFORM.LIBRARY_MANAGE"]]) {
+      for (const route of ["management", "system-settings", "operations-console", "roles?view=assign", "community-admin"]) {
+        expect(menu(route, actions).page).toBe("home");
+      }
+    }
+    expect(menu("library-admin", ["PLATFORM.LIBRARY_MANAGE"]).module).toBe("technical-library");
+  });
+  it("档案经办和设备配置可以分别授予，旧地址按原有优先级打开", () => {
+    const catalog = ["ARCHIVE.CATALOG_MANAGE"];
+    const device = ["PLATFORM.SCAN_DEVICES_MANAGE"];
+    expect(menu("scanning", catalog).active).toBe("scanning?tab=batches");
+    expect(menu("scanning", device).module).toBe("management");
+    expect(menu("scanning?tab=devices", catalog).page).toBe("home");
+    expect(menu("scanning?tab=batches", device).page).toBe("home");
+    expect(menu("scanning?tab=devices", [...catalog, ...device]).module).toBe("management");
+    expect(menu("imports?type=EMPLOYEE", catalog).page).toBe("home");
+    expect(menu("imports", [...catalog, "PLATFORM.USERS_MANAGE"]).module).toBe("archive");
+  });
+  it("公告、反馈办理不附带网站管理，业务直达保留其它参数", () => {
+    const feedback = ["PLATFORM.FEEDBACK_MANAGE"];
+    expect(menu("portal-admin?tab=sites", feedback).page).toBe("home");
+    expect(menu("portal-admin?id=1&tab=feedback", feedback).module).toBe("portal");
+    expect(menu("portal-admin", feedback).settings).toEqual([]);
+    expect(menu("portal-admin", ["PLATFORM.SITES_MANAGE"]).module).toBe("management");
+  });
+  it("改派与通知队列需要匹配当前管理身份", () => {
+    const config = ["ARCHIVE.CONFIG_MANAGE"];
+    expect(menu("operations", config).page).toBe("home");
+    expect(menu("operations", config, false, false, true).module).toBe("archive");
+    expect(menu("operations", config, true, false, true).page).toBe("home");
+    expect(menu("operations", ["PLATFORM.OPERATIONS_MANAGE"], true).module).toBe("maintenance");
+    expect(menu("personnel?tab=handover", config).page).toBe("home");
+    expect(menu("personnel", config, false, false, true).module).toBe("archive");
+  });
+  it("单独转岗职责不能打开离职办理", () => {
+    const actions = ["PLATFORM.PERSONNEL_TRANSFER"];
+    expect(menu("personnel?tab=transfer&userId=1", actions).module).toBe("personnel");
+    expect(menu("personnel?tab=departure", actions).page).toBe("home");
+    expect(menu("employee-departure", actions).page).toBe("home");
+    expect(menu("employee-departure", ["PLATFORM.USERS_MANAGE"], true).module).toBe("management");
+  });
+  it("具名 IT 与通用 IT 的预约、配置和具体会议链接分流", () => {
+    expect(menu("meetings", [], true).page).toBe("meetings");
+    expect(menu("meeting-config", [], true).page).toBe("meeting-config");
+    expect(menu("meetings", [], true, true).page).toBe("meeting-config");
+    expect(menu("meetings?id=1", [], true, true).page).toBe("meetings");
+    expect(menu("meeting-config", []).page).toBe("home");
+  });
+  it("仅有生产查看权进入大屏，保留旧链接和产品登记入口", () => {
+    const view = ["PLATFORM.PRODUCTION_VIEW"];
+    expect(menu("production-monitor", view).page).toBe("production/dashboard");
+    expect(menu("production/admin", view).page).toBe("home");
+    expect(menu("production?view=products", [...view,"PLATFORM.PRODUCTION_REGISTER"]).active).toBe("production?view=products");
+  });
+});

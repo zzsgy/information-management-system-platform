@@ -136,9 +136,8 @@ const listFilters = ref<Record<string, string>>({});
   <section class="operations-workspace">
     <header class="operations-heading">
       <div>
-        <span class="eyebrow">投递有据，异常可追</span>
-        <h1>通知投递</h1>
-        <p class="muted">查看重试进展，在修复原因后继续原投递。</p>
+        <h1>档案通知</h1>
+        <p class="muted">跟踪档案审批、借阅等业务通知。修复后可重试原通知，审批结果和收件人保持不变。</p>
       </div>
     </header>
     <div class="operations-status">

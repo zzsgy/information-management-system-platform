@@ -2,6 +2,7 @@
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import Icon from "../preview/PlatformIcon.vue";
 import { api, dateTime } from "./api";
+import { systemAdministrator } from "./roleAccess";
 defineProps<{ showHealthy?: boolean }>();
 interface Health {
   warning: boolean;
@@ -100,7 +101,9 @@ onUnmounted(() => {
         <li v-for="check in health.runtimeChecks" :key="check.name">{{ check.name }}：{{ check.message }}<span v-if="check.errorCode">（{{ check.errorCode }}）</span><span v-if="!check.ready && check.requestId">；检查请求编号：{{ check.requestId }}</span></li>
       </ul>
     </details>
-    <a v-if="!showHealthy" href="#/operations-console" aria-label="进入运维与保护配置服务">进入运维与保护 <Icon name="arrow" :size="15" /></a>
+    <a v-if="!showHealthy" :href="systemAdministrator ? '#/operations-console?view=services' : '#/operations-console'">
+      {{ systemAdministrator ? "进入部署与服务" : "进入运行监控" }} <Icon name="arrow" :size="15" />
+    </a>
   </section>
 </template>
 <style scoped>

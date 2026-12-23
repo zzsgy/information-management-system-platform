@@ -53,13 +53,14 @@ export const officeRoles = new Set(
   ]),
 );
 
-/** 只根据已登录账号的明示动作生成当前可见子项，会议沿用原有身份分流。 */
+/** 只根据已登录账号的明示动作生成当前可见子项，具名管理员保留员工会议入口。 */
 export function officeTabs(
   can: (action: string) => boolean,
   administrator: boolean,
+  sharedAccount = false,
 ) {
   return [
-    { code: "meetings", name: "会议预约", visible: !administrator },
+    { code: "meetings", name: "会议预约", visible: !sharedAccount },
     { code: "meeting-config", name: "会议配置", visible: administrator },
     ...officeSections.map(({ code, name, permission }) => ({
       code,

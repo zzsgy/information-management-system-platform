@@ -88,29 +88,8 @@ public class IdentityService {
         checkCatalogFence();
         UUID user=(UUID)row.get("id"); int auth=((Number)row.get("auth_version")).intValue(); ledger.check(user,auth);
         boolean setup=Boolean.TRUE.equals(row.get("password_setup_required"));
-        List<Map<String,Object>> roles=setup?List.of():db.rows("SELECT r.* FROM iam.user_role ur JOIN iam.role r ON r.id=ur.role_id WHERE ur.user_id=? AND ur.state='ACTIVE' AND r.status='ACTIVE' AND ur.valid_from<=CURRENT_TIMESTAMP AND (ur.valid_until IS NULL OR ur.valid_until>CURRENT_TIMESTAMP) ORDER BY r.module,r.code",user).stream().map(r->Sql.view(r,ROLE_FIELDS)).toList();
-        Set<String> allow=new HashSet<>(), deny=new HashSet<>();
-        if (!setup) {
-            for (var p:db.rows("SELECT p.code,rp.effect FROM iam.user_role ur JOIN iam.role r ON r.id=ur.role_id JOIN iam.role_permission rp ON rp.role_id=r.id JOIN iam.permission p ON p.id=rp.permission_id AND p.module=r.module WHERE ur.user_id=? AND ur.state='ACTIVE' AND r.status='ACTIVE' AND ur.valid_from<=CURRENT_TIMESTAMP AND (ur.valid_until IS NULL OR ur.valid_until>CURRENT_TIMESTAMP) AND rp.scope_policy='COMPANY' AND (r.module,r.code)<>('PLATFORM','IT_ADMIN')",user)) (p.get("effect").equals("DENY")?deny:allow).add((String)p.get("code"));
-            for (var p:db.rows("SELECT p.code,pa.effect FROM iam.permission_assignment pa JOIN iam.permission p ON p.id=pa.permission_id WHERE pa.user_id=? AND pa.state='ACTIVE' AND pa.valid_from<=CURRENT_TIMESTAMP AND (pa.valid_until IS NULL OR pa.valid_until>CURRENT_TIMESTAMP)",user)) {
-                // 本批没有个人增权写入口；已有明确拒绝仍具有最高优先级。
-                if (p.get("effect").equals("DENY")) deny.add((String)p.get("code"));
-            }
-            allow.removeAll(deny);
-            // 平台 IT 只展开固定管理动作，通用账号另有申请借阅所需的入口。
-            if (roles.stream().anyMatch(r -> "PLATFORM".equals(r.get("module")) && "IT_ADMIN".equals(r.get("code")))) {
-                for (var permission : db.rows("SELECT code FROM iam.permission WHERE iam.it_management_action(code)"))
-                    allow.add((String) permission.get("code"));
-                if (Boolean.TRUE.equals(row.get("it_shared_account")))
-                    allow.addAll(Set.of("ARCHIVE.ACCESS", "ARCHIVE.PHYSICAL_BORROW", "ARCHIVE.IT_SHARED_BORROW"));
-            } else {
-                // 历史可编辑角色即使配置过平台角色管理或安全管理，系统设置仍只向 IT 开放这两项能力。
-                allow.removeAll(Set.of("PLATFORM.ROLES_MANAGE", "PLATFORM.SECURITY_MANAGE"));
-            }
-            // 首位档案管理员的初始化能力单独展示；建立后自动消失，不等同档案角色管理权。
-            if (allow.contains("PLATFORM.ROLES_MANAGE") && db.count("SELECT count(*) FROM iam.user_role WHERE module='ARCHIVE' AND role_code='SUPER_ADMIN'")==0) allow.add("ARCHIVE.INITIAL_ADMIN_ASSIGN");
-        }
-        return new Actor(user,(UUID)row.get("session_id"),auth,setup,Sql.view(row,USER_FIELDS),roles,Set.copyOf(allow),csrfValue);
+        var resolved=ActionPermissions.resolve(db,row);
+        return new Actor(user,(UUID)row.get("session_id"),auth,setup,Sql.view(row,USER_FIELDS+",it_shared_account"),resolved.roles(),resolved.actions(),csrfValue);
     }
     /** 仅显式业务操作更新最近活动时间；每三十秒最多落库一次，避免鼠标事件放大数据库写入。 */
     public void activity(Actor actor) { db.update("UPDATE iam.session SET last_activity_at=CURRENT_TIMESTAMP WHERE id=? AND revoked_at IS NULL AND last_activity_at<CURRENT_TIMESTAMP-interval '30 seconds'",actor.sessionId()); }

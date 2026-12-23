@@ -657,9 +657,9 @@ onMounted(load);
                   {{ manager.name }}（{{ manager.employeeNo }}） · {{ manager.hasRole ? "已有公盘角色" : "尚未分配公盘部门负责人角色" }}
                 </p>
                 <p v-if="!options.managers.length" class="next-step">
-                  请先到「系统设置 → 管理配置」指定部门负责人，再到「角色与权限」分配公盘部门负责人角色。
+                  请先到「系统设置 → 组织审批职责」指定部门负责人，再到「人员授权」分配公盘部门负责人角色。
                 </p>
-                <p v-else-if="!readyManagers.length" class="next-step">请到「系统设置 → 角色与权限」分配公盘部门负责人角色。</p>
+                <p v-else-if="!readyManagers.length" class="next-step">请到「系统设置 → 人员授权」分配公盘部门负责人角色。</p>
                 <p v-else-if="currentDelegation">已具备角色的负责人可进入本目录，点击「员工权限」分配具体操作。</p>
                 <p v-else>选择下方用途并保存，负责人就可以在本目录给员工分配对应操作。</p>
                 <p>
@@ -752,7 +752,7 @@ onMounted(load);
           </template>
           <template v-if="tab === 'employee'">
             <p v-if="folder?.zone === 'DEPARTMENT_INTERNAL' && !documentId" class="guide">
-              本部门员工默认可以上传、查看和下载，已有的禁止设置优先。若提示文件已接收但等待检测，请 IT 核对「运维与保护 → 服务授权 → 公盘文件检测」。
+              本部门员工默认可以上传、查看和下载，已有的禁止设置优先。若提示文件已接收但等待检测，请 IT 核对「运维与审计 → 部署与服务 → 服务授权 → 公盘文件检测」。
             </p>
             <p v-if="!canGrant" class="guide">
               当前没有可新增的个人权限。分配编辑权限需要开启文件协作，并由 IT 同时勾选编辑文件和管理在线协作。

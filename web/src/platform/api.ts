@@ -10,6 +10,7 @@ export interface User {
   /** 公司邮箱。 */ companyEmail: string;
   /** 当前账号状态；离职由专用入口办理。 */ status: "ACTIVE" | "DISABLED" | "DEPARTED";
   /** 首次设密限制。 */ passwordSetupRequired: boolean;
+  /** 本人资料标识 IT 通用账号。 */ itSharedAccount?: boolean;
   /** 并发修改版本。 */ rowVersion: number;
 }
 /** 分模块角色，不含业务对象内容授权。 */

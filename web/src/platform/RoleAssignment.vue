@@ -9,7 +9,7 @@ import { availableModules, systemAdministrator } from "./roleAccess";
 
 type Recipient = Pick<User, "id" | "name" | "employeeNo" | "departmentId">;
 const props = defineProps<{ employee?: Recipient }>();
-const emit = defineEmits<{ close: []; saved: [] }>();
+const emit = defineEmits<{ close: []; saved: [employeeId: string] }>();
 const askPassword = inject<(title: string) => Promise<string | null>>("askPassword")!;
 const inform = inject<(message: string) => void>("inform")!;
 const loading = ref(true);
@@ -71,6 +71,13 @@ const selectedDriveRole = computed({
 });
 
 const originalRoles = ref<string[]>([]);
+/** 未变的历史单项删除职责只做提示，新授或取消最后一项管理范围时阻止提交。 */
+const approvalScope = computed(() => {
+  const assigned = (ids: string[], code: string) => duties.value.some(role => role.code === code && ids.includes(role.id));
+  const hasScope = (ids: string[]) => assigned(ids, "APPROVAL_OWN_MANAGER") || assigned(ids, "APPROVAL_ALL_MANAGER");
+  if (!assigned(selectedRoles.value, "APPROVAL_DELETER") || hasScope(selectedRoles.value)) return "valid";
+  return assigned(originalRoles.value, "APPROVAL_DELETER") && !hasScope(originalRoles.value) ? "legacy" : "missing";
+});
 function roleCaption(role: Role) {
   return role.code === "PRODUCTION_MANAGER" ? "生产中心管理" : role.name;
 }
@@ -165,7 +172,7 @@ async function chooseUser() {
 /** 直接提交角色选择；任职差异及交接要求由后端核对。 */
 async function save() {
   const user = target.value;
-  if (!user || missingDuty.value) return;
+  if (!user || missingDuty.value || approvalScope.value === "missing") return;
   saving.value = true;
   formError.value = "";
   try {
@@ -198,7 +205,7 @@ async function save() {
     try {
       setProfile(await api<Profile>("/auth/me", {}, false));
     } finally {
-      emit("saved");
+      emit("saved", user.id);
       dialog.value?.close();
     }
   } catch (failure) {
@@ -287,7 +294,8 @@ async function save() {
           </div>
         </section>
         <section class="flow-dialog-section">
-          <h3>角色配置</h3>
+          <h3>个人任职</h3>
+          <p class="muted">仅调整当前员工的角色。保存后该员工需要重新登录，角色模板和其他员工的任职保持不变。</p>
           <fieldset
             v-for="module in availableModules.filter((item) =>
               allRoles.some((role) => role.module === item.code),
@@ -335,6 +343,8 @@ async function save() {
                   {{ roleCaption(role) }}
                 </label>
                 <small v-if="missingDuty">请选择至少一项管理职责。</small>
+                <small v-else-if="approvalScope === 'missing'" role="alert">授予审批流程删除职责时，请同时选择「管理本人」或「管理全部」。</small>
+                <small v-else-if="approvalScope === 'legacy'" role="status">原有删除职责未配套管理范围，仍可保存其他变更。建议补选「管理本人」或「管理全部」。</small>
               </fieldset>
             </template>
             <fieldset v-if="module.code === 'PLATFORM' && officeGrants.length" class="office-grants">
@@ -362,7 +372,7 @@ async function save() {
         </div>
         <button type="button" class="secondary" @click="dialog?.close()">
           取消</button
-        ><button class="primary" :disabled="saving || !target || missingDuty || !changes.changed">保存角色</button>
+        ><button class="primary" :disabled="saving || !target || missingDuty || approvalScope === 'missing' || !changes.changed">保存角色</button>
       </footer>
     </form>
   </dialog>

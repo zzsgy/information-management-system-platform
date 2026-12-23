@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { canAssignRoles, systemAdministrator } from "./roleAccess";
+import { archiveSuperAdministrator, systemAdministrator } from "./roleAccess";
 import { trackInteractions } from "./interaction";
-import { officeNavigation, officeSections, officeTabs } from "./office";
+import { platformNavigation } from "./platformNavigation";
 import type { MeetingListView } from "./meeting";
 
 import PasswordRecovery from "./PasswordRecovery.vue";
@@ -69,6 +69,7 @@ import TodoReminderPopup from "./TodoReminderPopup.vue";
 const PortalSearchResults = defineAsyncComponent(() => import("./PortalSearchResults.vue"));
 
 /** 管理页面按访问需求加载，员工首页不下载全部管理代码。 */
+const SettingsOverview = defineAsyncComponent(() => import("./SettingsOverview.vue"));
 /** 凭据核验和人员交接独立按需加载，入口权限分别判断。 */
 const EvidenceDesk = defineAsyncComponent(() => import("./EvidenceDesk.vue"));
 const Personnel = defineAsyncComponent(() => import("./Personnel.vue"));
@@ -156,214 +157,17 @@ async function updateQuotePreferences(next: HomeQuotePreferences) {
   const saved = await saveHomeQuotePreferences(next);
   if (revision === quoteRevision) quotePreferences.value = saved;
 }
-/** 当前有效导航，隐藏无权入口但不作为服务端授权依据。 */
-const tabs = computed(() =>
-  [
-    { code: "home", name: "工作台", visible: true },
-    { code: "announcements", name: "通知公告", visible: true },
-    { code: "todos", name: "我的待办", visible: true },
-    { code: "inbox", name: "我的消息", visible: true },
-    { code: "feedback", name: "意见反馈", visible: true },
-    { code: "technical-library", name: "技术文库", visible: true },
-    { code: "community", name: "百林社区", visible: true },
-    { code: "approvals", name: "审批中心", visible: true },
-    { code: "approval-admin", name: "审批流程管理", visible: can("PLATFORM.APPROVAL_MANAGE_OWN") || can("PLATFORM.APPROVAL_MANAGE_ALL") },
-    { code: "library-admin", name: "技术文库管理", visible: can("PLATFORM.LIBRARY_MANAGE") },
-    { code: "community-admin", name: "社区管理", visible: can("PLATFORM.COMMUNITY_MANAGE") },
-    {
-      code: "portal-admin",
-      name: "首页管理",
-      visible:
-        can("PLATFORM.ANNOUNCEMENTS_MANAGE") ||
-        can("PLATFORM.SITES_MANAGE") ||
-        can("PLATFORM.FEEDBACK_MANAGE"),
-    },
-    {
-      code: "message-service",
-      name: "消息服务",
-      visible: can("PLATFORM.USERS_MANAGE"),
-    },
-    {
-      code: "imports",
-      name: "批量导入",
-      visible:
-        can("ARCHIVE.CATALOG_MANAGE") ||
-        can("PLATFORM.USERS_MANAGE") ||
-        can("PLATFORM.DEPARTMENTS_MANAGE"),
-    },
-    {
-      code: "scanning",
-      name: "扫描作业",
-      visible:
-        can("ARCHIVE.CATALOG_MANAGE") || can("PLATFORM.SCAN_DEVICES_MANAGE"),
-    },
-    { code: "drive", name: "企业公盘", visible: can("DRIVE.ACCESS") },
-    { code: "archive", name: "档案管理", visible: true },
-    { code: "production", name: "生产中心", visible: can("PLATFORM.PRODUCTION_VIEW") },
-    { code: "production/dashboard", name: "生产经营大屏", visible: can("PLATFORM.PRODUCTION_VIEW") },
-    { code: "production/admin", name: "生产批次管理", visible: can("PLATFORM.PRODUCTION_MANAGE") },
-    ...officeTabs(can, systemAdministrator.value),
-    {
-      code: "catalog",
-      name: "目录与保管",
-      visible: can("ARCHIVE.CATALOG_MANAGE"),
-    },
-    {
-      code: "evidence",
-      name: "凭据补录",
-      visible: can("PLATFORM.EVIDENCE_RECORD"),
-    },
-    {
-      code: "personnel",
-      name: "员工异动",
-      visible: can("PLATFORM.USERS_MANAGE") || can("PLATFORM.PERSONNEL_TRANSFER") || can("ARCHIVE.CONFIG_MANAGE"),
-    },
-    {
-      code: "workflow",
-      name: "流程中心",
-      visible: can("ARCHIVE.ACCESS") || can("PLATFORM.DEPARTMENTS_MANAGE"),
-    },
-    {
-      code: "operations",
-      name: "通知投递",
-      visible:
-        can("PLATFORM.OPERATIONS_MANAGE") || can("ARCHIVE.CONFIG_MANAGE"),
-    },
-    {
-      code: "settings",
-      name: "管理配置",
-      visible: systemAdministrator.value && can("PLATFORM.DEPARTMENTS_MANAGE"),
-    },
-    {
-      code: "people",
-      name: "组织与人员",
-      visible: can("PLATFORM.USERS_MANAGE"),
-    },
-    {
-      code: "roles",
-      name: "角色与权限",
-      visible: canAssignRoles.value,
-    },
-    {
-      code: "operations-console",
-      name: "运维与保护",
-      visible: can("PLATFORM.OPERATIONS_MANAGE"),
-    },
-    {
-      code: "security",
-      name: "安全管理",
-      visible: can("PLATFORM.SECURITY_MANAGE"),
-    },
-    {
-      code: "audit",
-      name: "操作记录",
-      visible: systemAdministrator.value,
-    },
-  ].filter((tab) => tab.visible),
-);
-/** 左侧管理导航排除员工业务与个人入口，模块权限仍由服务端执行。 */
-const workspaceCodes = new Set([
-  "home",
-  "approvals",
-  "community",
-  "technical-library",
-  "drive",
-  "archive",
-  "production",
-  "production/dashboard",
-  "meetings",
-  "meeting-config",
-  ...officeSections.map(item => item.code),
-  "workflow",
-  "announcements",
-  "todos",
-  "feedback",
-  "inbox",
-]);
-const managementTabs = computed(() =>
-  tabs.value.filter((t) => !workspaceCodes.has(t.code)),
-);
-/** 管理功能固定分组，只保留本人有权使用的页面，空分组不占导航空间。 */
-const managementGroups = computed(() =>
-  [
-    { name: "组织与配置", codes: ["people", "roles", "settings", "personnel"] },
-    {
-      name: "业务管理",
-      codes: [
-        "portal-admin",
-        "approval-admin",
-        "community-admin",
-        "library-admin",
-        "production/admin",
-        "catalog",
-        "imports",
-        "scanning",
-        "evidence",
-      ],
-    },
-    {
-      name: "运行与审计",
-      codes: [
-        "operations-console",
-        "security",
-        "message-service",
-        "operations",
-        "audit",
-      ],
-    },
-  ]
-    .map((group) => ({
-      name: group.name,
-      items: group.codes.flatMap((code) =>
-        managementTabs.value.filter((tab) => tab.code === code),
-      ),
-    }))
-    .filter((group) => group.items.length),
-);
-const allowedRoute = computed(() => {
-  const target = route.value.split("?")[0];
-  const requested = target === "production-monitor" ? "production" : target;
-  if (requested === "production" && can("PLATFORM.PRODUCTION_VIEW") && !can("PLATFORM.PRODUCTION_SUBMIT"))
-    return "production/dashboard";
-  if (requested === "search") {
-    if (can("DRIVE.ACCESS") && can("ARCHIVE.ACCESS")) return "search";
-    if (can("DRIVE.ACCESS")) return "drive";
-    if (can("ARCHIVE.ACCESS")) return "archive";
-    return "home";
-  }
-  // 管理员的会议模块入口仍进配置，带具体会议或事项的链接交由业务接口鉴权。
-  if (requested === "meetings" && systemAdministrator.value) {
-    const meetingParams = new URLSearchParams(route.value.split("?")[1]);
-    return meetingParams.get("id") || meetingParams.get("item") ? "meetings" : "meeting-config";
-  }
-  if (
-    requested === "physical" &&
-    can("ARCHIVE.ACCESS") &&
-    (can("ARCHIVE.PHYSICAL_BORROW") || can("ARCHIVE.PHYSICAL_MANAGE"))
-  )
-    return "workflow";
-  if (requested === "employee-departure") return systemAdministrator.value && can("PLATFORM.USERS_MANAGE") ? "personnel" : "home";
-  if (requested === "management" || requested === "system-settings")
-    return managementGroups.value[0]?.items[0]?.code ?? "home";
-  return tabs.value.some((tab) => tab.code === requested) ? requested : "home";
-});
-const inManagement = computed(() =>
-  managementTabs.value.some((tab) => tab.code === allowedRoute.value),
-);
-/** 档案业务共用左侧导航；保留原路由以兼容待办、消息和历史收藏链接。 */
-const archiveTabs = computed(() =>
-  ["archive", "workflow"].flatMap((code) =>
-    tabs.value
-      .filter((tab) => tab.code === code)
-      .map((tab) => ({
-        ...tab,
-        name: code === "archive" ? "档案查询" : tab.name,
-      })),
-  ),
-);
-const inArchive = computed(() =>
-  archiveTabs.value.some((tab) => tab.code === allowedRoute.value),
-);
+/** 菜单与受保护的页面共用同一授权清单，变更账号时一起刷新。 */
+const navigation = computed(() => platformNavigation(
+  route.value, can, systemAdministrator.value, !!profile.value?.user.itSharedAccount,
+  archiveSuperAdministrator.value,
+));
+const allowedRoute = computed(() => navigation.value.page);
+const currentWorkspaceModule = computed(() => navigation.value.module);
+const sectionName = computed(() => currentWorkspaceModule.value === "management" ? "系统设置"
+  : currentWorkspaceModule.value === "maintenance" ? "运维与审计" : "");
+const maintenanceEntry = computed(() => navigation.value.maintenance[0]?.items[0]?.code);
+const inManagement = computed(() => !!sectionName.value);
 watch(
   () => [profile.value?.user.passwordSetupRequired ? undefined : profile.value?.user.id, allowedRoute.value] as const,
   ([account, page], previous) => {
@@ -377,44 +181,6 @@ watch(
   },
   { immediate: true },
 );
-/** 行政沿用会议原链接。只有可见子项加入侧栏，无权的整组自动隐藏。 */
-const officeGroups = computed(() => officeNavigation(tabs.value));
-/** 会议详情可由待办直达，仍在行政导航内展示。 */
-const currentOffice = computed(() => officeGroups.value.find(group =>
-  group.items.some(item => item.code === allowedRoute.value) || (group.code === "administration" && allowedRoute.value === "meetings")));
-/** 首页和业务页使用同一份具备访问权限的模块清单。 */
-const workspaceApplications = computed(() => {
-  const icons = {
-    drive: "file",
-    archive: "archive",
-    production: "chart",
-    administration: "briefcase",
-    party: "flag",
-    community: "message",
-    "technical-library": "file",
-    approvals: "check",
-  };
-  return Object.entries(icons).flatMap(([code, icon]) => {
-    const group = officeGroups.value.find(item => item.code === code);
-    if (group) return [{code, icon, name: group.name, entry: group.entry}];
-    return tabs.value.filter(tab => tab.code === code).map(({name}) => ({code, name, icon}));
-  });
-});
-
-const currentWorkspaceModule = computed(() => {
-  if (allowedRoute.value === "production/dashboard") return "production";
-  if (inManagement.value) return "management";
-  if (inArchive.value) return "archive";
-  return currentOffice.value?.code ?? allowedRoute.value;
-});
-const workspaceSubnav = computed(() =>
-  currentWorkspaceModule.value === "management"
-    ? managementGroups.value
-    : currentWorkspaceModule.value === "archive"
-      ? [{ name: "档案业务", items: archiveTabs.value }]
-      : currentOffice.value ? [{ name: "", items: currentOffice.value.items }] : [],
-);
-
 /** 全局提示只使用已清洗的消息，不显示原始请求。 */
 function inform(message: string) {
   notice.value = message;
@@ -681,7 +447,7 @@ onUnmounted(() => {
           height="215"
         />
         <div class="brand-title">
-          <strong>信息管理系统</strong><small>{{ inManagement ? "系统设置" : "企业工作平台" }}</small>
+          <strong>信息管理系统</strong><small>{{ sectionName || "企业工作平台" }}</small>
         </div></a
       >
       </div>
@@ -711,8 +477,11 @@ onUnmounted(() => {
             :class="{ active: allowedRoute === 'feedback' }"
             :aria-current="allowedRoute === 'feedback' ? 'page' : undefined"
           ><Icon name="message" :size="15" /><span>意见反馈</span></a>
-          <a v-if="managementGroups.length && !inManagement" class="portal-account-link" href="#/system-settings">
+          <a v-if="navigation.settings.length && currentWorkspaceModule !== 'management'" class="portal-account-link" href="#/system-settings">
             <Icon name="settings" :size="16" /><span>系统设置</span>
+          </a>
+          <a v-if="maintenanceEntry && currentWorkspaceModule !== 'maintenance'" class="portal-account-link" :href="'#/' + maintenanceEntry">
+            <Icon name="shield" :size="16" /><span>运维与审计</span>
           </a>
         </div>
         <div class="account-session">
@@ -733,19 +502,19 @@ onUnmounted(() => {
     <HomeQuoteSettings v-if="quotePreferences" :key="profile.user.id" ref="quoteDialog"
       :preferences="quotePreferences" :save-preferences="updateQuotePreferences" />
     <WorkspaceSidebar
-      :applications="workspaceApplications"
+      :applications="navigation.applications"
       :active-module="currentWorkspaceModule"
-      :active-route="allowedRoute"
-      :groups="workspaceSubnav"
+      :active-route="navigation.active"
+      :groups="navigation.groups" :section-name="sectionName"
     />
     <dialog ref="navDialog" class="mobile-navigation" aria-label="系统导航" @click="($event.target as Element).closest('a') && navDialog?.close()">
       <button type="button" class="text-button mobile-nav-close" @click="navDialog?.close()">关闭导航</button>
-      <WorkspaceSidebar :applications="workspaceApplications" :active-module="currentWorkspaceModule" :active-route="allowedRoute" :groups="workspaceSubnav"/>
+      <WorkspaceSidebar :applications="navigation.applications" :active-module="currentWorkspaceModule" :active-route="navigation.active" :groups="navigation.groups" :section-name="sectionName"/>
     </dialog>
     <ServiceHealthNotice
       v-if="
         can('PLATFORM.OPERATIONS_MANAGE') &&
-        allowedRoute !== 'operations-console' && allowedRoute !== 'production/dashboard'
+        allowedRoute === 'home'
       "
     />
     <main class="page-container">
@@ -762,7 +531,8 @@ onUnmounted(() => {
         :class="{ 'management-content': inManagement }"
         :key="route"
       >
-        <ProductionDashboard v-if="allowedRoute === 'production/dashboard'" />
+        <SettingsOverview v-if="allowedRoute === 'system-settings'" :groups="navigation.settings" />
+        <ProductionDashboard v-else-if="allowedRoute === 'production/dashboard'" />
         <ProductionWorkspace v-else-if="allowedRoute === 'production' || allowedRoute === 'production/admin'"
           :mode="allowedRoute === 'production/admin' ? 'admin' : 'employee'" />
         <PortalSearchResults v-else-if="allowedRoute === 'search'" />
@@ -780,7 +550,7 @@ onUnmounted(() => {
         <PortalAnnouncements
           v-else-if="allowedRoute === 'announcements'"
         /><PortalFeedback v-else-if="allowedRoute === 'feedback'" /><PortalAdmin
-          v-else-if="allowedRoute === 'portal-admin'"
+          v-else-if="allowedRoute === 'portal-admin'" :tab="navigation.active.split('=')[1]!"
         /><PortalTasks v-else-if="allowedRoute === 'todos'" /><PortalTasks
           v-else-if="allowedRoute === 'inbox'"
           inbox
@@ -796,9 +566,9 @@ onUnmounted(() => {
           v-model:list-view="meetingListView"
         /><Catalog v-else-if="allowedRoute === 'catalog'" /><Imports
           v-else-if="allowedRoute === 'imports'"
-          :initial-type="initialImportType"
+          :initial-type="initialImportType" :scope="currentWorkspaceModule === 'management' ? 'organization' : 'archive'"
         /><Scanning
-          v-else-if="allowedRoute === 'scanning'"
+          v-else-if="allowedRoute === 'scanning'" :device-settings="currentWorkspaceModule === 'management'"
         />
         <template v-else-if="allowedRoute === 'archive'">
           <Archive v-if="can('ARCHIVE.ACCESS')" />
@@ -818,7 +588,7 @@ onUnmounted(() => {
             </div>
             <h2>当前账号尚未配置档案角色</h2>
             <p v-if="can('ARCHIVE.INITIAL_ADMIN_ASSIGN')">
-              当前还未配置档案管理员。请先建立档案负责人账号，再在角色与权限中指定首位档案超级管理员。
+              当前还未配置档案管理员。请先建立档案负责人账号，再在人员授权中指定首位档案超级管理员。
             </p>
             <p v-else>
               请联系档案管理员配置相应角色和使用范围，完成后重新登录即可进入。
@@ -834,9 +604,9 @@ onUnmounted(() => {
                 v-if="can('PLATFORM.USERS_MANAGE')"
                 class="secondary"
                 href="#/people"
-                >组织与人员</a
+                >员工账号</a
               >
-              <a class="primary" href="#/roles?module=ARCHIVE"
+              <a class="primary" href="#/roles?view=assign&module=ARCHIVE"
                 >配置档案管理员</a
               >
             </div>

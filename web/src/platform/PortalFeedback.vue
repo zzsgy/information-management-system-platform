@@ -7,7 +7,7 @@ import ListFilters from "./ListFilters.vue";
 import { recentWeekFilters } from "./listDates";
 import EmptyState from "./EmptyState.vue";
 import { inject, onMounted, ref } from "vue";
-import { api, mutate, query, type Page } from "./api";
+import { api, can, mutate, query, type Page } from "./api";
 import { portalParams, portalTime } from "./portal";
 /** IT办理与员工本人记录使用不同接口，不能用前端筛选代替授权。 */
 const props = defineProps<{ manage?: boolean }>();
@@ -154,6 +154,7 @@ const listFilters = ref(recentWeekFilters("created"));
       <div>
         <h1>{{ manage ? "反馈办理" : "意见反馈" }}</h1>
       </div>
+      <a v-if="!manage && !detail && !creating && can('PLATFORM.FEEDBACK_MANAGE')" class="secondary" href="#/portal-admin?tab=feedback">反馈办理</a>
       <button
         v-if="!manage && !detail && !creating"
         class="primary"

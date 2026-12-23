@@ -87,9 +87,14 @@ public class ApiController {
     /** API-IAM-020：部门详情仅组织管理员可见。 */
     @GetMapping("/admin/departments/{id}") public Map<String,Object> department(@PathVariable String id,HttpServletRequest r) { actor(r).require("PLATFORM.DEPARTMENTS_MANAGE"); return ok(directory.department(Inputs.uuid(id)),r); }
     /** API-IAM-022：角色按模块读取，不能借平台管理员身份读取档案配置。 */
+    /** 系统设置首屏只读取汇总和近期授权变更。 */
+    @GetMapping("/admin/settings-overview")
+    public Map<String,Object> settingsOverview(HttpServletRequest r) { return ok(directory.settingsOverview(actor(r)),r); }
     @GetMapping("/admin/roles") public Map<String,Object> roles(@RequestParam Map<String,String> query,HttpServletRequest r) { return ok(directory.roles(actor(r),query),r); }
     /** API-IAM-023：读取获准模块角色详情。 */
     @GetMapping("/admin/roles/{id}") public Map<String,Object> role(@PathVariable String id,HttpServletRequest r) { return ok(directory.role(actor(r),Inputs.uuid(id)),r); }
+    /** 仅具备角色管理的平台主管可按账号 UUID 查询当前动作来源。越权拒绝，账号不存在返回未找到，不切换员工会话。 */
+    @GetMapping("/admin/users/{id}/effective-permissions") public Map<String,Object> effectivePermissions(@PathVariable String id,HttpServletRequest r) { return ok(directory.effectivePermissions(actor(r),Inputs.uuid(id)),r); }
     /** API-IAM-024：改角色权限需再验证和配置版本；使全部关联账号原会话失效。 */
     @PutMapping("/admin/roles/{id}/permissions")
     public Map<String,Object> rolePermissions(@PathVariable String id,@RequestBody Map<String,Object> body,HttpServletRequest r) {

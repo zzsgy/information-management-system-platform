@@ -164,6 +164,83 @@ public class DirectoryService {
         return actor.systemAdministrator() && actor.actions().contains("PLATFORM.ROLES_MANAGE");
     }
 
+    /** 概览仅对具有人员、部门、授权职责的 IT 管理员开放，不以业务页面可见性推断数据权限。 */
+    @Transactional(readOnly = true)
+    public Map<String,Object> settingsOverview(Actor actor) {
+        if (!canManageRoles(actor)) throw ApiFault.denied();
+        actor.require("PLATFORM.USERS_MANAGE");
+        actor.require("PLATFORM.DEPARTMENTS_MANAGE");
+        var summary = db.required("""
+            SELECT count(*) FILTER (WHERE status='ACTIVE' AND NOT password_setup_required) AS ready,
+                   count(*) FILTER (WHERE status='ACTIVE' AND password_setup_required) AS pending,
+                   count(*) FILTER (WHERE status='DISABLED') AS disabled,
+                   count(*) FILTER (WHERE iam.system_administrator(id)) AS administrators,
+                   (SELECT count(*) FROM iam.department WHERE status='ACTIVE') AS departments
+            FROM iam.user_account
+            """);
+        var result = Sql.view(summary,"ready,pending,disabled,administrators,departments");
+        result.put("attention", db.count("SELECT count(*) " + com.company.platform.workflow.WorkflowEngine.ATTENTION_FROM));
+        result.put("changes", db.rows("""
+            SELECT a.action,a.occurred_at,a.module,u.name AS operator_name
+            FROM ops.audit_event a LEFT JOIN iam.user_account u ON u.id=a.actor_id
+            WHERE a.record_kind='BUSINESS_EVENT' AND a.result='SUCCEEDED'
+              AND a.action IN ('ASSIGN_ROLES','ROLE_PERMISSIONS')
+            ORDER BY a.occurred_at DESC,a.id DESC LIMIT 5
+            """).stream().map(row -> Sql.view(row,"action,occurred_at,module,operator_name")).toList());
+        // 只统计已在非 IT 任职中配置的候选人，再按现有权限函数剔除拒绝、过期和未设密账号。
+        result.put("duties", db.rows("""
+            WITH candidates AS (
+                SELECT DISTINCT ur.user_id,p.code
+                FROM iam.user_role ur JOIN iam.role_permission rp ON rp.role_id=ur.role_id
+                JOIN iam.permission p ON p.id=rp.permission_id
+                WHERE ur.module='PLATFORM' AND ur.role_code<>'IT_ADMIN' AND ur.state='ACTIVE' AND rp.effect='ALLOW'
+                  AND NOT iam.system_administrator(ur.user_id)
+            )
+            SELECT p.code,p.name,count(c.user_id) AS holders
+            FROM iam.permission p LEFT JOIN candidates c ON c.code=p.code AND iam.action_enabled(c.user_id,c.code)
+              AND (p.code<>'PLATFORM.APPROVAL_DELETE' OR iam.action_enabled(c.user_id,'PLATFORM.APPROVAL_MANAGE_OWN')
+                   OR iam.action_enabled(c.user_id,'PLATFORM.APPROVAL_MANAGE_ALL'))
+            WHERE iam.it_management_action(p.code) AND p.code IN (
+                'PLATFORM.ANNOUNCEMENTS_MANAGE','PLATFORM.SITES_MANAGE','PLATFORM.FEEDBACK_MANAGE',
+                'PLATFORM.COMMUNITY_MANAGE','PLATFORM.LIBRARY_MANAGE','PLATFORM.EVIDENCE_RECORD',
+                'PLATFORM.PRODUCTION_VIEW','PLATFORM.PRODUCTION_SUBMIT','PLATFORM.PRODUCTION_MANAGE',
+                'PLATFORM.PRODUCTION_REGISTER','PLATFORM.PERSONNEL_TRANSFER','PLATFORM.APPROVAL_MANAGE_OWN',
+                'PLATFORM.APPROVAL_MANAGE_ALL','PLATFORM.APPROVAL_DELETE')
+            GROUP BY p.code,p.name ORDER BY holders,p.code
+            """).stream().map(row -> Sql.view(row,"code,name,holders")).toList());
+        return result;
+    }
+
+    /** 仅展示当前身份动作，部门、目录、档案及流程实例仍由各业务服务按对象判定。 */
+    @Transactional(readOnly = true)
+    public Map<String,Object> effectivePermissions(Actor actor, UUID id) {
+        if (!canManageRoles(actor)) throw ApiFault.denied();
+        var account = db.required("SELECT id,name,employee_no,department_id,status,password_setup_required,it_shared_account FROM iam.user_account WHERE id=?", id);
+        var sources = new TreeMap<String,List<String>>();
+        var resolved = ActionPermissions.resolve(db, account, sources);
+        var names = new HashMap<String,Object>();
+        for (var permission : db.rows("SELECT code,name FROM iam.permission"))
+            names.put((String) permission.get("code"), permission.get("name"));
+        names.put("ARCHIVE.IT_SHARED_BORROW", "IT 通用账号借阅");
+        names.put("ARCHIVE.INITIAL_ADMIN_ASSIGN", "设立首位档案管理员");
+        var actions = sources.entrySet().stream().map(entry -> {
+            String code = entry.getKey();
+            return Sql.map("code", code, "name", names.get(code), "allowed", resolved.actions().contains(code),
+                    "sources", entry.getValue());
+        }).toList();
+        // 委托只汇总获准查看的管理上界，具体文件的个人授权及拒绝仍由现任负责人核对。
+        var delegations = actor.actions().contains("DRIVE.ROLES_MANAGE") && resolved.actions().contains("DRIVE.ACCESS")
+                && resolved.roles().stream().anyMatch(r -> "DRIVE".equals(r.get("module")) && "DEPARTMENT_MANAGER".equals(r.get("code")))
+                ? db.rows("""
+                    SELECT action, count(DISTINCT d.id) AS total FROM drive.delegation d
+                    CROSS JOIN LATERAL unnest(d.allowed_actions) AS actions(action)
+                    WHERE d.state='ACTIVE' AND d.department_id=? AND drive.manager_scope(?,d.folder_id,action)
+                    GROUP BY action ORDER BY action
+                    """, account.get("department_id"), id) : List.of();
+        return Sql.map("user", Sql.view(account,"id,name,employee_no,department_id,status,password_setup_required,it_shared_account"),
+                "roles", resolved.roles(), "actions", actions, "driveDelegations", delegations);
+    }
+
     /** 只返回平台 IT 获准配置角色的模块，保留档案初始化例外。 */
     public List<String> managedModules(Actor actor) {
         if (!canManageRoles(actor))
@@ -210,7 +287,8 @@ public class DirectoryService {
                 id);
         // V1.1 的 permissions/scopePolicies 没有 effect 关联，附加 assignments
         // 明确表达允许/拒绝，避免前端误把拒绝当允许。
-        return Sql.map("role", roleView(row), "permissions",
+        return Sql.map("role", roleView(row), "holderCount",
+                db.count("SELECT count(DISTINCT user_id) FROM iam.user_role WHERE role_id=? AND state='ACTIVE'", id), "permissions",
                 permissions.stream().map(p -> Sql.view(p, PERMISSION_FIELDS)).toList(), "scopePolicies",
                 permissions.stream().map(p -> Sql.map("code", p.get("scope_policy"))).toList(),
                 "assignments", permissions.stream().map(p -> Sql.map("permissionId", p.get("id"), "scopePolicy",
@@ -498,6 +576,13 @@ public class DirectoryService {
                 additions.put(entry.getKey(), added);
             }
         }
+        // 历史单独持有删除职责的账号仍可修改其他任职。新授删除或撤掉最后一个管理范围时必须配套调整。
+        var approvalScopes = Set.of("APPROVAL_OWN_MANAGER", "APPROVAL_ALL_MANAGER");
+        if (platform.stream().anyMatch(role -> "APPROVAL_DELETER".equals(role.get("code")))
+                && platform.stream().noneMatch(role -> approvalScopes.contains(role.get("code")))
+                && (additions.getOrDefault("PLATFORM", List.of()).stream().anyMatch(role -> "APPROVAL_DELETER".equals(role.get("code")))
+                || removals.getOrDefault("PLATFORM", List.of()).stream().anyMatch(role -> approvalScopes.contains(role.get("role_code")))))
+            throw ApiFault.invalid("授予审批流程删除职责时，请同时选择管理本人流程或管理全部流程");
         optionalRoleText(body, "reason", 1000);
         String approval = optionalRoleText(body, "approvalRef", 256);
         if (removals.isEmpty())

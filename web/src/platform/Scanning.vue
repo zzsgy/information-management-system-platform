@@ -67,10 +67,10 @@ interface DraftItem {
   /** 特殊批准。 */ specialHandling: boolean;
 }
 const ask = inject<(title: string) => Promise<string | null>>("askPassword")!;
-/** 按实际权限开放业务和设备页面。 */
-const manage = can("ARCHIVE.CATALOG_MANAGE"),
-  configure = can("PLATFORM.SCAN_DEVICES_MANAGE"),
-  tab = ref(manage ? "batches" : "devices");
+/** 扫描员只读取作业范围，设备管理员只读取设备配置范围。 */
+const props = defineProps<{ deviceSettings: boolean }>();
+const manage = !props.deviceSettings && can("ARCHIVE.CATALOG_MANAGE");
+const configure = props.deviceSettings && can("PLATFORM.SCAN_DEVICES_MANAGE");
 const units = ref<Unit[]>([]),
   deviceUnits = ref<Unit[]>([]),
   devices = ref<Device[]>([]),
@@ -457,7 +457,11 @@ const listFilters = ref(recentWeekFilters("created"));
 
 <template>
   <section class="scan-page">
-    <header>
+    <header v-if="configure">
+      <h2>扫描设备</h2>
+      <p>维护扫描仪、设备所属部门和接收配置。</p>
+    </header>
+    <header v-else>
       <p class="eyebrow">实体原件 · 扫描接收 · 人工质检</p>
       <h2>扫描作业</h2>
       <p>
@@ -466,22 +470,7 @@ const listFilters = ref(recentWeekFilters("created"));
     </header>
     <p v-if="error" role="alert" class="error">{{ error }}</p>
     <p v-if="notice" role="status" class="notice">{{ notice }}</p>
-    <nav class="module-tabs" aria-label="扫描作业分类">
-      <button
-        v-if="manage"
-        :class="{ active: tab === 'batches' }"
-        @click="tab = 'batches'"
-      >
-        扫描批次</button
-      ><button
-        v-if="configure"
-        :class="{ active: tab === 'devices' }"
-        @click="tab = 'devices'"
-      >
-        设备与接收范围
-      </button>
-    </nav>
-    <template v-if="tab === 'batches'"
+    <template v-if="manage"
       ><section class="panel">
         <div class="toolbar scanning-filters">
           <label class="list-filter-field"

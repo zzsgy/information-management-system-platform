@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import Icon from "../preview/PlatformIcon.vue";
 import { computed, inject, onMounted, ref } from "vue";
-import { api, can, COLLECTION, mutate, profile, query } from "./api";
+import { api, can, COLLECTION, mutate, query } from "./api";
+import { portalParams } from "./portal";
+import { systemAdministrator } from "./roleAccess";
 
 /** 组织配置只投影管理所需字段，不读取档案题名或正文。 */
 interface Department {
@@ -22,16 +24,12 @@ interface Duty {
   /** 变更原因。 */ changeReason?: string;
   /** 批准依据。 */ approvalReference?: string;
 }
-/** 两类配置权限独立，平台组织管理者不能借入口修改档案授权。 */
-const organization = can("PLATFORM.DEPARTMENTS_MANAGE"),
-  archive = can("ARCHIVE.CONFIG_MANAGE");
-/** 档案登记字典只向平台 IT 管理员开放维护。 */
-const fileTypeAdmin = !!profile.value?.roles.some(
-  (role) => role.module === "PLATFORM" && role.code === "IT_ADMIN",
-);
-const tab = ref(organization ? "organization" : "archive"),
-  error = ref(""),
-  busy = ref(false);
+/** 组织职责与登记字典分别按对应接口授权，进入单页只读取该页数据。 */
+const fileTypePage = portalParams().get("tab") === "fileTypes";
+const allowed = systemAdministrator.value && (fileTypePage || can("PLATFORM.DEPARTMENTS_MANAGE"));
+const error = ref(""),
+  busy = ref(false),
+  assignmentResult = ref("");
 const askPassword =
     inject<(title: string) => Promise<string | null>>("askPassword")!,
   inform = inject<(message: string) => void>("inform")!;
@@ -40,9 +38,7 @@ const fileTypeName = ref("");
 const loadingFileTypes = ref(false);
 
 /** 进入文件类型页时刷新选项，反映其他管理员已添加的名称。 */
-async function openFileTypes() {
-  tab.value = "fileTypes";
-  error.value = "";
+async function loadFileTypes() {
   loadingFileTypes.value = true;
   try {
     fileTypes.value = (
@@ -106,6 +102,11 @@ const dutyNames: Record<string, string> = {
   GENERAL_MANAGER: "公司总经理",
 };
 
+/** 当前任职按职责和选定部门定位，保存后仍用提交前的姓名说明交接双方。 */
+const currentHolder = computed(() =>
+  dutyType.value === "GENERAL_MANAGER" ? generalManager.value : currentDuties.value.find((d) => d.dutyType === dutyType.value),
+);
+const nextHolder = computed(() => candidates.value.find((candidate) => candidate.id === person.value));
 /** 读取当前合法组织职责，首次选中部门后保留员工正在查看的范围。 */
 async function loadOrganization() {
   const data = await api<{
@@ -137,19 +138,20 @@ async function editDuty(type: string) {
   reason.value = "";
   approvalRef.value = "";
   error.value = "";
-  const old =
-    type === "GENERAL_MANAGER"
-      ? generalManager.value
-      : currentDuties.value.find((d) => d.dutyType === type);
-  person.value = old?.userId || "";
+  person.value = currentHolder.value?.userId || "";
   await findCandidates();
   dutyDialog.value?.showModal();
 }
 /** 组织写入需本人再验证、批准依据和版本；失败保留表单供核对。 */
 async function saveDuty() {
-  const password = await askPassword(
-    "确认变更" + dutyNames[dutyType.value] + "审批职责",
-  );
+  const next = nextHolder.value;
+  if (!next) return;
+  const previous = currentHolder.value;
+  const title = (dutyType.value === "GENERAL_MANAGER" ? "" : `${department.value?.name} · `) + dutyNames[dutyType.value];
+  const assignment = previous && previous.userId !== next.id
+    ? `${title}由 ${previous.name} 交接给 ${next.name}（${next.employeeNo}）`
+    : `${title}由 ${next.name}（${next.employeeNo}）担任`;
+  const password = await askPassword(`确认${assignment}，职责立即生效`);
   if (password === null) return;
   busy.value = true;
   error.value = "";
@@ -193,8 +195,9 @@ async function saveDuty() {
       );
     }
     dutyDialog.value?.close();
+    assignmentResult.value = assignment;
+    inform("审批职责已更新。");
     await loadOrganization();
-    inform("职责已更新。旧任职待办需在流程中心按合法职责改派。");
   } catch (failure) {
     error.value = (failure as Error).message;
   } finally {
@@ -203,8 +206,10 @@ async function saveDuty() {
 }
 /** 只加载当前角色获准的管理区域，避免把隐藏按钮当成权限隔离。 */
 onMounted(async () => {
+  if (!allowed) return;
   try {
-    if (organization) await loadOrganization();
+    if (fileTypePage) await loadFileTypes();
+    else await loadOrganization();
   } catch (failure) {
     error.value = (failure as Error).message;
   }
@@ -214,37 +219,17 @@ onMounted(async () => {
 <template>
   <header class="page-heading">
     <div>
-      <h1>管理配置</h1>
-      <p>按职责配置审批人，管理档案相关设置。</p>
+      <h1>{{ fileTypePage ? "档案文件类型" : "组织审批职责" }}</h1>
+      <p>{{ fileTypePage ? "维护档案登记时可选的文件类型。" : "配置总经理、部门负责人和分管领导的审批职责。" }}</p>
     </div>
   </header>
   <p v-if="error" class="form-error" role="alert">{{ error }}</p>
-  <nav class="module-tabs" aria-label="配置分类">
-    <button
-      v-if="organization"
-      :class="{ active: tab === 'organization' }"
-      :aria-pressed="tab === 'organization'"
-      @click="tab = 'organization'"
-    >
-      组织审批职责</button
-    ><button
-      v-if="archive"
-      :class="{ active: tab === 'archive' }"
-      :aria-pressed="tab === 'archive'"
-      @click="tab = 'archive'"
-    >
-      档案授权配置
-    </button>
-    <button
-      v-if="fileTypeAdmin"
-      :class="{ active: tab === 'fileTypes' }"
-      :aria-pressed="tab === 'fileTypes'"
-      @click="openFileTypes"
-    >
-      档案文件类型
-    </button>
-  </nav>
-  <section v-if="tab === 'organization' && organization" class="settings-grid">
+  <p v-if="!allowed" class="form-error" role="alert">当前账号无权访问此项设置。</p>
+  <section v-else-if="!fileTypePage" class="settings-grid">
+    <div v-if="assignmentResult" class="panel settings-card assignment-result" role="status">
+      <strong>{{ assignmentResult }}，已生效。</strong>
+      <p>历史审批记录保留。请在<a href="#/workflow?tab=attention">流程中心</a>的「需要改派」中核对原任职人的待办，按职责逐项改派。</p>
+    </div>
     <article class="panel settings-card">
       <div class="settings-title">
         <div>
@@ -306,31 +291,11 @@ onMounted(async () => {
         </button>
       </div>
       <p class="settings-note">
-        更换职责会终止受影响员工的旧登录。必要审批节点保留，可在流程中心交接给当前合法人员。
+        更换职责后，相关员工需重新登录。原有待办仍需到流程中心核对和改派。
       </p>
     </article>
   </section>
-  <section v-if="tab === 'archive' && archive" class="panel settings-card">
-    <span class="eyebrow">独立档案授权</span>
-    <h2>基础开放与人员批准</h2>
-    <p class="muted">
-      在档案中心选择具体已发布文件，明确安全题名受众、本部门一般文件查看范围与期限，再提交真实业务审批。
-    </p>
-    <div class="settings-links">
-      <a class="primary" href="#/archive">前往档案中心</a
-      ><a class="secondary" href="#/workflow">查看审批与撤权</a>
-    </div>
-    <p class="settings-note">
-      维护目录或组织职责均不授予正文。批准固定文件修订和PDF版本，撤销时只处理选定来源。
-    </p>
-  </section>
-  <section
-    v-if="tab === 'fileTypes' && fileTypeAdmin"
-    class="panel settings-card"
-  >
-    <div class="settings-title">
-      <h2>档案文件类型</h2>
-    </div>
+  <section v-else class="panel settings-card">
     <form class="file-type-form" @submit.prevent="addFileType">
       <label for="file-type-name">类型名称</label>
       <input
@@ -353,6 +318,7 @@ onMounted(async () => {
     </ul>
   </section>
   <dialog
+    v-if="allowed && !fileTypePage"
     ref="dutyDialog"
     aria-labelledby="duty-editor-title"
     class="form-dialog flow-dialog flow-dialog-compact"
@@ -372,13 +338,15 @@ onMounted(async () => {
       </header>
       <div class="flow-dialog-body">
         <section class="flow-dialog-overview">
-          <h3>配置说明</h3>
+          <h3>{{ dutyType === "GENERAL_MANAGER" ? "公司职责" : department?.name }} · {{ dutyNames[dutyType] }}</h3>
+          <p>当前任职人 · {{ currentHolder ? currentHolder.name + "（" + currentHolder.employeeNo + "）" : "尚未配置" }}</p>
           <p v-if="dutyType === 'DEPARTMENT_MANAGER'" class="muted">
             已配置档案入口权限的本部门在职员工可在首次登录前任职。职责立即生效并保留任职历史。
           </p>
           <p v-else class="muted">
             人员需先具备有效档案入口权限，职责立即生效并保留任职历史。
           </p>
+          <p class="muted">保存后相关员工需重新登录。新任职人不会自动接手旧待办，请在流程中心核对「需要改派」。</p>
         </section>
         <section class="flow-dialog-section">
           <h3>人员与任职记录</h3>
@@ -419,7 +387,7 @@ onMounted(async () => {
       <footer class="flow-dialog-footer">
         <button type="button" class="secondary" @click="dutyDialog?.close()">
           取消</button
-        ><button class="primary" :disabled="busy || !person">
+        ><button class="primary" :disabled="busy || !nextHolder">
           保存职责配置
         </button>
       </footer>
@@ -475,14 +443,12 @@ onMounted(async () => {
 .duty-row p {
   margin: 5px 0;
 }
-.settings-links {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 16px;
-  margin-top: 24px;
+.assignment-result {
+  grid-column: 1 / -1;
+  border-color: var(--brand);
 }
-.settings-links a {
-  text-decoration: none;
+.assignment-result p {
+  margin: 6px 0 0;
 }
 .candidate-search {
   display: flex;

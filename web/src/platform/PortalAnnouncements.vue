@@ -228,6 +228,7 @@ onMounted(async () => {
       </template>
       <template v-else>
         <h1>{{ editing ? (selected ? "编辑公告" : "发布公告") : manage ? "公告管理" : "通知公告" }}</h1>
+        <a v-if="canPublish && !manage && !editing" class="secondary" href="#/portal-admin?tab=announcements">公告管理</a>
         <button v-if="canPublish && !editing" type="button" class="primary announcement-publish" :disabled="busy" @click="edit()">
           <Icon name="plus" :size="17" />{{ manage ? "新建公告" : "发布公告" }}
         </button>

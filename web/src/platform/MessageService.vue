@@ -104,9 +104,8 @@ onMounted(load);
 <template>
   <section class="page-heading">
     <div>
-      <span class="eyebrow">账号与消息</span>
-      <h1>消息服务</h1>
-      <p>查看账号邮件和技术告警的实际处理结果。</p>
+      <h1>账号消息</h1>
+      <p>核对邮箱找回、临时密码和账号重复锁定告警的投递结果，处理需要人工重试的消息。</p>
     </div>
   </section>
   <section class="panel message-service-summary">

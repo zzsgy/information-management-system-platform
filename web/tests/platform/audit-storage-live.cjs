@@ -193,7 +193,7 @@ async function noOverflow() {
     await page.goto(base + "/platform.html#/audit");
     const first = await listData(await waiting);
     await expect(
-      page.getByRole("heading", { name: "操作记录", exact: true }),
+      page.getByRole("heading", { name: "审计查询", exact: true }),
     ).toBeVisible();
     assert.equal(first.total, null);
     assert.equal(first.items.length, 20);
@@ -224,10 +224,12 @@ async function noOverflow() {
       path: path.join(out, "audit-cursor-1440.png"),
       fullPage: true,
     });
-    await page.getByRole("button", { name: "存储与归档", exact: true }).click();
+    await expect(page.getByRole("button", { name: "采样容量" })).toHaveCount(0);
+    await page.getByRole("link", { name: "日志存储与归档", exact: true }).click();
     await expect(
       page.getByRole("heading", { name: "日志存储与归档", exact: true }),
     ).toBeVisible();
+    await expect(page.getByRole("button", { name: "导出本次查询" })).toHaveCount(0);
     await page.getByRole("button", { name: "采样容量", exact: true }).click();
     await expect(
       page.getByRole("button", { name: "采样容量", exact: true }),

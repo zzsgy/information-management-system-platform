@@ -8,6 +8,10 @@ export const systemAdministrator = computed(
       (role) => role.module === "PLATFORM" && role.code === "IT_ADMIN",
     ),
 );
+/** 档案交接、改派和通知队列还要求有效的档案超级管理员任职。 */
+export const archiveSuperAdministrator = computed(() =>
+  !!profile.value?.roles.some(role => role.module === "ARCHIVE" && role.code === "SUPER_ADMIN"),
+);
 export const canAssignRoles = computed(() => systemAdministrator.value && can("PLATFORM.ROLES_MANAGE"));
 
 const modules = [

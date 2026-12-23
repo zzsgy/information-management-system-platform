@@ -93,6 +93,7 @@ async function loadEquipment() {
 watch(
   batches,
   (list) => {
+    if (productsView || equipmentView) return;
     if (!list.some((b) => b.id === selectedId.value))
       selectedId.value = list[0]?.id || "";
   },
@@ -157,9 +158,14 @@ function focusBatch(id: string) {
     ?.scrollIntoView({ block: "start" });
 }
 onMounted(() => {
-  void load(params.get("batch")||undefined).then(()=>{if(overview.value?.canSubmit||overview.value?.canManage||overview.value?.canRegister)void loadCatalog()});
-  void loadEquipment();
-  poll=setInterval(()=>{if(!document.hidden && !formBusy.value && !document.activeElement?.matches("input,textarea,select") && !productsView)void load(undefined,false)},15000);
+  // 配置和登记页不预取批次详情，也不轮询办理进度。
+  void load(productsView || equipmentView ? undefined : params.get("batch") || undefined).then(() => {
+    if (!equipmentView && (overview.value?.canSubmit || overview.value?.canManage || overview.value?.canRegister))
+      void loadCatalog();
+  });
+  if (!productsView) void loadEquipment();
+  if (productsView || equipmentView) return;
+  poll=setInterval(()=>{if(!document.hidden && !formBusy.value && !document.activeElement?.matches("input,textarea,select"))void load(undefined,false)},15000);
 });
 onBeforeUnmount(() => {
   clearInterval(poll);
@@ -171,26 +177,11 @@ onBeforeUnmount(() => {
   <div class="production-work">
     <div class="page-heading">
       <div>
-        <h1>{{ admin ? "生产后台管理" : "生产中心" }}</h1>
-        <p>
-          {{
-            admin
-              ? "建立生产批次，维护工序、设备和报警。"
-              : "选中生产批号，查看当前进度并提交节点单据。"
-          }}
-        </p>
+        <h1>生产中心</h1>
+        <p>{{ equipmentView ? "维护生产设备和关联工序。" : productsView ? "登记产品和生产路线。" :
+          admin ? "建立生产批次，跟踪生产进度和报警。" : "选择生产批号，查看当前进度并提交节点单据。" }}</p>
       </div>
-      <div class="pr-actions">
-        <a
-          v-if="!admin && overview?.canManage"
-          class="secondary"
-          href="#/production/admin"
-          >后台管理</a
-        >
-        <a v-if="!admin" class="secondary" href="#/production/dashboard"
-          ><Icon name="chart" :size="16" />经营大屏</a
-        >
-      </div>
+      <a v-if="overview" class="secondary" href="#/production/dashboard"><Icon name="chart" :size="16" />经营大屏</a>
     </div>
     <div v-if="error" class="pr-error" role="alert">
       {{ error }}
@@ -203,15 +194,9 @@ onBeforeUnmount(() => {
     </div>
     <template v-if="overview">
       <div v-if="admin && !overview.canManage" class="pr-card" role="alert">
-        当前账号没有生产后台管理权限。
+        当前账号没有生产管理权限。
       </div>
       <template v-else>
-        <nav v-if="admin || overview.canRegister" class="pr-module-links" aria-label="生产后台栏目">
-          <a v-if="overview.canRegister || admin" :href="admin?'#/production/admin?view=products':'#/production?view=products'" :aria-current="productsView?'page':undefined">产品登记</a>
-          <a v-if="admin" href="#/production/admin" :aria-current="!productsView && !equipmentView && !jobsView?'page':undefined">批次管理</a>
-          <a :href="admin?'#/production/admin?view=jobs':'#/production'" :aria-current="jobsView && !productsView?'page':undefined">岗位办理</a>
-          <a v-if="admin" href="#/production/admin?view=equipment" :aria-current="equipmentView ? 'page' : undefined">设备配置</a>
-        </nav>
         <div class="pr-error" role="alert" v-if="catalogError">{{catalogError}} <button @click="loadCatalog">重新读取产品及人员</button></div>
         <div v-if="equipmentError" class="pr-error" role="alert">
           设备目录读取失败。{{ equipmentError }}

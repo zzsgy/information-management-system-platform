@@ -103,8 +103,13 @@ class EvidenceContinuityIntegrationTest {
     private UUID submitPaper(List<UUID> ids,int days) {return (UUID)borrow.submit(plain(applicant,"SUBMIT_PAPER_BORROW"),Sql.map("form","PAPER","actions",List.of("BORROW_PHYSICAL"),"purpose","合成实物借阅验收","period",Sql.map("mode","NATURAL_DAYS","amount",days),"items",ids.stream().map(id->Sql.map("physicalItemId",id.toString())).toList())).get("id");}
     private UUID request(UUID batch) {return (UUID)db.required("SELECT id FROM archive.borrow_request WHERE batch_id=?",batch).get("id");}
     private Map<String,Object> deliveryBody(UUID item) {return Sql.map("physicalItemIds",List.of(item.toString()),"actualDeliveryAt",Instant.now().toString(),"actualQuantity",1,"condition","已核对实际原件、附件和完好情况");}
-    private Map<String,Object> deliver(UUID request,UUID item) {return loans.deliver(context(archivistB,"BORROW_REQUEST",request,"DELIVER_PHYSICAL",null),request,deliveryBody(item));}
-    private UUID loan(Map<String,Object> result) {return (UUID)((Map<?,?>)((List<?>)result.get("loans")).getFirst()).get("id");}
+    /** 末级审批已生成借阅记录，档案员和档案管理员须按同一交付时间及清单分两次确认。 */
+    private UUID deliver(UUID request,UUID item) {
+        var handoff=deliveryBody(item);
+        assertEquals("WAITING_OTHER_HANDLER",loans.deliver(context(archivistB,"BORROW_REQUEST",request,"DELIVER_PHYSICAL",null),request,handoff).get("state"));
+        assertEquals("DELIVERED",loans.deliver(context(supervisor,"BORROW_REQUEST",request,"DELIVER_PHYSICAL",null),request,handoff).get("state"));
+        return (UUID)db.required("SELECT id FROM archive.physical_loan WHERE request_id=? AND physical_item_id=? AND actual_delivery_at IS NOT NULL",request,item).get("id");
+    }
     private int version(UUID loan) {return ((Number)db.required("SELECT row_version FROM archive.physical_loan WHERE id=?",loan).get("row_version")).intValue();}
     private UUID returnRequest(UUID loan,int count) {var ctx=new Commands.Context(applicant,UUID.randomUUID(),UUID.randomUUID(),"TEST RETURN "+loan,null,version(loan));return (UUID)loans.requestReturn(ctx,loan,Sql.map("actualQuantity",count,"condition",count==1?"原件及附件交回待核对":"少件待核对","note","合成归还")).get("id");}
     private Map<String,Object> reviewBody(UUID returned,String result,int quantity) {return Sql.map("returnRequestId",returned.toString(),"result",result,"actualReceivedAt",Instant.now().toString(),"actualQuantity",quantity,"condition","管理员实收核对记录","allAttachmentsConfirmed",quantity==1,"intactConfirmed",quantity==1);}
@@ -153,17 +158,32 @@ class EvidenceContinuityIntegrationTest {
     @Test void staleHandoverRollsBackAllRoles() throws Exception {Actor next=actors.get(people.get("outsider"));var body=handoverBody(b,archivistB,next);db.update("UPDATE iam.user_account SET row_version=row_version+1 WHERE id=?",next.userId());assertThrows(ApiFault.class,()->continuity.handover(context(supervisor,"DEPARTMENT",b,"HANDOVER_ARCHIVIST",null),body));assertEquals(1,db.count("SELECT count(*) FROM iam.user_role WHERE user_id=? AND role_code='DEPARTMENT_ARCHIVIST' AND state='ACTIVE'",archivistB.userId()));assertEquals(0,db.count("SELECT count(*) FROM workflow.archivist_handover WHERE department_id=?",b));}
     @Test void handoverCannotAssignApplicantsOwnPendingNode() throws Exception {UUID record=published("IMPORTANT",b);policy(record,false,List.of());submitBorrow(applicant,List.of(record));assertThrows(ApiFault.class,()->handoverBody(a,archivistA,applicant));assertThrows(ApiFault.class,()->continuity.preview(admin,Sql.map("departmentId",a.toString(),"fromUserId",archivistA.userId().toString(),"toUserId",applicant.userId().toString())));}
     @Test void transferRevokesSessionsGrantsAndPendingRequestsAndIsIdempotent() throws Exception {UUID record=published("GENERAL",b);policy(record,false,List.of(applicant.userId()));UUID usage=view(applicant,record),batch=submitBorrow(applicant,List.of(record));var body=Sql.map("targetDepartmentId",b.toString(),"approvalRef","TEST-TRANSFER","handoverNote","已核对资料归属和在途责任");var ctx=context(admin,"USER",applicant.userId(),"CHANGE_DEPARTMENT",((Number)applicant.user().get("rowVersion")).intValue());var result=continuity.transfer(ctx,applicant.userId(),body);assertEquals(1,db.count("SELECT count(*) FROM ops.audit_event WHERE actor_id=? AND action='CHANGE_DEPARTMENT' AND resource_type='USER' AND resource_id=? AND module='PLATFORM' AND record_kind='BUSINESS_EVENT'",admin.userId(),applicant.userId()));assertEquals(result.get("id"),continuity.transfer(ctx,applicant.userId(),body).get("id"));assertThrows(ApiFault.class,()->identity.background(applicant.sessionId()));assertThrows(ApiFault.class,()->reading.page(applicant,usage,1,UUID.randomUUID()));assertEquals(0,db.count("SELECT count(*) FROM archive.access_grant WHERE user_id=? AND state='ACTIVE'",applicant.userId()));assertEquals("WITHDRAWN",db.required("SELECT w.state FROM workflow.instance w JOIN archive.borrow_request q ON q.workflow_instance_id=w.id WHERE q.batch_id=?",batch).get("state"));assertEquals(1,db.count("SELECT count(*) FROM archive.borrow_batch WHERE id=?",batch));assertEquals(b,db.required("SELECT department_id FROM iam.user_account WHERE id=?",applicant.userId()).get("department_id"));}
-    @Test void transferKeepsPhysicalResponsibilityAndBlocksUnhandedArchivist() throws Exception {UUID box=paperBox(b,"PAPER"),record=paperRecord(box,1),item=physical(record),batch=submitPaper(List.of(item),3);approveBatch(batch);UUID loan=loan(deliver(request(batch),item));continuity.transfer(context(admin,"USER",applicant.userId(),"CHANGE_DEPARTMENT",1),applicant.userId(),Sql.map("targetDepartmentId",b.toString(),"approvalRef","TEST-TRANSFER","handoverNote","本人仍承担在途原件归还责任"));assertEquals(applicant.userId(),db.required("SELECT borrower_id FROM archive.physical_loan WHERE id=?",loan).get("borrower_id"));assertEquals("IN_USE",db.required("SELECT state FROM archive.physical_loan WHERE id=?",loan).get("state"));assertThrows(ApiFault.class,()->continuity.transfer(context(admin,"USER",archivistA.userId(),"CHANGE_DEPARTMENT",1),archivistA.userId(),Sql.map("targetDepartmentId",b.toString(),"approvalRef","TEST","handoverNote","未交接")));}
+    /** 正式转岗与资料更正使用同一份预览，转岗后连公司级任职也须重新签发。 */
+    @Test void formalTransferRevokesCompanyRolesIncludedInPreview() {
+        var impact=continuity.transferPreview(admin,applicant.userId());
+        assertTrue(((Number)impact.get("companyRoles")).longValue()>0);
+        var body=Sql.map("targetDepartmentId",b.toString(),"approvalRef","TEST-TRANSFER","handoverNote","已核对资料归属和在途责任");
+        var ctx=context(admin,"USER",applicant.userId(),"CHANGE_DEPARTMENT",((Number)applicant.user().get("rowVersion")).intValue());
+        continuity.transfer(ctx,applicant.userId(),body);
+        assertEquals(0,db.count("SELECT count(*) FROM iam.user_role WHERE user_id=? AND state='ACTIVE'",applicant.userId()));
+    }
+    @Test void transferKeepsPhysicalResponsibilityAndBlocksUnhandedArchivist() throws Exception {UUID box=paperBox(b,"PAPER"),record=paperRecord(box,1),item=physical(record),batch=submitPaper(List.of(item),3);approveBatch(batch);UUID loan=deliver(request(batch),item);continuity.transfer(context(admin,"USER",applicant.userId(),"CHANGE_DEPARTMENT",1),applicant.userId(),Sql.map("targetDepartmentId",b.toString(),"approvalRef","TEST-TRANSFER","handoverNote","本人仍承担在途原件归还责任"));assertEquals(applicant.userId(),db.required("SELECT borrower_id FROM archive.physical_loan WHERE id=?",loan).get("borrower_id"));assertEquals("IN_USE",db.required("SELECT state FROM archive.physical_loan WHERE id=?",loan).get("state"));assertThrows(ApiFault.class,()->continuity.transfer(context(admin,"USER",archivistA.userId(),"CHANGE_DEPARTMENT",1),archivistA.userId(),Sql.map("targetDepartmentId",b.toString(),"approvalRef","TEST","handoverNote","未交接")));}
 
     /** 人员编辑与独立转岗共享撤权和待办处理，编辑入口额外保留公司级任职。 */
     @Test void profileDepartmentChangeRevokesOldReadingAndPendingRequests() throws Exception {
         UUID record=published("GENERAL",b);policy(record,false,List.of(applicant.userId()));
         UUID usage=view(applicant,record),batch=submitBorrow(applicant,List.of(record));
+        var impact=continuity.transferPreview(admin,applicant.userId());
+        var counts=(Map<?,?>)impact.get("counts");
+        assertTrue(((Number)counts.get("pendingWorkflows")).longValue()>0);
+        assertTrue(((Number)counts.get("archiveGrants")).longValue()>0);
         var body=Sql.map("name","已更正部门员工","departmentId",b,"changeReason","组织资料更正");
         int version=((Number)directory.user(applicant.userId()).get("rowVersion")).intValue();
         var ctx=context(admin,"USER",applicant.userId(),"UPDATE_USER",version);
         commands.run(ctx,body,"USER",applicant.userId(),"UPDATE_USER",()->admin.require("PLATFORM.USERS_MANAGE"),()->directory.updateUser(ctx,applicant.userId(),body),directory::user);
         assertEquals(b,directory.user(applicant.userId()).get("departmentId"));
+        assertEquals(((Number)impact.get("companyRoles")).longValue(),
+                db.count("SELECT count(*) FROM iam.user_role WHERE user_id=? AND state='ACTIVE'",applicant.userId()));
         assertEquals(1,db.count("SELECT count(*) FROM iam.user_role WHERE user_id=? AND module='ARCHIVE' AND role_code='STAFF' AND state='ACTIVE'",applicant.userId()));
         assertEquals(0,db.count("SELECT count(*) FROM archive.access_grant WHERE user_id=? AND state='ACTIVE'",applicant.userId()));
         assertThrows(ApiFault.class,()->reading.page(applicant,usage,1,UUID.randomUUID()));

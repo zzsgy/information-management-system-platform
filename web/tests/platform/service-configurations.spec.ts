@@ -8,7 +8,10 @@ test("IT在网页维护服务授权，保存持久化且运行环境失败不伪
   await page.getByLabel("工号或姓名", { exact: true }).fill(config.IMS_PLATFORM_ADMIN_NO);
   await page.getByLabel("登录密码", { exact: true }).fill(config.IMS_PLATFORM_ADMIN_PASSWORD);
   await page.getByRole("button", { name: "登录工作台" }).click();
-  await page.getByRole("link", { name: "进入运维与保护配置服务", exact: true }).click();
+  await page.getByRole("link", { name: "进入部署与服务", exact: true }).click();
+  await expect(page).toHaveURL(/#\/operations-console\?view=services$/);
+  await expect(page.getByRole("region", { name: "备份计划" })).toHaveCount(0);
+  await expect(page.getByRole("navigation", { name: "运维分类" })).toHaveCount(0);
   await expect(page.getByRole("heading", { name: "文件处理服务配置" })).toBeVisible();
   const card = page.locator(".services-grid article").filter({has: page.getByRole("heading", {name: "公盘文件检测", exact: true})});
   await card.getByRole("button").click();
@@ -42,7 +45,7 @@ test("IT部署参数可保存并刷新，安装包包含可用脚本", async ({p
  await page.getByLabel("工号或姓名", {exact:true}).fill(config.IMS_PLATFORM_ADMIN_NO);
  await page.getByLabel("登录密码", {exact:true}).fill(config.IMS_PLATFORM_ADMIN_PASSWORD);
  await page.getByRole("button",{name:"登录工作台"}).click();
- await page.getByRole("link",{name:"进入运维与保护配置服务",exact:true}).click();
+ await page.getByRole("link",{name:"进入部署与服务",exact:true}).click();
  const panel=page.getByRole("region",{name:"部署运行配置"});
  await expect(panel.getByRole("heading",{name:"部署运行配置",exact:true})).toBeVisible();
  await panel.getByLabel("检测超时（秒）",{exact:true}).fill("301");

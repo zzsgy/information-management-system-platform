@@ -201,6 +201,7 @@ class SystemAdministratorIntegrationTest {
         var create=context(driveIt,"test-password","DRIVE_COLLECTION",ApiController.COLLECTION,"CREATE_DELEGATION",1);
         UUID delegation=(UUID)driveAccess.delegate(create,body).get("id");
         assertEquals("ACTIVE",db.required("SELECT state FROM drive.delegation WHERE id=?",delegation).get("state"));
+        assertEquals(2,((List<?>)directory.effectivePermissions(admin,managerId).get("driveDelegations")).size());
         assertEquals(true,driveDocuments.documents(manager,query).get("folderCanUpload"));
         assertEquals(false,driveDocuments.documents(driveIt,query).get("folderCanUpload"));
         UUID deny=UUID.randomUUID();
@@ -215,6 +216,7 @@ class SystemAdministratorIntegrationTest {
         assertEquals("ACTIVE",db.required("SELECT state FROM drive.delegation WHERE id=?",delegation).get("state"));
         var revoke=context(driveIt,"test-password","DRIVE_DELEGATION",delegation,"REVOKE_DELEGATION",1);
         assertEquals("REVOKED",driveAccess.revokeDelegation(revoke,delegation).get("state"));
+        assertEquals(List.of(),directory.effectivePermissions(admin,managerId).get("driveDelegations"));
         Actor currentManager=login(managerId.toString(),"test-password");
         assertEquals(true,driveDocuments.documents(currentManager,query).get("folderCanUpload"));
         db.update("UPDATE iam.department_manager SET valid_until=CURRENT_TIMESTAMP WHERE id=?",duty);
@@ -259,6 +261,55 @@ class SystemAdministratorIntegrationTest {
         assertEquals(403,assertThrows(ApiFault.class,()->directory.userRoles(operator,employee)).status);
         assertEquals(403,assertThrows(ApiFault.class,()->organizationDuties.read(operator)).status);
         assertTrue(organizationDuties.read(admin).containsKey("duties"));
+    }
+    /** 查询的允许清单与真实会话一致，能区分个人拒绝、角色授予和平台固定动作。 */
+    @Test @Transactional @SuppressWarnings("unchecked")
+    void effectivePermissionsFollowTheAuthenticatedAccount() {
+        UUID employee=person(), staff=role("ARCHIVE","STAFF");
+        long before=((Number)directory.role(admin,staff).get("holderCount")).longValue();
+        assign(context(employee,1),employee,List.of(Sql.map("roleId",staff)));
+        assertEquals(before+1,((Number)directory.role(admin,staff).get("holderCount")).longValue());
+        db.update("""
+            INSERT INTO iam.permission_assignment(id,user_id,permission_id,scope_type,effect,valid_from,granted_by)
+            SELECT ?,?,id,'COMPANY','DENY',CURRENT_TIMESTAMP,? FROM iam.permission WHERE code='ARCHIVE.ACCESS'
+            """,UUID.randomUUID(),employee,admin.userId());
+        Actor person=login(employee.toString(),"test-password");
+        assertEquals(403,assertThrows(ApiFault.class,()->directory.effectivePermissions(person,admin.userId())).status);
+        assertEquals(403,assertThrows(ApiFault.class,()->directory.settingsOverview(person)).status);
+        var summary=directory.settingsOverview(admin);
+        assertTrue(((Number)summary.get("administrators")).longValue()>=1);
+        assertFalse(((List<?>)summary.get("duties")).isEmpty());
+        assertFalse(((List<?>)summary.get("changes")).isEmpty());
+        for (Actor account:List.of(person,admin)) {
+            var result=directory.effectivePermissions(admin,account.userId());
+            var actions=(List<Map<String,Object>>)result.get("actions");
+            assertEquals(account.actions().stream().sorted().toList(),actions.stream()
+                    .filter(a->Boolean.TRUE.equals(a.get("allowed"))).map(a->a.get("code")).toList());
+            if (account==person) {
+                var access=actions.stream().filter(a->"ARCHIVE.ACCESS".equals(a.get("code"))).findFirst().orElseThrow();
+                assertEquals(false,access.get("allowed"));
+                assertTrue(((List<String>)access.get("sources")).contains("个人拒绝"));
+            } else {
+                var management=actions.stream().filter(a->"PLATFORM.ROLES_MANAGE".equals(a.get("code"))).findFirst().orElseThrow();
+                assertTrue(((List<String>)management.get("sources")).contains("平台 IT 固定动作"));
+            }
+        }
+        db.update("UPDATE iam.user_account SET password_setup_required=true WHERE id=?",employee);
+        assertEquals(List.of(),directory.effectivePermissions(admin,employee).get("actions"));
+    }
+    /** 历史独立删除任职可以保留，新授或撤去最后一项管理范围时需配套调整。 */
+    @Test @Transactional void approvalDeletionRequiresScopeOnChange() {
+        UUID employee=person();
+        var delete=Sql.map("roleId",role("PLATFORM","APPROVAL_DELETER"));
+        var own=Sql.map("roleId",role("PLATFORM","APPROVAL_OWN_MANAGER"));
+        assertEquals(400,assertThrows(ApiFault.class,()->assign(context(employee,1),employee,List.of(delete))).status);
+        db.update("INSERT INTO iam.user_role(id,user_id,role_id,valid_from,assigned_by,module,role_code) VALUES(?,?,?,CURRENT_TIMESTAMP,?,'PLATFORM','APPROVAL_DELETER')",
+                UUID.randomUUID(),employee,delete.get("roleId"),admin.userId());
+        assign(context(employee,1),employee,List.of(delete,Sql.map("roleId",role("PLATFORM","MEMBER"))));
+        assign(context(employee,2),employee,List.of(delete,own));
+        assertEquals(400,assertThrows(ApiFault.class,()->assign(context(employee,3),employee,List.of(delete))).status);
+        var person=login(employee.toString(),"test-password");
+        assertTrue(person.actions().containsAll(Set.of("PLATFORM.APPROVAL_DELETE","PLATFORM.APPROVAL_MANAGE_OWN")));
     }
     @Test @Transactional void lastAdministratorAccountCanBeDisabledWithExistingAuthority() {
         Actor operator=scopedManager();
@@ -431,14 +482,15 @@ class SystemAdministratorIntegrationTest {
         UUID folder=UUID.randomUUID(),department=(UUID)db.required("SELECT id FROM iam.department WHERE code='DHS/MEP'").get("id");
         db.update("INSERT INTO drive.folder(id,zone,department_id,folder_level,name,name_key) VALUES(?,'DEPARTMENT_INTERNAL',?,'TOP',?,?)",folder,department,folder.toString(),folder.toString());
         for(String action:List.of("VIEW","DOWNLOAD","UPLOAD","DELETE","MOVE","RESTORE","PURGE","FOLDER_MANAGE","COLLABORATE")) assertEquals(Set.of("VIEW","DOWNLOAD").contains(action)?1:0,db.count("SELECT CASE WHEN drive.can_folder(?,?,?) THEN 1 ELSE 0 END",admin.userId(),folder,action),action);
-        UUID document=UUID.randomUUID();
+        // 其他部门的文件由其他员工上传，避免把上传人撤回本人误传的权限算作 IT 管理权限。
+        UUID employee=person(),document=UUID.randomUUID();
         db.update("INSERT INTO drive.document(id,folder_id,publishing_department_id,uploaded_by,name,name_key,collaboration_enabled) VALUES(?,?,?,?,?,?,true)",
-            document,folder,department,admin.userId(),document.toString(),document.toString());
+            document,folder,department,employee,document.toString(),document.toString());
         assertEquals(document,drive.requireDocument(admin,document,"VIEW").get("id"));
         assertEquals(document,drive.requireDocument(admin,document,"DOWNLOAD").get("id"));
         for(String action:List.of("EDIT","DELETE","MOVE","COLLABORATE"))
             assertEquals(403,assertThrows(ApiFault.class,()->drive.requireDocument(admin,document,action)).status,action);
-        UUID employee=person();assertEquals(0,db.count("SELECT CASE WHEN drive.can_folder(?,?,'UPLOAD') THEN 1 ELSE 0 END",employee,folder));
+        assertEquals(0,db.count("SELECT CASE WHEN drive.can_folder(?,?,'UPLOAD') THEN 1 ELSE 0 END",employee,folder));
         db.update("UPDATE drive.folder SET state='RECYCLED' WHERE id=?",folder);
         assertEquals(0,db.count("SELECT CASE WHEN drive.can_folder(?,?,'VIEW') THEN 1 ELSE 0 END",admin.userId(),folder));
     }

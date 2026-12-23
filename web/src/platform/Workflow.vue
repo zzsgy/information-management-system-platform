@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { archiveSuperAdministrator, systemAdministrator } from "./roleAccess";
 import ListFilters from "./ListFilters.vue";
 import { recentWeekFilters } from "./listDates";
 import { computed, inject, nextTick, onMounted, ref } from "vue";
@@ -173,7 +174,11 @@ const canUsePhysical = computed(
     can("ARCHIVE.ACCESS") &&
     (can("ARCHIVE.PHYSICAL_BORROW") || can("ARCHIVE.PHYSICAL_MANAGE") || initialQuery.has("loan")),
 );
+const admin = computed(() => systemAdministrator.value
+  ? can("PLATFORM.DEPARTMENTS_MANAGE")
+  : archiveSuperAdministrator.value && can("ARCHIVE.CONFIG_MANAGE"));
 const tab = ref(
+    admin.value && initialTab === "attention" ? "attention" :
     canUsePhysical.value &&
       (initialTab === "physical" ||
         location.hash.split("?")[0] === "#/physical")
@@ -244,10 +249,7 @@ const assignmentTarget = ref<Task | null>(null),
   newAssignee = ref(""),
   assignmentReason = ref(""),
   assignmentProof = ref("");
-const admin = computed(
-    () => can("PLATFORM.DEPARTMENTS_MANAGE") || can("ARCHIVE.CONFIG_MANAGE"),
-  ),
-  security = computed(() => can("ARCHIVE.GRANTS_MANAGE"));
+const security = computed(() => can("ARCHIVE.GRANTS_MANAGE"));
 const businessNames: Record<string, string> = {
   PHYSICAL_RETURN: "纸质归还审批",
   CATALOG_CHANGE: "目录更正与撤下复核",

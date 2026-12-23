@@ -76,7 +76,7 @@ async function management(p, route, body, target, type, action, version) {
   return post(p, route, body, headers);
 }
 /** 只读取本次合成员工的私有开发收件，不把凭据放入截图或报告。 */
-async function delivered(field, exclude) {
+async function delivered(field, previous = []) {
   let value;
   await expect
     .poll(
@@ -88,7 +88,7 @@ async function delivered(field, exclude) {
           .sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs);
         for (const file of files) {
           const item = JSON.parse(fs.readFileSync(file, "utf8"));
-          if (item.to === email && item[field] && item[field] !== exclude) {
+          if (item.to === email && item[field] && !previous.includes(path.basename(file))) {
             value = item[field];
             return true;
           }
@@ -117,13 +117,13 @@ async function verify(p) {
       config.IMS_PLATFORM_ADMIN_PASSWORD,
     );
     await expect(
-      admin.getByRole("link", { name: "组织与人员", exact: true }),
+      admin.getByRole("link", { name: "系统设置", exact: true }),
     ).toBeVisible();
     const self = await get(admin, "/auth/me");
     await admin.locator(".profile-button").click();
     await admin.getByRole("button", { name: "个人信息", exact: true }).click();
     const card = admin.getByRole("dialog", { name: "个人信息" });
-    await expect(card.getByText("公司", { exact: true })).toBeVisible();
+    await expect(card.getByText("公司邮箱", { exact: true })).toBeVisible();
     await expect(card.getByText(self.user.companyEmail, { exact: true })).toBeVisible();
     await card.getByRole("button", { name: "关闭个人信息" }).click();
     passed("个人中心显示真实部门、邮箱和角色");
@@ -163,7 +163,7 @@ async function verify(p) {
     ).toBeVisible();
     await login(employee, no, employeePassword);
     await expect(
-      employee.getByRole("link", { name: "工作台", exact: true }),
+      employee.getByRole("navigation", { name: "我的应用", exact: true }),
     ).toBeVisible();
     passed("临时密码登录、首次设密和重新登录");
     const denied = await employee.request.post(
@@ -180,9 +180,11 @@ async function verify(p) {
     );
     assert.equal(forged.status(), 403);
     passed("员工越权重置和跨站找回请求被拒绝");
-    await admin.getByRole("link", { name: "组织与人员", exact: true }).click();
+    await admin.getByRole("link", { name: "系统设置", exact: true }).click();
+    await admin.getByRole("navigation", { name: "系统设置", exact: true })
+      .getByRole("link", { name: "员工账号", exact: true }).click();
     await admin.getByLabel("搜索姓名或工号").fill(no);
-    await admin.getByRole("button", { name: "搜索", exact: true }).click();
+    await admin.getByRole("form", { name: "人员筛选" }).getByRole("button", { name: "搜索", exact: true }).click();
     await admin
       .getByRole("row")
       .filter({ hasText: no })
@@ -192,6 +194,8 @@ async function verify(p) {
       .getByRole("dialog")
       .filter({ has: admin.getByRole("heading", { name: "重置员工密码" }) });
     await reset.getByLabel("重置原因").fill("本机隔离网页验收");
+    // 重置后仍以工号作为初始密码，按新签发的邮件识别本次投递。
+    const previous = fs.readdirSync(config.IMS_PLATFORM_MAILBOX_ROOT);
     await reset.getByRole("button", { name: "确认重置", exact: true }).click();
     await verify(admin);
     await expect(reset).not.toBeVisible();
@@ -199,7 +203,8 @@ async function verify(p) {
       (await employee.request.get(base + "/api/v1/auth/me")).status(),
       401,
     );
-    await delivered("temporaryPassword", initial);
+    await delivered("temporaryPassword", previous);
+    await admin.getByRole("dialog", { name: "领取初始密码" }).getByRole("button", { name: "关闭", exact: true }).click();
     passed("管理员表单重置密码，员工旧会话立即失效");
     const recovery = await page();
     await recovery
@@ -243,7 +248,7 @@ async function verify(p) {
     ).toBeVisible();
     await login(recovery, no, newPassword);
     await expect(
-      recovery.getByRole("link", { name: "工作台", exact: true }),
+      recovery.getByRole("navigation", { name: "我的应用", exact: true }),
     ).toBeVisible();
     passed("邮箱验证码找回全流程及1280/1440电脑布局");
     assert.deepEqual(
@@ -254,9 +259,10 @@ async function verify(p) {
       { local: 0, session: 0 },
     );
     passed("浏览器存储未保存密码、验证码或登录令牌");
-    await admin.getByRole("link", { name: "消息服务", exact: true }).click();
+    await admin.getByRole("link", { name: "运维与审计", exact: true }).click();
+    await admin.getByRole("link", { name: "账号消息", exact: true }).click();
     await expect(
-      admin.getByRole("heading", { name: "消息服务", exact: true }),
+      admin.getByRole("heading", { name: "账号消息", exact: true }),
     ).toBeVisible();
     await expect(
       admin.getByText("本机隔离收件箱", { exact: true }),
@@ -265,7 +271,7 @@ async function verify(p) {
       path: path.join(out, "message-service.png"),
       fullPage: true,
     });
-    passed("IT消息服务展示真实通道和投递结果");
+    passed("账号消息展示真实通道和投递结果");
     assert.deepEqual(pageErrors, []);
     fs.writeFileSync(
       path.join(out, "report.json"),

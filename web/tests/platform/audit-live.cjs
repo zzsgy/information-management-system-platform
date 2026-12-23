@@ -147,7 +147,7 @@ async function temporary() {
       config.IMS_PLATFORM_ADMIN_PASSWORD,
     );
     await expect(
-      admin.getByRole("navigation", { name: "主导航" }),
+      admin.getByRole("navigation", { name: "我的应用" }),
     ).toBeVisible();
     const self = await get(admin, "/auth/me");
     assert.ok(self.actions.includes("PLATFORM.SECURITY_MANAGE"));
@@ -187,7 +187,7 @@ async function temporary() {
       employee.getByRole("heading", { name: "我的待办", exact: true }),
     ).toBeVisible();
     await expect(
-      employee.getByRole("link", { name: "安全管理", exact: true }),
+      employee.getByRole("link", { name: "运维与审计", exact: true }),
     ).toHaveCount(0);
     for (let i = 0; i < 10; i++) {
       const r = await employee.request.get(base + "/api/v1/admin/security");
@@ -202,8 +202,9 @@ async function temporary() {
     passed("普通员工无管理入口，直接越权10次后告警并限流");
     await goto(admin, "security");
     await expect(
-      admin.getByRole("heading", { name: "告警与日志保留" }),
+      admin.getByRole("heading", { name: "安全告警", exact: true }),
     ).toBeVisible();
+    await expect(admin.getByRole("button", { name: "保存保留策略" })).toHaveCount(0);
     const row = admin
       .getByRole("row")
       .filter({ hasText: "审计浏览器验收-" + suffix });
@@ -241,9 +242,13 @@ async function temporary() {
       );
       await screenshot(admin, "security-" + width);
     }
-    await goto(admin, "audit");
+    await admin.getByRole("link", { name: "日志保留", exact: true }).click();
+    await expect(admin.getByRole("heading", { name: "日志保留", exact: true })).toBeVisible();
+    await expect(admin.getByRole("table")).toHaveCount(0);
+    await expect(admin.getByRole("button", { name: "保存保留策略" })).toBeDisabled();
+    await admin.getByRole("link", { name: "审计查询", exact: true }).click();
     await expect(
-      admin.getByRole("heading", { name: "操作记录", exact: true }),
+      admin.getByRole("heading", { name: "审计查询", exact: true }),
     ).toBeVisible();
     await expect(
       admin.getByRole("button", { name: "导出本次查询" }),

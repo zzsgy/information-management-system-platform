@@ -83,7 +83,9 @@ public class PersonnelContinuity {
         var person = actor.actions().contains("PLATFORM.USERS_MANAGE") ? directory.user(user)
                 : Sql.view(db.required("SELECT id,name,employee_no,department_id,row_version FROM iam.user_account WHERE id=?",user),
                         "id,name,employee_no,department_id,row_version");
-        return Sql.map("user",person,"counts",counts(user),"blockers",blockers(user));
+        // 更正仅保留公司级任职，预览只暴露条数，不展开角色明细。
+        long companyRoles=db.count("SELECT count(*) FROM iam.user_role WHERE user_id=? AND state='ACTIVE' AND department_id IS NULL",user);
+        return Sql.map("user",person,"counts",counts(user),"companyRoles",companyRoles,"blockers",blockers(user));
     }
     /** 转岗经办人只读取可选部门名称。 */
     public Map<String,Object> departmentOptions(Actor actor) {

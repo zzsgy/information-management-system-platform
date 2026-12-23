@@ -20,10 +20,9 @@ describe("行政与党建的分项导航", () => {
     expect(groups[0]?.entry).toEqual("meetings");
     expect(groups[0]?.items).toHaveLength(1);
   });
-  it("IT 的会议入口保留配置路由，不因 IT 身份显示党建资料", () => {
-    expect(menu([], true).map((group) => group.entry)).toEqual([
-      "meeting-config",
-    ]);
+  it("具名 IT 可以预约会议，通用 IT 只显示配置，两者均不额外获得党建权限", () => {
+    expect(menu([], true).flatMap(group => group.items.map(item => item.code))).toEqual(["meetings", "meeting-config"]);
+    expect(officeTabs(() => false, true, true).filter(tab => tab.visible).map(tab => tab.code)).toEqual(["meeting-config"]);
   });
   it("党建仅有原简报权限时，一级导航直达党务公开", () => {
     const party = menu(["PLATFORM.PARTY_BRIEF_USE"])[1];

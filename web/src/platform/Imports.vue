@@ -8,6 +8,8 @@ import { uploadArchivePdf } from "./archiveFiles";
 import { companyEmailFromName } from "./companyEmail";
 const props = defineProps<{
   archiveOnly?: boolean;
+  /** 独立页面按入口隔离组织资料与档案台账，包括历史筛选。 */
+  scope?: "archive" | "organization";
   /** 人员管理弹窗仅处理员工账号，不展示导入领域和历史切换。 */
   employeeOnly?: boolean;
   /** 从业务入口进入时预选导入类型，仍以当前账号可用类型为准。 */
@@ -58,6 +60,7 @@ const types = [
 ].filter(
   (item) =>
     item.visible &&
+    (!props.scope || (props.scope === "archive") === (item.code === "ARCHIVE")) &&
     (!props.archiveOnly || item.code === "ARCHIVE") &&
     (!props.employeeOnly || item.code === "EMPLOYEE"),
 );
@@ -521,7 +524,7 @@ const listFilters = ref(recentWeekFilters("created"));
   <section class="intake-page" :class="{ 'intake-embedded': archiveOnly || employeeOnly, 'employee-import': employeeOnly }">
     <header>
       <div>
-        <h2 v-if="!employeeOnly">{{ props.archiveOnly ? "档案盒与文件批量登记" : "批量导入" }}</h2>
+        <h2 v-if="!employeeOnly">{{ props.archiveOnly ? "档案盒与文件批量登记" : props.scope === "archive" ? "档案导入" : "组织与账号导入" }}</h2>
         <p v-if="type === 'ARCHIVE'">
           档案只新增，全部预检通过后才可提交。已导入目录仍须质量检查和独立归档复核。
         </p>

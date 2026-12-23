@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, inject, onMounted, ref, watch } from "vue";
-import { api, can, mutate, query, type User } from "./api";
+import { api, can, mutate, profile, query } from "./api";
+import { portalParams } from "./portal";
+import DepartmentChangeImpact from "./DepartmentChangeImpact.vue";
+import { departmentChangePreview, type DepartmentChangePreview } from "./departmentChange";
 import EmptyState from "./EmptyState.vue";
 const EmployeeDeparture = defineAsyncComponent(() => import("./EmployeeDeparture.vue"));
 const props = defineProps<{ departureAllowed: boolean; openDeparture: boolean }>();
@@ -23,16 +26,16 @@ interface Preview {
   /** 未完目录事项。 */ catalogChanges: { id: string; state: string }[];
   /** 部门在途实物借阅数量。 */ outstandingPhysicalLoans: number;
 }
-interface Transfer {
-  /** 带并发版本的当前员工资料。 */ user: Pick<User, "id" | "name" | "employeeNo" | "departmentId" | "rowVersion">;
-  /** 仅数量，不含业务正文。 */ counts: Record<string, number>;
-  /** 必须先处理的任职阻碍。 */ blockers: string[];
-}
 const askPassword =
     inject<(title: string) => Promise<string | null>>("askPassword")!,
   inform = inject<(message: string) => void>("inform")!;
-/** 选人、预览和确认保持在一个工作面板，修改人员后清除过期预览。 */
-const tab = ref(props.openDeparture && props.departureAllowed ? "departure" : canTransfer ? "transfer" : "handover"),
+/** 档案员交接独立于员工异动。旧离职地址沿用原有授权规则。 */
+const entry = portalParams();
+const requestedTab = props.openDeparture ? "departure" : entry.get("tab");
+const handover = requestedTab === "handover" || (!requestedTab && !canTransfer && !props.departureAllowed);
+const departure = requestedTab === "departure";
+const allowed = handover ? can("ARCHIVE.CONFIG_MANAGE") : departure ? props.departureAllowed : canTransfer;
+const busy = ref(false),
   departments = ref<Department[]>([]),
   people = ref<Person[]>([]),
   department = ref(""),
@@ -43,24 +46,15 @@ const tab = ref(props.openDeparture && props.departureAllowed ? "departure" : ca
   approval = ref(""),
   reason = ref(""),
   confirmed = ref(false),
-  error = ref(""),
-  busy = ref(false);
+  error = ref("");
 /** 员工查询受限为前五十条，部门转岗采用独立版本和批准依据。 */
 const keyword = ref(""),
   users = ref<Person[]>([]),
-  transfer = ref<Transfer | null>(null),
+  transfer = ref<DepartmentChangePreview | null>(null),
   targetDepartment = ref(""),
   transferApproval = ref(""),
   handoverNote = ref(""),
   transferConfirmed = ref(false);
-const names: Record<string, string> = {
-  roles: "原有角色任职",
-  personalPermissions: "个人权限配置",
-  archiveGrants: "档案个人授权",
-  driveGrants: "公盘个人授权",
-  pendingWorkflows: "将终止的本人在审事项",
-  outstandingPhysicalLoans: "仍需本人归还的实物",
-};
 const targets = computed(() =>
   people.value.filter((person) => person.id !== from.value),
 );
@@ -174,15 +168,14 @@ async function search() {
   }
 }
 /** 每次选人读取最新并发版本，清除上一人的确认状态。 */
-async function selectUser(user: Person) {
+async function selectUser(id: string, target = "") {
   busy.value = true;
   error.value = "";
   transfer.value = null;
   try {
-    transfer.value = await api<Transfer>(
-      `/admin/users/${user.id}/department-change-preview`,
-    );
-    targetDepartment.value = "";
+    transfer.value = await departmentChangePreview(id);
+    targetDepartment.value = departments.value.some((item) => item.id === target && item.id !== transfer.value?.user.departmentId)
+      ? target : "";
     transferConfirmed.value = false;
     transferApproval.value = "";
     handoverNote.value = "";
@@ -204,7 +197,7 @@ async function commitTransfer() {
     !handoverNote.value.trim()
   )
     return;
-  const password = await askPassword("确认员工转岗并回收旧个人授权");
+  const password = await askPassword(`确认${item.user.name}正式转岗并回收全部角色和个人授权`);
   if (!password) return;
   busy.value = true;
   error.value = "";
@@ -236,31 +229,40 @@ watch(to, () => {
   preview.value = null;
   confirmed.value = false;
 });
-watch(tab, () => {
-  error.value = "";
-  if (tab.value === "handover") void loadOptions();
-  else if (tab.value === "transfer") void search();
+watch(targetDepartment, () => { transferConfirmed.value = false; });
+/** 人员编辑只能预选员工和部门，批准依据、交接记录和确认仍须由经办人填写。 */
+onMounted(async () => {
+  if (!allowed) return;
+  if (handover) return loadOptions();
+  if (departure) return;
+  await search();
+  const userId = entry.get("userId");
+  if (!userId || error.value) return;
+  await selectUser(userId, entry.get("targetDepartmentId") || "");
+  if (transfer.value) {
+    keyword.value = transfer.value.user.employeeNo;
+    users.value = [transfer.value.user];
+  }
 });
-onMounted(() => {
-  if (tab.value === "handover") void loadOptions();
-  else if (tab.value === "transfer") void search();
-});
+/** 切换办理页时清空上一页预选的员工和目标部门。 */
+function switchTab(name: "transfer" | "departure") {
+  location.hash = `#/personnel?tab=${name}`;
+}
 </script>
 <template>
   <section class="personnel">
     <header>
-      <h1>员工异动</h1>
+      <h1>{{ handover ? "档案员交接" : "员工异动" }}</h1>
     </header>
-    <nav class="module-tabs" aria-label="员工异动办理类型">
-      <button v-if="canTransfer" :class="{ active: tab === 'transfer' }" :aria-pressed="tab === 'transfer'"
-        :disabled="busy" @click="tab = 'transfer'">员工转岗</button>
-      <button v-if="departureAllowed" :class="{ active: tab === 'departure' }" :aria-pressed="tab === 'departure'"
-        :disabled="busy" @click="tab = 'departure'">员工离职</button>
-      <button v-if="can('ARCHIVE.CONFIG_MANAGE')" :class="{ active: tab === 'handover' }" :aria-pressed="tab === 'handover'"
-        :disabled="busy" @click="tab = 'handover'">档案员交接</button>
+    <nav v-if="!handover && canTransfer && departureAllowed" class="module-tabs" aria-label="员工异动办理类型">
+      <button :class="{ active: !departure }" :aria-pressed="!departure"
+        :disabled="busy" @click="switchTab('transfer')">员工转岗</button>
+      <button :class="{ active: departure }" :aria-pressed="departure"
+        :disabled="busy" @click="switchTab('departure')">员工离职</button>
     </nav>
-    <EmployeeDeparture v-if="tab === 'departure' && departureAllowed" />
-    <div v-else-if="tab === 'handover'" class="handover-layout">
+    <p v-if="!allowed" class="form-error" role="alert">当前账号无权办理该事项。</p>
+    <EmployeeDeparture v-else-if="departure" />
+    <div v-else-if="handover" class="handover-layout">
       <section class="panel form-pane">
         <h2>01 · 选择交接双方</h2>
         <label
@@ -370,10 +372,10 @@ onMounted(() => {
           <button
             v-for="user in users"
             :key="user.id"
-            :disabled="busy"
+            :disabled="busy || user.id === profile?.user.id"
             :class="{ selected: transfer?.user.id === user.id }"
             :aria-pressed="transfer?.user.id === user.id"
-            @click="selectUser(user)"
+            @click="selectUser(user.id)"
           >
             <strong>{{ user.name }}</strong
             ><small>{{ user.employeeNo }}</small>
@@ -383,21 +385,11 @@ onMounted(() => {
       </section>
       <section class="panel form-pane">
         <h2>核对转岗影响</h2>
-        <template v-if="transfer"
-          ><h3>{{ transfer.user.name }}</h3>
-          <div class="impact-list">
-            <div v-for="(count, code) in transfer.counts" :key="code">
-              <span>{{ names[code] || code }}</span
-              ><strong>{{ count }}</strong>
-            </div>
-          </div>
-          <p
-            v-for="blocker in transfer.blockers"
-            :key="blocker"
-            class="form-error"
-          >
-            {{ blocker }}
-          </p>
+        <template v-if="transfer">
+          <h3>{{ transfer.user.name }} · {{ transfer.user.employeeNo }}</h3>
+          <p class="muted">原部门 · {{ departments.find((value) => value.id === transfer?.user.departmentId)?.name || "—" }}</p>
+          <DepartmentChangeImpact :preview="transfer" />
+          <p v-if="transfer.user.id === profile?.user.id" class="form-error">本人转岗请由其他经办人办理。</p>
           <label
             >新部门<select v-model="targetDepartment" :disabled="busy">
               <option value="">请选择批准的新部门</option>
@@ -423,15 +415,16 @@ onMounted(() => {
             ><input
               v-model="transferConfirmed"
               type="checkbox"
-            />确认回收旧个人权限和会话，未归还的实物仍由本人负责</label
+            />确认回收全部角色和个人授权，原会话失效，未归还的实物仍由本人负责</label
           >
           <p class="muted">
-            转岗完成后，按批准依据重新配置新岗位角色。已下载到电脑的文件不会因此自动收回。
+            已下载到电脑的文件不会自动收回。
           </p>
           <button
             class="primary"
             :disabled="
               busy ||
+              transfer.user.id === profile?.user.id ||
               !!transfer.blockers.length ||
               !transferConfirmed ||
               !targetDepartment ||
@@ -515,12 +508,6 @@ onMounted(() => {
   font-size: 12px;
   color: var(--ink);
   margin-top: 8px;
-}
-.impact-list > div {
-  display: flex;
-  justify-content: space-between;
-  padding: 10px 0;
-  border-bottom: 1px solid var(--line);
 }
 .empty-pane {
   min-height: 280px;

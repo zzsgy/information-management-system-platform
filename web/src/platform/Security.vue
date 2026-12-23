@@ -2,7 +2,9 @@
 import ListFilters from "./ListFilters.vue";
 import { recentWeekFilters } from "./listDates";
 import { inject, onMounted, ref } from "vue";
-import { api, COLLECTION, dateTime, mutate, query } from "./api";
+import { api, can, COLLECTION, dateTime, mutate, query } from "./api";
+import { portalParams } from "./portal";
+const retentionView = portalParams().get("view") === "retention";
 /** 仅平台 IT 管理员可从安全管理跳转到操作记录。 */
 defineProps<{ showAuditLink: boolean }>();
 /** 队列只展示定位信息，不带档案名称和消息秘密。 */
@@ -33,11 +35,9 @@ const rows = ref<Alert[]>([]),
   reason = ref(""),
   release = ref(false),
   disposition = ref("REVIEWING");
-const retention = ref<Retention>({
-  interactionYears: 3,
-  businessYears: 3,
-  rowVersion: 1,
-});
+// 年限只能延长，输入下限和提交版本均以本次读取的生效值为准。
+const currentRetention = ref<Retention | null>(null);
+const retention = ref<Retention | null>(null);
 const askPassword =
   inject<(title: string) => Promise<string | null>>("askPassword")!;
 const names: Record<string, string> = {
@@ -71,9 +71,13 @@ async function load(reset = false) {
       total: number;
       retention: Retention;
     }>(`/admin/security?${query({ page: page.value, ...listFilters.value })}`);
-    rows.value = data.items;
-    total.value = data.total;
-    retention.value = data.retention;
+    if (retentionView) {
+      currentRetention.value = data.retention;
+      retention.value = { ...data.retention };
+    } else {
+      rows.value = data.items;
+      total.value = data.total;
+    }
   } catch (e) {
     error.value = (e as Error).message;
   } finally {
@@ -133,6 +137,7 @@ async function dispose() {
   }
 }
 async function saveRetention() {
+  if (!retention.value) return;
   const password = await askPassword("确认延长日志保留期");
   if (!password) return;
   busy.value = true;
@@ -162,14 +167,18 @@ onMounted(() => void load());
 <template>
   <section class="page-heading">
     <div>
-      <span class="eyebrow">安全管理</span>
-      <h1>告警与日志保留</h1>
-      <p>核对异常操作，记录处置过程，按需恢复受限动作。</p>
+      <h1>{{ retentionView ? "日志保留" : "安全告警" }}</h1>
+      <p v-if="retentionView">可延长界面操作和关键业务日志的保留期。档案日志及历史证据随档案持续保留。</p>
+      <p v-else>核对异常操作，记录处置过程，按需恢复受限动作。</p>
     </div>
-    <a v-if="showAuditLink" class="secondary" href="#/audit">查看操作记录</a>
+    <div class="actions">
+      <a v-if="!retentionView && can('PLATFORM.USERS_MANAGE')" class="secondary" href="#/message-service">核对账号消息</a>
+      <a v-if="retentionView" class="secondary" href="#/audit?view=storage">查看日志存储与归档</a>
+      <a v-else-if="showAuditLink" class="secondary" href="#/audit">查看操作记录</a>
+    </div>
   </section>
   <p v-if="error" role="alert" class="form-error">{{ error }}</p>
-  <div class="management-summary security-rules">
+  <div v-if="!retentionView" class="management-summary security-rules">
     <article class="panel">
       <strong>登录保护</strong>
       <p>15分钟内连续5次密码错误，暂停15分钟；1小时内3次锁定触发告警。</p>
@@ -185,7 +194,7 @@ onMounted(() => void load());
       <p>同一账号、同一类型每小时最多一条通知。批准的完整批次清单单独识别。</p>
     </article>
   </div>
-  <section class="panel management-panel">
+  <section v-if="!retentionView" class="panel management-panel">
     <ListFilters
       :fields="[
         {
@@ -307,33 +316,32 @@ onMounted(() => void load());
       </button>
     </div>
   </form>
-  <section class="panel management-settings-panel security-form">
-    <h2>日志保留</h2>
-    <p>
-      年限只能延长。档案日志及历史证据随档案持续保留；当前阶段不执行日志删除。
-    </p>
+  <section v-if="retention && currentRetention" class="panel management-settings-panel security-form">
+    <h2>保留年限</h2>
+    <p>当前界面操作保留 {{ currentRetention.interactionYears }} 年，平台与公盘关键日志保留 {{ currentRetention.businessYears }} 年。保存策略不会删除已有日志。</p>
     <form class="toolbar" @submit.prevent="saveRetention">
       <label
         >界面操作（年）<input
           v-model.number="retention.interactionYears"
           type="number"
-          min="3"
+          :min="currentRetention.interactionYears"
           max="100"
           required /></label
       ><label
         >平台与公盘关键日志（年）<input
           v-model.number="retention.businessYears"
           type="number"
-          min="3"
+          :min="currentRetention.businessYears"
           max="100"
           required /></label
-      ><button class="primary" :disabled="busy">保存保留策略</button>
+      ><button
+        class="primary"
+        :disabled="busy || (retention.interactionYears === currentRetention.interactionYears && retention.businessYears === currentRetention.businessYears)"
+      >保存保留策略</button>
     </form>
-    <p>
-      通知投递状态和人工重试可在
-      <a href="#/message-service">消息服务</a> 中核对。
-    </p>
   </section>
+  <p v-else-if="retentionView && busy" role="status">正在读取保留策略…</p>
+  <button v-else-if="retentionView && error" class="secondary" @click="load()">重新读取保留策略</button>
 </template>
 <style scoped>
 form.toolbar {

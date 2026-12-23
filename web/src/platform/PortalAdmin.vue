@@ -2,27 +2,13 @@
 import Icon from "../preview/PlatformIcon.vue";
 import { computed, inject, onMounted, reactive, ref } from "vue";
 import { api, can, COLLECTION, mutate } from "./api";
-import { type Site, type SiteCategory, portalParams, siteCategories } from "./portal";
+import { type Site, type SiteCategory, siteCategories } from "./portal";
 import PortalAnnouncements from "./PortalAnnouncements.vue";
 import PortalFeedback from "./PortalFeedback.vue";
 import EmptyState from "./EmptyState.vue";
-/** 内容维护权只开放公告，网站和反馈分别由IT授权控制。 */
-const tabs = computed(() =>
-  [
-    {
-      code: "announcements",
-      name: "公告管理",
-      action: "PLATFORM.ANNOUNCEMENTS_MANAGE",
-    },
-    { code: "sites", name: "网站管理", action: "PLATFORM.SITES_MANAGE" },
-    { code: "feedback", name: "反馈办理", action: "PLATFORM.FEEDBACK_MANAGE" },
-  ].filter((t) => can(t.action)),
-);
-const initial = portalParams().get("tab");
-const tab = ref(
-    tabs.value.some((t) => t.code === initial) ? initial : tabs.value[0]?.code,
-  ),
-  sites = ref<Site[]>([]),
+/** 各入口由导航按动作单独开放，避免在办理公告或反馈时读取网站配置。 */
+const props = defineProps<{ tab: string }>();
+const sites = ref<Site[]>([]),
   target = ref<Site | null>(null),
   busy = ref(false),
   error = ref(""),
@@ -42,7 +28,7 @@ const form = reactive({
 const askPassword =
   inject<(title: string) => Promise<string | null>>("askPassword")!;
 async function load() {
-  if (!can("PLATFORM.SITES_MANAGE")) return;
+  if (props.tab !== "sites" || !can("PLATFORM.SITES_MANAGE")) return;
   error.value = "";
   try {
     sites.value = (await api<{ items: Site[] }>("/admin/portal/sites")).items;
@@ -115,18 +101,6 @@ onMounted(load);
 </script>
 <template>
   <div class="portal-admin">
-    <nav class="module-tabs" aria-label="首页管理分类">
-      <button
-        v-for="item in tabs"
-        :key="item.code"
-        class="secondary"
-        :class="{ selected: tab === item.code }"
-        :aria-pressed="tab === item.code"
-        @click="tab = item.code"
-      >
-        {{ item.name }}
-      </button>
-    </nav>
     <PortalAnnouncements v-if="tab === 'announcements'" manage /><PortalFeedback
       v-else-if="tab === 'feedback'"
       manage

@@ -138,7 +138,7 @@ onMounted(() => load("flows"));
       <div class="heading-actions">
         <a v-if="management" href="#/approvals">返回审批中心</a>
         <a v-else-if="canManage" href="#/approval-admin">流程管理</a>
-        <button v-if="canManage" class="primary" :disabled="busy || loading" @click="configure">新增流程</button>
+        <button v-if="management && canManage" class="primary" :disabled="busy || loading" @click="configure">新增流程</button>
       </div>
     </header>
     <nav v-if="!management" class="approval-tabs" aria-label="审批范围">

@@ -174,13 +174,13 @@ export async function transferDrive(
 export function driveCheckIssue(code?: string) {
   switch (code) {
     case "SERVICE_IDENTITY_SCOPE_MISMATCH":
-      return "请 IT 在「运维与保护 → 服务授权 → 公盘文件检测」核对待检部门。";
+      return "请 IT 在「运维与审计 → 部署与服务 → 服务授权 → 公盘文件检测」核对待检部门。";
     case "SERVICE_IDENTITY_EXPIRED":
-      return "请 IT 在「运维与保护 → 服务授权」为公盘文件检测续期。";
+      return "请 IT 在「运维与审计 → 部署与服务 → 服务授权」为公盘文件检测续期。";
     case "SERVICE_IDENTITY_UNAVAILABLE":
-      return "请 IT 在「运维与保护 → 服务授权」配置并启用公盘文件检测。";
+      return "请 IT 在「运维与审计 → 部署与服务 → 服务授权」配置并启用公盘文件检测。";
     case "FILE_WORKER_DISABLED":
-      return "请 IT 在「运维与保护 → 部署运行配置 → 文件检测」启用后台文件处理。";
+      return "请 IT 在「运维与审计 → 部署与服务 → 部署运行配置 → 文件检测」启用后台文件处理。";
     default:
       return "";
   }

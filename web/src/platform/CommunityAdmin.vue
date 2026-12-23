@@ -56,7 +56,10 @@ const states: Record<string, string> = {
 const channelNames: Record<string, string> = Object.fromEntries(
   channels.map((item) => [item.code, item.name]),
 );
-const tab = ref<Tab>("review"),
+const props = defineProps<{ library?: boolean }>();
+const configuring = !props.library && new URLSearchParams(location.hash.split("?")[1]).get("view") === "settings";
+const visibleTabs = tabs.filter(item => ["terms", "tags"].includes(item.key) === configuring);
+const tab = ref<Tab>(configuring ? "terms" : "review"),
   status = ref("PENDING"),
   echo = ref("OPEN");
 const kind = ref('');
@@ -77,7 +80,7 @@ const replyId = ref<string | null>(null),
   reply = ref("");
 const askPassword =
   inject<(prompt: string) => Promise<string | null>>("askPassword")!;
-const props = defineProps<{ library?: boolean }>();
+
 // 待审文章始终展示全文。已处理文章按需展开，长文和插图不再推远后面的标题。
 const expandedArticles = ref(new Set<string>());
 function toggleArticle(id: string) {
@@ -238,14 +241,14 @@ onMounted(load);
   <section class="community-admin" :class="{ 'library-admin': library }">
     <header class="portal-heading">
       <div>
-        <h1>{{ library ? "技术文库管理" : "社区管理" }}</h1>
-        <p class="muted">{{ library ? "审核技术文章和文章评论，管理已发布的内容。" : "审核动态和投票，维护社区分类并办理员工建议。" }}</p>
+        <h1>{{ library ? "技术文库管理" : configuring ? "社区配置" : "内容审核与建议" }}</h1>
+        <p class="muted">{{ library ? "审核技术文章和文章评论，管理已发布的内容。" : configuring ? "维护敏感词库和社区分类标签。" : "审核动态、评论和投票，办理员工建议。" }}</p>
       </div>
       <a v-if="library" class="return-library" href="#/technical-library">返回技术文库</a>
     </header>
     <nav v-if="!library" class="module-tabs" aria-label="社区管理分类">
       <button
-        v-for="item in tabs"
+        v-for="item in visibleTabs"
         :key="item.key"
         class="secondary"
         :class="{ selected: tab === item.key }"

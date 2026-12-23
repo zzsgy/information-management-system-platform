@@ -5,6 +5,8 @@ import { productionMonitorSummary } from "./portal";
 
 const props = defineProps<{
   applications: { code: string; name: string; icon: string; entry?: string }[];
+  /** 业务区不设置独立标题。 */
+  sectionName: string;
   activeModule: string;
   activeRoute: string;
   groups: { name: string; items: { code: string; name: string }[] }[];
@@ -12,23 +14,23 @@ const props = defineProps<{
 
 /** 检索只在当前账号获准的菜单里进行，别名不能创建入口或改变授权范围。 */
 const settingTerms: Record<string, string> = {
-  people: "员工 账号 姓名 工号 密码 重置 部门 新增人员",
-  roles: "授权 分配人员角色 公盘 档案 业务管理员",
-  settings: "总经理 审批职责 负责人 分管领导 档案文件类型",
+  people: "姓名 工号 密码 重置 新增人员",
+  "people?tab=departments": "部门树",
+  "roles?view=assign": "分配人员角色 公盘 档案 业务管理员",
+  roles: "角色与权限 批量",
+  "roles?view=effective": "个人权限 来源 拒绝",
+  settings: "总经理 负责人 分管领导",
   personnel: "转岗 离职 交接",
-  "portal-admin": "公告 常用网站 意见反馈",
-  "approval-admin": "审批表单",
-  "library-admin": "文章 审核 博客",
-  "community-admin": "帖子 审核 回音壁",
-  "production/admin": "产品 设备 工序 报警",
-  catalog: "档案 目录 库位 档案盒",
-  imports: "员工 部门 档案 Excel",
-  scanning: "扫描仪",
-  "operations-console": "备份 恢复 维护 检查 服务 授权有效期 日历 Office",
-  security: "告警 日志保留",
+  "portal-admin?tab=sites": "常用网站 快捷入口",
+  "imports?type=EMPLOYEE": "批量 Excel",
+  "imports?type=DEPARTMENT": "批量 Excel",
+  "scanning?tab=devices": "扫描仪",
+  "operations-console": "维护 检查 授权有效期 日历",
+  "operations-console?view=services": "Office",
+  "operations-console?view=backup": "备份 还原",
   "message-service": "邮箱 邮件",
-  operations: "消息 发送",
-  audit: "审计 请求编号 日志",
+  operations: "消息 发送 投递",
+  audit: "操作记录 请求编号 日志",
 };
 const filter = ref("");
 const filterInput = ref<HTMLInputElement>();
@@ -61,10 +63,10 @@ watch([() => props.activeRoute, filter], () => {
 </script>
 
 <template>
-  <nav class="workspace-sidebar" :aria-label="activeModule === 'management' ? '系统设置' : '我的应用'">
-    <template v-if="activeModule === 'management'">
+  <nav class="workspace-sidebar" :aria-label="sectionName || '我的应用'">
+    <template v-if="sectionName">
       <div class="settings-header">
-        <div class="settings-title"><Icon name="settings" :size="18" />系统设置</div>
+        <div class="settings-title"><Icon :name="activeModule === 'maintenance' ? 'shield' : 'settings'" :size="18" />{{ sectionName }}</div>
         <div v-if="searchable" class="settings-find">
           <Icon name="search" :size="15" />
           <input ref="filterInput" v-model="filter" type="search" aria-label="查找设置"

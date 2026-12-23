@@ -1,15 +1,26 @@
 <script setup lang="ts">
 import ConfirmedTimeChoice from "../components/ConfirmedTimeChoice.vue";
 import { computed, inject, nextTick, onMounted, onUnmounted, ref } from "vue";
-import { api, can, COLLECTION, dateTime, mutate, query, profile } from "./api";
+import { api, can, COLLECTION, dateTime, mutate, query } from "./api";
+import { portalParams } from "./portal";
+import { systemAdministrator } from "./roleAccess";
 import ListFilters, { type ListFilterField } from "./ListFilters.vue";
 import { recentWeekFilters } from "./listDates";
 import ServiceHealthNotice from "./ServiceHealthNotice.vue";
 import ServiceConfigurations from "./ServiceConfigurations.vue";
 import DeploymentSettings from "./DeploymentSettings.vue";
-const isPlatformAdmin = computed(() =>
-  profile.value?.roles.some(role => role.module === "PLATFORM" && role.code === "IT_ADMIN"),
-);
+// 运维权限可查备份记录，申请、恢复演练和调整计划分别核对动作权限。
+const view = portalParams().get("view");
+const servicesView = view === "services" && systemAdministrator.value;
+const backupView = view === "backup";
+const canBackup = can("PLATFORM.BACKUP_MANAGE");
+const canVerify = can("PLATFORM.RESTORE_VERIFY");
+const showRequest = !servicesView && (!backupView || canBackup || canVerify);
+const requestTitle = backupView ? "备份与恢复申请" : "检查与维护申请";
+const tasksTitle = backupView ? "任务与备份记录" : "运行记录";
+const taskTabs = backupView
+  ? { backups: "独立备份", runs: "维护任务" }
+  : { runs: "维护任务", replicas: "副本状态", jobs: "业务处理任务" };
 // 平台已用地址栏的 # 做路由。页内定位仅移动焦点，避免切出运维页、丢掉未提交的配置。
 function goToSection(id: string) {
   const region = document.getElementById(id);
@@ -63,17 +74,18 @@ interface Overview {
   backupPlan: Plan;
 }
 const summary = ref<Overview | null>(null),
-  section = ref("runs"),
+  section = ref(backupView ? "backups" : "runs"),
   rows = ref<Record<string, unknown>[]>([]),
   page = ref(1),
   total = ref(0),
-  listFilters = ref(recentWeekFilters("created")),
+  listFilters = ref(recentWeekFilters(backupView ? "verified" : "created")),
   busy = ref(false),
   listError = ref(""),
   error = ref(""),
   planEdited = ref(false),
-  kind = ref("PROTECTION_CHECK"),
+  kind = ref(backupView ? (canBackup ? "BACKUP" : "RESTORE_VERIFY") : "PROTECTION_CHECK"),
   reason = ref(""),
+  controlReason = ref(""),
   sourceBackupId = ref(""),
   backups = ref<Backup[]>([]),
   detail = ref<Run | null>(null),
@@ -84,6 +96,13 @@ const summary = ref<Overview | null>(null),
     rowVersion: 1,
   }),
   planReason = ref("");
+// 任务列表可以跨类型查看，重试和取消与原任务申请使用相同权限。
+const controlAction = computed(() => {
+  const row = detail.value;
+  if (!row || (row.kind === "BACKUP" && !canBackup) || (row.kind === "RESTORE_VERIFY" && !canVerify)) return;
+  if (["FAILED", "MANUAL", "CANCELLED"].includes(row.state)) return "retry";
+  if (["QUEUED", "WAITING_WINDOW"].includes(row.state)) return "cancel";
+});
 const askPassword =
   inject<(title: string) => Promise<string | null>>("askPassword")!;
 const labels: Record<string, string> = {
@@ -215,7 +234,9 @@ async function load(background = false) {
         {},
         !background,
       ),
-      api<{ items: Backup[] }>("/admin/operations/lists/backups", {}, false),
+      backupView && canVerify
+        ? api<{ items: Backup[] }>("/admin/operations/lists/backups", {}, false)
+        : null,
       detailId
         ? api<Run>(`/admin/operations/runs/${detailId}`, {}, false)
         : Promise.resolve(null),
@@ -224,7 +245,7 @@ async function load(background = false) {
     summary.value = overview;
     rows.value = list.items;
     total.value = list.total;
-    backups.value = points.items;
+    backups.value = points?.items ?? [];
     if (detail.value?.id === detailId && currentDetail)
       detail.value = currentDetail;
     if (!planEdited.value) plan.value = { ...overview.backupPlan };
@@ -243,6 +264,7 @@ function tab(value: string, currentDetail: Run | null = null) {
   listFilters.value = recentWeekFilters(filterFields[value]?.find((field) => field.type === "date")?.key);
   page.value = 1;
   detail.value = currentDetail;
+  controlReason.value = "";
   error.value = "";
   return load();
 }
@@ -272,6 +294,8 @@ async function create() {
     );
     reason.value = "";
     await tab("runs", created);
+    await nextTick();
+    goToSection("ops-detail");
   } catch (e) {
     error.value = (e as Error).message;
   } finally {
@@ -282,6 +306,7 @@ async function inspect(id: string) {
   try {
     error.value = "";
     detail.value = await api<Run>(`/admin/operations/runs/${id}`);
+    controlReason.value = "";
     await nextTick();
     goToSection("ops-detail");
   } catch (e) {
@@ -289,7 +314,7 @@ async function inspect(id: string) {
   }
 }
 async function control(action: "retry" | "cancel") {
-  if (!detail.value || !reason.value.trim()) return;
+  if (!detail.value || !controlReason.value) return;
   const password = await askPassword(
     action === "retry" ? "重新申请维护任务" : "取消未执行任务",
   );
@@ -301,13 +326,14 @@ async function control(action: "retry" | "cancel") {
     detail.value = await mutate<Run>(
       `/admin/operations/runs/${row.id}/${action}`,
       "POST",
-      { reason: reason.value },
+      { reason: controlReason.value },
       row.id,
       "MAINTENANCE_RUN",
       action === "retry" ? "RETRY_MAINTENANCE" : "CANCEL_MAINTENANCE",
       password,
       row.rowVersion,
     );
+    controlReason.value = "";
     await load();
   } catch (e) {
     error.value = (e as Error).message;
@@ -349,6 +375,7 @@ function stateText(value: unknown) {
   return labels[String(value)] || String(value ?? "—");
 }
 onMounted(() => {
+  if (servicesView) return;
   void load();
   timer = setInterval(() => {
     if (!busy.value) void load(true);
@@ -361,27 +388,34 @@ onUnmounted(() => {
 </script>
 <template>
   <header class="page-heading ops-heading">
-    <h1>运行状态与维护中心</h1>
+    <div>
+      <h1>{{ servicesView ? "部署与服务" : backupView ? "备份与恢复" : "运行监控" }}</h1>
+      <p v-if="servicesView">维护部署参数与文件处理服务授权，保存后核对服务检查结果。</p>
+      <p v-else-if="backupView">查看已验证的备份和维护任务。隔离恢复演练不会切换生产入口。</p>
+      <p v-else>检查关键服务和原件保护状态，跟踪维护任务与业务处理进度。</p>
+    </div>
   </header>
   <nav aria-label="运维快速定位" class="ops-locations">
-    <template v-if="isPlatformAdmin">
+    <template v-if="servicesView">
       <button type="button" @click="goToSection('ops-deployment')">部署配置</button>
       <button type="button" @click="goToSection('ops-services')">服务授权</button>
     </template>
-    <button v-if="summary" type="button" @click="goToSection('ops-status')">保护状态</button>
-    <button type="button" @click="goToSection('ops-request')">检查与维护申请</button>
-    <button type="button" @click="goToSection('ops-tasks')">任务与备份记录</button>
-    <button v-if="can('PLATFORM.BACKUP_MANAGE')" type="button" @click="goToSection('ops-plan')">备份计划</button>
+    <template v-else>
+      <button v-if="!backupView && summary" type="button" @click="goToSection('ops-status')">保护状态</button>
+      <button v-if="showRequest" type="button" @click="goToSection('ops-request')">{{ requestTitle }}</button>
+      <button type="button" @click="goToSection('ops-tasks')">{{ tasksTitle }}</button>
+      <button v-if="backupView && canBackup && summary" type="button" @click="goToSection('ops-plan')">备份计划</button>
+    </template>
   </nav>
-  <ServiceHealthNotice class="ops-health" show-healthy />
-  <template v-if="isPlatformAdmin">
+  <ServiceHealthNotice v-if="!backupView" class="ops-health" show-healthy />
+  <template v-if="servicesView">
     <DeploymentSettings id="ops-deployment" class="ops-destination" tabindex="-1" />
     <div id="ops-services" class="ops-destination" tabindex="-1" role="region" aria-label="服务授权">
       <ServiceConfigurations />
     </div>
   </template>
   <p v-if="error || listError" class="form-error" role="alert">{{ error || listError }}</p>
-  <div v-if="summary" id="ops-status" class="management-summary ops-cards ops-destination" tabindex="-1" role="region" aria-label="保护状态">
+  <div v-if="!backupView && summary" id="ops-status" class="management-summary ops-cards ops-destination" tabindex="-1" role="region" aria-label="保护状态">
     <article class="panel">
       <span>当前保护</span
       ><strong>{{
@@ -408,21 +442,21 @@ onUnmounted(() => {
       ><small>副本同步不能代替独立备份</small>
     </article>
   </div>
-  <section id="ops-request" class="panel management-settings-panel ops-panel ops-destination" tabindex="-1" aria-label="检查与维护申请">
+  <section v-if="showRequest" id="ops-request" class="panel management-settings-panel ops-panel ops-destination" tabindex="-1" :aria-label="requestTitle">
     <div class="ops-section-heading">
-      <h2>检查与维护申请</h2>
+      <h2>{{ requestTitle }}</h2>
       <span v-if="!summary?.enabled" class="chip">维护任务尚未启用</span>
       <span v-else class="chip">独立执行器：{{ summary.maintenanceAgent && Date.now() - new Date(summary.maintenanceAgent.seen_at).getTime() < 180000 && summary.maintenanceAgent.state === 'READY' ? '在线' : '离线或未就绪' }}</span>
     </div>
     <form class="toolbar" @submit.prevent="create">
       <label
         >任务类型<select v-model="kind">
-          <option value="PROTECTION_CHECK">保护检查</option>
-          <option value="REPLICA_CHECK">双副本核验</option>
-          <option v-if="can('PLATFORM.BACKUP_MANAGE')" value="BACKUP">
+          <option v-if="!backupView" value="PROTECTION_CHECK">保护检查</option>
+          <option v-if="!backupView" value="REPLICA_CHECK">双副本核验</option>
+          <option v-if="backupView && canBackup" value="BACKUP">
             独立备份
           </option>
-          <option v-if="can('PLATFORM.RESTORE_VERIFY')" value="RESTORE_VERIFY">
+          <option v-if="backupView && canVerify" value="RESTORE_VERIFY">
             隔离恢复演练
           </option>
         </select></label
@@ -438,15 +472,15 @@ onUnmounted(() => {
           v-model.trim="reason"
           maxlength="1000"
           required
-          placeholder="填写维护事项或恢复授权依据" /></label
+          :placeholder="backupView ? '填写备份或恢复授权依据' : '填写检查事由'" /></label
       ><button class="primary" :disabled="busy || !summary?.enabled">
         提交申请
       </button>
     </form>
-    <p class="ops-note">
-      手工备份和恢复会排入维护窗口。执行器只在上海时间 {{ summary?.backupPlan.hourShanghai }} 点起的一小时内停站，已开始的任务会执行到完成。错过窗口的每日备份不在工作时段补跑。
+    <p v-if="backupView && summary" class="ops-note">
+      手工备份和恢复会排入维护窗口。执行器只在上海时间 {{ summary.backupPlan.hourShanghai }} 点起的一小时内停站，已开始的任务会执行到完成。错过窗口的每日备份不在工作时段补跑。
     </p>
-    <div v-if="report" class="ops-checks">
+    <div v-if="!backupView && report" class="ops-checks">
       <span
         >最近检查：{{
           report.health === "READY" ? "检查通过" : "发现未就绪项"
@@ -470,19 +504,14 @@ onUnmounted(() => {
       >
     </div>
   </section>
-  <section id="ops-tasks" class="panel management-panel ops-destination" tabindex="-1" aria-label="任务与备份记录">
+  <section v-if="!servicesView" id="ops-tasks" class="panel management-panel ops-destination" tabindex="-1" :aria-label="tasksTitle">
     <nav class="module-tabs panel-tabs" aria-label="运维分类">
       <button
-        v-for="[key, name] in [
-          ['runs', '维护任务'],
-          ['backups', '独立备份'],
-          ['replicas', '副本状态'],
-          ['jobs', '业务处理任务'],
-        ]"
+        v-for="(name, key) in taskTabs"
         :key="key"
         :class="{ selected: section === key }"
         :aria-pressed="section === key"
-        @click="tab(key!)"
+        @click="tab(key)"
       >
         {{ name }}
       </button>
@@ -678,29 +707,29 @@ onUnmounted(() => {
       }}
     </p>
     <div class="toolbar">
-      <label class="ops-reason"
+      <label v-if="controlAction" class="ops-reason"
         >后续处理依据<input
-          v-model.trim="reason"
+          v-model.trim="controlReason"
           maxlength="1000"
           placeholder="重试或取消时必填" /></label
       ><button
-        v-if="['FAILED', 'MANUAL', 'CANCELLED'].includes(detail.state)"
+        v-if="controlAction === 'retry'"
         class="primary"
-        :disabled="busy || !reason"
+        :disabled="busy || !controlReason"
         @click="control('retry')"
       >
         新建重试任务</button
       ><button
-        v-if="['QUEUED', 'WAITING_WINDOW'].includes(detail.state)"
+        v-if="controlAction === 'cancel'"
         class="secondary"
-        :disabled="busy || !reason"
+        :disabled="busy || !controlReason"
         @click="control('cancel')"
       >
         取消排队</button
       ><button class="secondary" @click="detail = null">收起详情</button>
     </div>
   </section>
-  <section v-if="can('PLATFORM.BACKUP_MANAGE')" id="ops-plan" class="panel management-settings-panel ops-panel ops-destination" tabindex="-1" aria-label="备份计划">
+  <section v-if="backupView && canBackup && summary" id="ops-plan" class="panel management-settings-panel ops-panel ops-destination" tabindex="-1" aria-label="备份计划">
     <h2>每日独立备份计划</h2>
     <form class="toolbar" @input="planEdited = true" @submit.prevent="savePlan">
       <label

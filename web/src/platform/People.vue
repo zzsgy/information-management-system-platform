@@ -10,6 +10,9 @@ import {
   watch,
 } from "vue";
 import Icon from "../preview/PlatformIcon.vue";
+import DepartmentChangeImpact from "./DepartmentChangeImpact.vue";
+import { departmentChangePreview, type DepartmentChangePreview } from "./departmentChange";
+import { portalParams } from "./portal";
 import { useCompanyEmail } from "./companyEmail";
 import { canAssignRoles, systemAdministrator as canEditIdentity } from "./roleAccess";
 import {
@@ -39,7 +42,7 @@ interface DirectoryUser extends User {
   contactEmail: string | null;
 }
 /** 列表状态按当前页维护，任何查询过期后都不能覆盖较新的结果。 */
-const tab = ref<"users" | "departments">("users"),
+const tab = ref(portalParams().get("tab") === "departments" ? "departments" : "users"),
   keyword = ref(""),
   /** 按当前人员或部门标签页提交的补充条件。 */
   departmentFilter = ref(""),
@@ -140,7 +143,31 @@ async function submitWithCompanyEmail(event: KeyboardEvent) {
 const departmentChanged = computed(
   () => !!editUser.value && departmentId.value !== editUser.value.departmentId,
 );
-const changeReason = ref("");
+/** 人员编辑只办理资料更正，正式转岗仅带入员工和新部门，不复用更正原因。 */
+const changeMode = ref<"correction" | "transfer">(),
+  changeReason = ref(""),
+  impact = ref<DepartmentChangePreview>(),
+  impactError = ref("");
+const changeReady = computed(() =>
+  !departmentChanged.value ||
+  (changeMode.value === "correction" && !!impact.value && !impact.value.blockers.length && !!changeReason.value.trim()),
+);
+watch([editUser, departmentId], async ([user, target], _, onCleanup) => {
+  changeMode.value = undefined;
+  changeReason.value = "";
+  impact.value = undefined;
+  impactError.value = "";
+  if (!user || !target || target === user.departmentId) return;
+  // 重新选人或切回原部门时，丢弃前一次查询的结果。
+  let current = true;
+  onCleanup(() => { current = false; });
+  try {
+    const result = await departmentChangePreview(user.id);
+    if (current) impact.value = result;
+  } catch (failure) {
+    if (current) impactError.value = (failure as Error).message;
+  }
+});
 const statusDialog = ref<HTMLDialogElement | null>(null),
   statusUser = ref<User | null>(null),
   reason = ref("");
@@ -294,7 +321,6 @@ async function load(selectedFilters?: Record<string, string>) {
 /** 人员编辑展示真实可修改字段；部门调整须说明原因，不在表单中隐式新增角色。 */
 function openForm(user?: DirectoryUser, department?: Department) {
   editUser.value = user ?? null;
-  changeReason.value = "";
   editDepartment.value = department ?? null;
   formError.value = "";
   employeeNo.value = user?.employeeNo ?? "";
@@ -326,12 +352,15 @@ function openForm(user?: DirectoryUser, department?: Department) {
 }
 /** 保存前再次验证，版本和操作号由统一 API 客户端发送。 */
 async function save() {
+  if (!changeReady.value) return;
   saving.value = true;
   formError.value = "";
   let createdUserId = "";
   try {
     const password = await askPassword(
-      `确认${editUser.value || editDepartment.value ? "修改" : "新增"}${tab.value === "users" ? "人员" : "部门"}，请输入本人密码。`,
+      departmentChanged.value
+        ? `确认更正${editUser.value?.name}的所属部门，保留公司级角色并回收部门角色和个人授权。请输入本人密码。`
+        : `确认${editUser.value || editDepartment.value ? "修改" : "新增"}${tab.value === "users" ? "人员" : "部门"}，请输入本人密码。`,
     );
     if (password === null) return;
     if (tab.value === "users") {
@@ -453,7 +482,10 @@ function clearFilters() {
   emailFilter.value = "";
   search();
 }
-watch(tab, clearFilters);
+/** 页签写入地址，保留浏览器返回和侧栏直达时的定位。 */
+function showTab(tabName: "users" | "departments") {
+  location.hash = tabName === "users" ? "#/people" : "#/people?tab=departments";
+}
 onMounted(async () => {
   try {
     await loadDepartments();
@@ -491,14 +523,14 @@ onMounted(async () => {
         role="tab"
         :aria-selected="tab === 'users'"
         :class="{ active: tab === 'users' }"
-        @click="tab = 'users'"
+        @click="showTab('users')"
       >
         人员管理</button
       ><button
         role="tab"
         :aria-selected="tab === 'departments'"
         :class="{ active: tab === 'departments' }"
-        @click="tab = 'departments'"
+        @click="showTab('departments')"
       >
         部门管理
       </button>
@@ -797,6 +829,34 @@ onMounted(async () => {
               </select></label
             >
           </section>
+          <section v-if="editUser && departmentChanged" class="flow-dialog-section">
+            <h3>部门变更 · {{ departmentNames.get(editUser.departmentId) }} → {{ departmentNames.get(departmentId) }}</h3>
+            <div class="change-options" role="group" aria-label="部门变更方式">
+              <button type="button" class="secondary" :aria-pressed="changeMode === 'correction'"
+                @click="changeMode = 'correction'">
+                <strong>资料更正</strong>原部门录入有误，保留公司级角色
+              </button>
+              <button type="button" class="secondary" :aria-pressed="changeMode === 'transfer'"
+                @click="changeMode = 'transfer'">
+                <strong>正式转岗</strong>岗位实际变动，回收全部角色
+              </button>
+            </div>
+            <template v-if="changeMode">
+              <p v-if="impactError" class="form-error" role="alert">{{ impactError }}</p>
+              <DepartmentChangeImpact v-else-if="impact" :preview="impact" :correction="changeMode === 'correction'" />
+              <p v-else class="muted" role="status">正在核对变更影响…</p>
+              <label v-if="changeMode === 'correction'">
+                部门更正原因<textarea v-model.trim="changeReason" maxlength="2000" required placeholder="说明原部门信息错误的原因" />
+              </label>
+              <p v-else-if="editUser.id === profile?.user.id" class="field-note">本人转岗请由其他经办人办理。</p>
+              <template v-else>
+                <p class="field-note">转岗需另填批准依据和交接说明。仅带入员工和新部门，本页其他修改不会保存。</p>
+                <a class="transfer-link" :href="'#/personnel?' + query({ tab: 'transfer', userId: editUser.id, targetDepartmentId: departmentId })">
+                  前往办理正式转岗 →
+                </a>
+              </template>
+            </template>
+          </section>
           <section class="flow-dialog-section">
             <h3>组织与职位</h3>
             <label v-if="editUser" class="flow-inline-field">
@@ -871,20 +931,6 @@ onMounted(async () => {
               }}</small></label
             >
           </section>
-          <section class="flow-dialog-section" v-if="departmentChanged">
-            <h3>部门变更</h3>
-            <p class="field-note">
-              变更部门会回收原部门授权，公司级角色保留；档案员或审批负责人须先完成职责交接。
-            </p>
-            <label
-              >部门变更原因<textarea
-                v-model="changeReason"
-                maxlength="2000"
-                placeholder="说明部门调整或资料更正原因"
-                required
-              />
-            </label>
-          </section>
           <p
             v-if="editUser && employeeNo !== editUser.employeeNo"
             class="field-note"
@@ -929,8 +975,8 @@ onMounted(async () => {
       <footer class="flow-dialog-footer">
         <button type="button" class="secondary" @click="dialog?.close()">
           取消</button
-        ><button class="primary" :disabled="saving">
-          {{ saving ? "正在保存…" : "保存" }}
+        ><button class="primary" :disabled="saving || !changeReady">
+          {{ saving ? "正在保存…" : departmentChanged && changeMode === "correction" ? "确认更正" : "保存" }}
         </button>
       </footer>
     </form>
@@ -1083,6 +1129,32 @@ onMounted(async () => {
 </template>
 
 <style scoped>
+.change-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 215px), 1fr));
+  gap: 10px;
+}
+.change-options button {
+  display: grid;
+  justify-content: start;
+  gap: 4px;
+  padding: 10px 14px;
+  text-align: left;
+  white-space: normal;
+  font-size: 13px;
+}
+.change-options strong {
+  font-size: 15px;
+}
+.change-options button[aria-pressed="true"] {
+  border-color: var(--brand);
+  background: var(--surface-muted);
+  color: var(--brand);
+}
+.transfer-link {
+  color: var(--brand);
+  font-weight: 600;
+}
 .directory-search {
   display: flex;
   flex-wrap: wrap;

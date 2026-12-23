@@ -5,7 +5,9 @@ import { ApiError, responseRequestId, responseError, requestFetch, api, can, dat
 import AuditStorage from "./AuditStorage.vue";
 import DateRangePreset from "./DateRangePreset.vue";
 import { recentDateRange } from "./listDates";
-const section = ref("events");
+import { portalParams } from "./portal";
+// 审计查询不要求存储管理权限，归档页另行核验并单独读取容量数据。
+const storageView = can("PLATFORM.SECURITY_MANAGE") && portalParams().get("view") === "storage";
 /** 审计视图只接收可公开字段，不接收原始请求或幂等摘要。 */
 interface AuditRow {
   id: string;
@@ -274,32 +276,16 @@ async function movePage(step: number) {
   await load();
   if (error.value) page.value = before;
 }
-onMounted(() => void load());
+onMounted(() => {
+  if (!storageView) void load();
+});
 </script>
 <template>
-  <nav
-    v-if="can('PLATFORM.SECURITY_MANAGE')"
-    class="module-tabs"
-    aria-label="操作记录功能"
-  >
-    <button
-      :class="{ active: section === 'events' }"
-      @click="section = 'events'"
-    >
-      操作记录</button
-    ><button
-      :class="{ active: section === 'storage' }"
-      @click="section = 'storage'"
-    >
-      存储与归档
-    </button>
-  </nav>
-  <AuditStorage v-if="section === 'storage'" />
+  <AuditStorage v-if="storageView" />
   <template v-else>
     <section class="page-heading">
       <div>
-        <span class="eyebrow">审计查询</span>
-        <h1>操作记录</h1>
+        <h1>审计查询</h1>
         <p>
           可查询全公司操作记录。界面操作仅代表操作意图，导出需独立权限。
         </p>
