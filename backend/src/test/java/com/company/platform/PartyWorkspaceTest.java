@@ -43,8 +43,36 @@ class PartyWorkspaceTest {
         assertEquals("****0001",masked.get("身份证号码"));
         assertEquals("****8901",masked.get("联系电话"));
         assertEquals("****",masked.get("家庭具体地址"));
-        assertEquals("入党积极分子",masked.get("类别"));
+        assertEquals("入党积极分子",masked.get("身份"));
         assertEquals("测试住址",PartyRoster.fields(row,false).get("家庭具体地址"));
+    }
+
+    /** 新模板明确姓名、工号要求，按列名返回导入内容。 */
+    @Test void importWithNameOnly(){
+        var columns=PartyRoster.headers("members");
+        var person=Sql.map("姓名","合成样例","身份","预备党员","职务","手填职务");
+        var bytes=ImportWorkbook.meetingWorkbook("支部党员","PARTY-2-members",columns,List.of(person));
+        var input=ImportWorkbook.readMeeting(bytes,"PARTY-2-members",columns).getFirst().values();
+        assertEquals(person,input);
+        PartyRoster.fillMissing(input,Sql.map("job_title","名片职务","mobile_phone","00012345"));
+        assertEquals("手填职务",input.get("职务"));
+        assertEquals("00012345",input.get("联系电话"));
+        assertEquals("PROBATION",PartyRoster.memberStage("预备党员"));
+        assertThrows(ApiFault.class,()->PartyRoster.memberStage("发展对象"));
+    }
+
+    /** 拒绝外链、未知样式和越界排版，不在正文中拼接 HTML。 */
+    @Test void styleLimits(){
+        var run=Sql.map("from",0,"to",3,"styles",Sql.map("size","18px","bold",true));
+        var body=Sql.map("content","示例","formats",List.of(run));
+        assertTrue(PartyDocuments.formats(body).contains("18px"));
+        run.put("to",4);
+        assertThrows(ApiFault.class,()->PartyDocuments.formats(body));
+        run.put("to",3);
+        for(var invalid:List.of(Sql.map("size","1000px"),Sql.map("href","url"),Sql.map("color","红色"))){
+            run.put("styles",invalid);
+            assertThrows(ApiFault.class,()->PartyDocuments.formats(body));
+        }
     }
 
     /** 气象服务只提供天气类型，日夜时段由首页本地判断。 */

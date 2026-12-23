@@ -124,7 +124,7 @@ async function employee(index, duties) {
     {
       employeeNo: no,
       companyEmail: no.toLowerCase() + "@biolink.com",
-      name: "分项验收" + index,
+      name: index === 4 ? "姓名匹配" + suffix : "分项验收" + index,
       departmentId: profile.user.departmentId,
       jobTitle: "测试员",
       supervisorId: profile.user.id,
@@ -555,16 +555,59 @@ async function main() {
     200,
   );
   assert.equal((await reader.ctx.request.get(preview)).status(), 404);
-  const details = "/office/roster/members/" + randomUUID();
-  await request(manager, details, {
-    工号: member.no,
-    姓名: "分项验收2",
-    类别: "正式党员",
+  // 发展档案转入时不复制账号档案覆盖手填资料，转入后原地址不能继续修改。
+  const oldProfile = "/office/roster/development/" + profile.split("/").pop();
+  await request(manager, oldProfile, {
+    version: 1,
     身份证号码: "000000000000000001",
     联系电话: "12345678901",
     家庭具体地址: "合成示例地址",
     所在支部: "示例党支部",
   });
+  await request(manager, profile + "/records", {
+    ...record,
+    stage: "CANDIDATE",
+    version: 2,
+  });
+  await request(manager, profile + "/records", {
+    ...record,
+    stage: "PROBATION",
+    version: 3,
+  });
+  assert.equal((await request(member, "/office/development")).total, 0);
+  await request(
+    manager,
+    oldProfile,
+    { version: 2, 备注: "转入后不能覆盖" },
+    409,
+  );
+  await request(
+    manager,
+    profile + "/records",
+    { ...record, stage: "PROBATION", version: 4 },
+    409,
+  );
+  const movedProfile = (
+    await request(member, "/office/members?filter=PROBATION")
+  ).items[0];
+  assert.equal(movedProfile.fields.身份, "预备党员");
+  assert.equal(movedProfile.fields.职务, "测试员");
+  assert.equal(movedProfile.history.length, 4);
+  const details = "/office/roster/members/" + movedProfile.id;
+  assert.equal(
+    (
+      await request(
+        manager,
+        "/office/candidates?scope=branch&keyword=" + member.no,
+      )
+    ).items.length,
+    0,
+  );
+  await request(manager, details, { version: 1, 身份: "正式党员" });
+  assert.equal(
+    (await request(member, "/office/members?filter=MEMBER")).total,
+    1,
+  );
   const candidates = await request(
     manager,
     "/office/candidates?scope=branch&keyword=" + suffix,
@@ -594,14 +637,37 @@ async function main() {
   );
   await request(reader, details, undefined, 403);
   await request(member, details, undefined, 403);
-  await request(manager, details, { version: 1, 备注: "更正资料" });
+  await request(manager, details, { version: 2, 备注: "更正资料" });
   await request(manager, details, { version: 1, 备注: "冲突资料" }, 409);
   assert.equal(
     (await request(member, "/office/members")).items[0].fields.备注,
     "更正资料",
   );
   console.log("支委照片、名册脱敏、党务文件发布与撤回权限通过");
-  // 从侧栏切换分组，再通过对话框真实保存草稿并刷新验证。
+  // 工号可缺省，姓名必填。建档时只补空白职务，手填电话及后续清空不被覆盖。
+  const byName = "/office/roster/members/" + randomUUID();
+  await request(manager, byName, { 工号: reader.no }, 400);
+  await request(
+    manager,
+    byName,
+    { 工号: manager.no, 姓名: "姓名匹配" + suffix },
+    400,
+  );
+  await request(manager, byName, {
+    姓名: "姓名匹配" + suffix,
+    身份: "预备党员",
+    联系电话: "12345678000",
+  });
+  const initialPerson = (await request(manager, byName)).fields;
+  assert.equal(initialPerson.职务, "测试员");
+  assert.equal(initialPerson.联系电话, "12345678000");
+  await request(manager, byName, {
+    version: 1,
+    职务: "",
+    联系电话: "12345678001",
+  });
+  assert.equal((await request(manager, byName)).fields.职务, "");
+  // 从侧栏切换分组，在独立页面真实保存草稿并刷新验证。
   async function open(s, route) {
     const p = await s.ctx.newPage();
     p.setDefaultTimeout(7000);
@@ -724,7 +790,7 @@ async function main() {
   await edit.getByLabel("职务", { exact: true }).fill("组织委员");
   await button(edit, "保存资料").click();
   await expect(person).toContainText("组织委员");
-  await button(m, "录入正式党员").click();
+  await button(m, "录入支部党员").click();
   await button(edit, "从公司人员中选择").click();
   await edit.getByLabel("搜索姓名或工号").fill(manager.no);
   await edit
@@ -736,10 +802,42 @@ async function main() {
   await expect(m.locator(".party-sheet")).toContainText(manager.no);
   await side.getByText("党员发展", { exact: true }).click();
   await expect(m.locator(".office-page h1")).toHaveText("党员发展");
-  await expect(m.locator(".party-sheet")).toContainText(member.no);
+  await expect(m.locator(".party-sheet")).toContainText(peer.no);
+  await expect(m.locator(".party-sheet")).not.toContainText(member.no);
   await m.mouse.move(5, 5);
   await expect(m.getByText("保存资料成功", { exact: true })).toHaveCount(0);
   await shot(m, "roster");
+  // 通过界面推进最后一阶段，并核对筛选及历史信息。
+  const developing = m
+    .locator(".party-sheet tbody tr")
+    .filter({ hasText: peer.no });
+  for (const label of ["入党积极分子", "发展对象", "预备党员"]) {
+    const transfer = label === "预备党员";
+    await button(
+      developing,
+      transfer ? "转为预备党员" : "新增培养记录",
+    ).click();
+    const identity = edit.getByRole("combobox", { name: "身份" });
+    await expect(
+      identity.locator("option").filter({ hasText: "正式党员" }),
+    ).toHaveCount(0);
+    if (!transfer) await identity.selectOption({ label });
+    else await expect(identity).toHaveValue("PROBATION");
+    await edit.getByLabel("记录日期").fill(date);
+    await edit.getByLabel("培养记录", { exact: true }).fill("测试" + label);
+    await button(edit, "保存记录").click();
+    await expect(edit).toHaveCount(0);
+    if (!transfer) await expect(developing).toContainText(label);
+  }
+  await expect(developing).toHaveCount(0);
+  await side.getByText("支部党员", { exact: true }).click();
+  await expect(developing).toContainText("预备党员");
+  await button(developing, "历程").click();
+  await expect(edit.locator("li")).toHaveCount(4);
+  await button(edit.locator("footer"), "关闭").click();
+  await filter(m);
+  await expect(m.getByText("保存记录成功", { exact: true })).toHaveCount(0);
+  await shot(m, "members");
   await m.setViewportSize({ width: 390, height: 844 });
   assert.ok(
     await m.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
@@ -748,11 +846,24 @@ async function main() {
   await m.setViewportSize({ width: 1470, height: 940 });
   await side.getByText("党务公开", { exact: true }).click();
   await button(m, "新增文件").click();
-  const dlg = m.locator("dialog.office-dialog");
-  await dlg.getByLabel("文件标题").fill("界面验收" + suffix);
-  await dlg.getByLabel("正文", { exact: true }).fill("段落一段落二");
-  await dlg.getByLabel("正文", { exact: true }).evaluate((box, base64) => {
-    box.setSelectionRange(3, 3);
+  const dlg = m.locator("dialog.office-dialog"),
+    page = m.locator(".brief-editor");
+  await expect(dlg).toHaveCount(0);
+  await page.getByLabel("文件标题").fill("界面验收" + suffix);
+  const text = page.getByRole("textbox", { name: "正文", exact: true });
+  await text.click();
+  await m.keyboard.type("段落一段落二");
+  await m.keyboard.press("Control+a");
+  await button(page, "加粗").click();
+  await button(page, "斜体").click();
+  await page.getByLabel("字体", { exact: true }).selectOption("noto-serif");
+  await page.getByLabel("字号").selectOption("20px");
+  await page.getByLabel("段落样式").selectOption("2");
+  await button(page, "居中").click();
+  await expect(text.locator("h2.ql-align-center strong em")).toHaveCount(1);
+  await m.keyboard.press("Home");
+  for (let i = 0; i < 3; i++) await m.keyboard.press("ArrowRight");
+  await text.evaluate((box, base64) => {
     const data = new DataTransfer();
     data.items.add(
       new File(
@@ -769,33 +880,31 @@ async function main() {
       }),
     );
   }, png);
-  await expect(dlg.locator(".picture-editor textarea").last()).toHaveValue(
-    "段落二",
+  await expect(text.locator("img")).toHaveCount(1);
+  await page.locator(".insert-image input").setInputFiles({
+    name: "插图.png",
+    mimeType: "image/png",
+    buffer: Buffer.from(png, "base64"),
+  });
+  await expect(text.locator("img")).toHaveCount(2);
+  await shot(m, "editor");
+  await m.setViewportSize({ width: 390, height: 844 });
+  assert.ok(
+    await m.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
   );
-  await dlg
-    .locator(".add-image input")
-    .setInputFiles({
-      name: "插图.png",
-      mimeType: "image/png",
-      buffer: Buffer.from(png, "base64"),
-    });
-  await expect(dlg.locator(".inserted img")).toHaveCount(2);
-  await dlg
-    .getByLabel("盖章文件")
-    .setInputFiles({
-      name: "验收.pdf",
-      mimeType: "application/pdf",
-      buffer: Buffer.from(pdf, "base64"),
-    });
-  await dlg
-    .getByLabel("附件（可选）")
-    .setInputFiles({
-      name: "附件.png",
-      mimeType: "image/png",
-      buffer: Buffer.from(png, "base64"),
-    });
-  await button(dlg, "保存草稿").click();
-  await expect(dlg).toHaveCount(0);
+  await m.setViewportSize({ width: 1470, height: 940 });
+  await page.getByLabel("盖章文件").setInputFiles({
+    name: "验收.pdf",
+    mimeType: "application/pdf",
+    buffer: Buffer.from(pdf, "base64"),
+  });
+  await page.getByLabel("附件（可选）").setInputFiles({
+    name: "附件.png",
+    mimeType: "image/png",
+    buffer: Buffer.from(png, "base64"),
+  });
+  await button(page, "保存草稿").click();
+  await expect(page).toHaveCount(0);
   await m.reload();
   await expect(m.locator(".office-panel")).toContainText("界面验收" + suffix);
   await button(
@@ -803,10 +912,18 @@ async function main() {
     "阅读全文",
   ).click();
   await expect(dlg.locator(".reading-body img")).toHaveCount(3);
-  await expect(dlg.locator(".reading-body .office-text")).toHaveText([
-    "段落一",
-    "段落二",
-  ]);
+  const rich = dlg.locator(".reading-body .ql-editor");
+  await expect(rich).toHaveText("段落一段落二");
+  await expect(rich.locator("h2.ql-align-center")).toHaveCount(1);
+  await expect(rich.locator("strong em").first()).toBeVisible();
+  await expect(rich.locator(".ql-font-noto-serif").first()).toHaveCSS(
+    "font-size",
+    "20px",
+  );
+  const article = (
+    await request(manager, "/office/briefs?keyword=" + suffix)
+  ).items.find((r) => r.title === "界面验收" + suffix);
+  assert.deepEqual(article.offsets, [3, 3]);
   const imgs = dlg.locator(".flow-dialog-body img");
   await expect(imgs).toHaveCount(4);
   await imgs.last().scrollIntoViewIfNeeded();
@@ -818,6 +935,26 @@ async function main() {
   await dlg.locator(".flow-dialog-body").evaluate((el) => (el.scrollTop = 0));
   await shot(m, "document");
   await button(dlg.locator("footer"), "关闭").click();
+  // 直接刷新编辑地址，二次保存旧图与原格式。
+  const draftRow = m
+    .locator(".office-row")
+    .filter({ hasText: "界面验收" + suffix });
+  await button(draftRow, "编辑").click();
+  await expect(page.locator(".ql-editor img")).toHaveCount(2);
+  await m.reload();
+  await expect(page.locator("h2.ql-align-center img")).toHaveCount(2);
+  await expect(page.locator(".ql-font-noto-serif").first()).toHaveCSS(
+    "font-size",
+    "20px",
+  );
+  await button(page, "保存草稿").click();
+  await expect(page).toHaveCount(0);
+  const readPath = "/office/briefs/" + article.id;
+  const revision = await request(manager, readPath);
+  assert.deepEqual(revision.offsets, [3, 3]);
+  assert.equal(revision.stamps, 1);
+  assert.equal(revision.pages, 1);
+  await request(reader, readPath, undefined, 404);
   const e = await open(member, "party-briefs");
   await expect(e.locator(".office-panel")).toContainText(content);
   await expect(e.locator(".office-panel")).not.toContainText(
@@ -829,7 +966,17 @@ async function main() {
     await e.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
   );
   await shot(e, "mobile");
+  await request(manager, readPath + "/publish", { version: revision.version });
+  const published = await request(reader, readPath);
+  assert.deepEqual(published.formats, revision.formats);
+  await request(manager, readPath + "/withdraw", {
+    version: published.version,
+  });
+  await request(reader, readPath, undefined, 404);
   await e.close();
+  console.log(
+    "页面转册与培养历程、独立编辑页、图片定位、排版重载及撤回检查通过",
+  );
   // 首页禁用定位时不发请求。浏览器授予模拟坐标后，用受控天气响应检查网格精度与表情。
   const home = await open(manager, "home");
   await expect(home.locator("#workspace-greeting")).toContainText(

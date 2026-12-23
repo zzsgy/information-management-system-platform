@@ -17,7 +17,17 @@ const stages = {
   MEMBER: "正式党员",
 };
 type Stage = keyof typeof stages;
-const order = Object.keys(stages) as Stage[];
+const order: Stage[] = ["APPLICANT", "ACTIVIST", "CANDIDATE", "PROBATION"];
+// 在发展表选择预备党员是转入操作，转入后只在支部名册筛选。
+const membersOnly = { MEMBER: stages.MEMBER, PROBATION: stages.PROBATION };
+const developmentOnly = {
+  APPLICANT: stages.APPLICANT,
+  ACTIVIST: stages.ACTIVIST,
+  CANDIDATE: stages.CANDIDATE,
+};
+const available = props.members
+  ? Object.values(membersOnly)
+  : order.map((k) => stages[k]);
 interface Profile {
   id: string;
   employeeNo: string;
@@ -46,7 +56,7 @@ const manager = computed(() =>
 const list = ref<OfficeListRef>(),
   target = ref<Profile>();
 const titles = {
-  add: props.members ? "录入正式党员" : "录入发展人员",
+  add: props.members ? "录入支部党员" : "录入发展人员",
   edit: "编辑资料",
   read: "人员资料",
   upload: "批量导入",
@@ -66,7 +76,7 @@ const file = ref<File>(),
 let id = "",
   version = 0;
 const columns = [
-  "类别",
+  "身份",
   "序号",
   "姓名",
   "性别",
@@ -121,7 +131,7 @@ async function open(action: Mode, row?: Profile) {
   stage.value = row?.stage ?? "APPLICANT";
   draft.value = row
     ? { ...row.fields, 工号: row.employeeNo }
-    : { 类别: props.members ? "正式党员" : stages.APPLICANT };
+    : { 身份: props.members ? "正式党员" : stages.APPLICANT };
   if (action === "edit" && row) {
     busy.value = true;
     try {
@@ -159,27 +169,33 @@ async function save() {
     result.value = "本次成功导入 " + batch.count + " 人。";
     return;
   }
-  if (mode.value === "append")
-    return saveOffice("/office/development/" + id + "/records", {
+  if (mode.value === "append") {
+    await saveOffice("/office/development/" + id + "/records", {
       stage: stage.value,
       recordedOn: day.value,
       note: note.value,
       version: target.value!.version,
     });
+    if (stage.value === "PROBATION")
+      result.value = "已转入支部党员名册，培养历程已保留。";
+    return;
+  }
   const fields: Record<string, string | number> = { ...draft.value };
   if (mode.value === "edit") {
     delete fields.姓名;
-    delete fields.类别;
+    if (!props.members) delete fields.身份;
     delete fields.工号;
     fields.version = version;
   } else {
-    if (!fields.姓名) delete fields.姓名;
+    if (!fields.姓名 && !props.members) delete fields.姓名;
     if (!props.members) {
       fields.记录日期 = day.value;
       fields.培养记录 = note.value;
     }
   }
-  return saveOffice(base + "/" + id, fields);
+  await saveOffice(base + "/" + id, fields);
+  if (!props.members && fields.身份 === "预备党员")
+    result.value = "已转入支部党员名册，培养历程已保留。";
 }
 function saved() {
   if (mode.value === "append") void list.value?.refresh();
@@ -194,11 +210,13 @@ function saved() {
     section="党建工作"
     :heading="heading"
     icon="people"
-    :filters="members ? undefined : stages"
+    :filters="members ? membersOnly : developmentOnly"
     :path="'/office/' + section"
     :description="
       manager
-        ? '按工号关联在职员工，可横向滚动查看完整信息。'
+        ? members
+          ? '按姓名匹配在职员工，同名时请补充工号。'
+          : '跟进培养历程，确定为预备党员后自动转入支部党员名册。'
         : '仅展示本人资料，敏感信息已遮挡。'
     "
     placeholder="搜索工号、姓名或所在支部"
@@ -240,9 +258,12 @@ function saved() {
                     {{ row.name }}</button
                   ><small>{{ row.employeeNo }}</small></template
                 >
-                <span v-else-if="key === '类别'" class="office-tag">{{
-                  row.fields[key]
-                }}</span>
+                <span
+                  v-else-if="key === '身份'"
+                  class="office-tag"
+                  :class="{ probation: row.stage === 'PROBATION' }"
+                  >{{ row.fields[key] }}</span
+                >
                 <template v-else-if="key === '序号'">{{
                   row.fields[key] || (page - 1) * size + i + 1
                 }}</template>
@@ -261,16 +282,25 @@ function saved() {
                   <button v-else class="text-button" @click="open('read', row)">
                     资料
                   </button>
-                  <template v-if="!members"
+                  <template v-if="!members || row.history?.length"
                     ><button class="text-button" @click="open('view', row)">
                       历程
                     </button>
                     <button
-                      v-if="manager"
+                      v-if="manager && !members"
                       class="text-button"
                       @click="open('append', row)"
                     >
-                      新增培养记录
+                      新增培养记录</button
+                    ><button
+                      v-if="manager && !members && row.stage === 'CANDIDATE'"
+                      class="text-button"
+                      @click="
+                        open('append', row);
+                        stage = 'PROBATION';
+                      "
+                    >
+                      转为预备党员
                     </button></template
                   >
                 </div>
@@ -296,14 +326,14 @@ function saved() {
     @saved="saved"
   >
     <template v-if="mode === 'upload'">
-      <p class="office-note">
-        仅导入本表尚未登记的人员，工号须对应在职账号。姓名如填写须与账号一致。第一行标记和表头请保留，从第
-        3 行开始填写。
+      <p class="office-note">仅新增人员。保留前两行，从第 3 行开始填写。</p>
+      <p v-if="members">
+        姓名必填，工号选填。遇到重名时须补充工号。身份可填正式党员或预备党员，留空默认正式党员。职务、联系电话仅在未填写时从员工名册补入。
       </p>
-      <p v-if="!members">
-        类别请填写{{
-          Object.values(stages).join("、")
-        }}。未填记录日期时按导入当天建档。
+      <p v-else>
+        工号必填，姓名如填写须与账号一致。身份请填写{{
+          available.join("、")
+        }}。预备党员直接转入支部党员名册，未填记录日期时按导入当天建档。
       </p>
       <p>
         身份证号请设为文本。出生年月格式为 YYYY-MM，其他日期为
@@ -335,12 +365,15 @@ function saved() {
       </ol>
       <template v-else>
         <label
-          >发展阶段<select v-model="stage">
+          >身份<select v-model="stage">
             <option v-for="key in choices" :key="key" :value="key">
               {{ stages[key] }}
             </option>
           </select></label
         >
+        <p v-if="stage === 'PROBATION'" class="office-note">
+          保存后将转入支部党员名册，当前发展列表将不再显示此人。
+        </p>
         <label
           >记录日期<input
             v-model="day"
@@ -365,7 +398,11 @@ function saved() {
         }}
       </p>
       <p v-else-if="mode === 'add'" class="office-note">
-        工号必填，姓名可留空，系统按工号匹配。其余资料可稍后补充。
+        {{
+          members
+            ? "姓名必填，重名时补充工号。未填写的职务、联系电话将从员工名册补入。"
+            : "工号必填，姓名可留空。选为预备党员时，保存后直接转入支部党员名册。"
+        }}
       </p>
       <OfficePicker
         v-if="mode === 'add'"
@@ -381,7 +418,7 @@ function saved() {
       <label
         >员工工号<input
           v-model.trim="draft.工号"
-          required
+          :required="!members"
           maxlength="64"
           :readonly="mode !== 'add'"
       /></label>
@@ -392,10 +429,12 @@ function saved() {
             >{{ key }}
             <span v-if="read">{{ draft[key] || "—" }}</span>
             <select
-              v-else-if="key === '类别' && mode === 'add' && !members"
+              v-else-if="key === '身份' && (mode === 'add' || members)"
               v-model="draft[key]"
             >
-              <option v-for="value in stages" :key="value">{{ value }}</option>
+              <option v-for="value in available" :key="value">
+                {{ value }}
+              </option>
             </select>
             <textarea
               v-else-if="key === '备注'"
@@ -406,7 +445,8 @@ function saved() {
             <input
               v-else
               v-model.trim="draft[key]"
-              :readonly="key === '类别' || (key === '姓名' && mode !== 'add')"
+              :required="members && key === '姓名'"
+              :readonly="key === '身份' || (key === '姓名' && mode !== 'add')"
               :type="
                 key.endsWith('时间')
                   ? 'date'
@@ -469,6 +509,10 @@ function saved() {
   font-weight: 600;
   color: var(--ink);
 }
+.party-sheet .probation {
+  background: var(--warning-soft, #fff3db);
+  color: var(--warning, #935310);
+}
 .party-sheet tr:hover td {
   background: var(--brand-soft);
 }
@@ -501,6 +545,8 @@ function saved() {
 }
 .buttons {
   display: flex;
+  flex-wrap: wrap;
+  max-width: 174px;
   gap: 5px;
   white-space: nowrap;
 }

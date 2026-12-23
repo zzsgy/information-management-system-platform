@@ -37,7 +37,7 @@ public class OfficeService {
             case "vehicles" -> vehicle(id,action,body);
             case "trips" -> trip(id,action,body,user);
             case "events" -> event(id,action,body,user);
-            case "development" -> development(id,action,body,user);
+            case "development" -> development(id,action,body,user,"{}");
             case "briefs" -> brief(id,action,body,user);
             default -> throw ApiFault.hidden();
         }
@@ -254,12 +254,13 @@ public class OfficeService {
     }
 
     /** 仅允许管理者为有效具名员工建档，或在锁定档案后追加一条记录。 */
-    void development(UUID id, String action, Map<String,Object> body, UUID user) {
+    void development(UUID id, String action, Map<String,Object> body, UUID user,String initialFields) {
         boolean create = action.isEmpty();
         if (!create && !action.equals("records")) throw ApiFault.hidden();
         Inputs.only(body,create ? "employeeNo" : "version","stage","recordedOn","note");
         String stage = Inputs.text(body,"stage",20);
         String note = Inputs.text(body,"note",3000);
+        if ("MEMBER".equals(stage)) throw ApiFault.conflict("正式党员请在支部党员名册中维护");
         if (!STAGES.contains(stage)) throw ApiFault.invalid("请选择有效的发展阶段");
         LocalDate date;
         try {
@@ -271,13 +272,17 @@ public class OfficeService {
         int version = 1;
         if (create) {
             var person = db.one("""
-                    SELECT id FROM iam.user_account WHERE employee_no=? AND status='ACTIVE' AND NOT it_shared_account
+                    SELECT id FROM iam.user_account WHERE employee_no=? AND status='ACTIVE' AND NOT it_shared_account FOR UPDATE
                     """,Inputs.text(body,"employeeNo",64));
             if (person==null) throw ApiFault.invalid("请核对在职员工的完整工号");
-            if (db.update("INSERT INTO portal.party_profile(id,user_id) VALUES(?,?) ON CONFLICT DO NOTHING",
-                    id,person.get("id"))==0) throw ApiFault.conflict("该员工已有发展档案，请在原档案中追加记录");
+            if(db.count("SELECT count(*) FROM portal.party_member WHERE user_id=?",person.get("id"))>0)
+                throw ApiFault.conflict("该员工已在支部名册中");
+            if (db.update("INSERT INTO portal.party_profile(id,user_id,fields) VALUES(?,?,?::jsonb) ON CONFLICT DO NOTHING",
+                    id,person.get("id"),initialFields)==0) throw ApiFault.conflict("该员工已有发展档案，请在原档案中追加记录");
         } else {
-            var profile = db.required("SELECT version FROM portal.party_profile WHERE id=? FOR UPDATE",id);
+            var profile = db.required("SELECT version,user_id FROM portal.party_profile WHERE id=? FOR UPDATE",id);
+            if(db.count("SELECT count(*) FROM portal.party_member WHERE user_id=?",profile.get("user_id"))>0)
+                throw ApiFault.conflict("已转入支部党员名册，请刷新列表");
             checkVersion(profile,body);
             version = (int)profile.get("version") + 1;
             var last = db.required("SELECT stage,recorded_on FROM portal.party_record WHERE profile_id=? AND version=?",
@@ -293,16 +298,27 @@ public class OfficeService {
                 INSERT INTO portal.party_record(profile_id,version,stage,recorded_on,note,recorder_id)
                 VALUES(?,?,?,?,?,?)
                 """,id,version,stage,date,note,user);
+        // 建档、Excel 导入和培养推进共用同一事务，转入时保留原历程和人工维护的字段。
+        if ("PROBATION".equals(stage)) {
+            int moved=db.update("""
+                INSERT INTO portal.party_member(id,user_id,stage,fields)
+                SELECT gen_random_uuid(),p.user_id,'PROBATION',
+                       jsonb_strip_nulls(jsonb_build_object('职务',nullif(u.job_title,''),'联系电话',nullif(u.mobile_phone,''))) || p.fields
+                FROM portal.party_profile p JOIN iam.user_account u ON u.id=p.user_id WHERE p.id=?
+                ON CONFLICT (user_id) DO NOTHING
+                """,id);
+            if(moved!=1) throw ApiFault.conflict("支部名册已有该人员，转入未完成");
+        }
     }
 
     /** 党务公开管理者先保存草稿再发布。撤回后可改稿，不能直接覆盖已发布的内容。 */
     private void brief(UUID id, String action, Map<String,Object> body, UUID user) {
         if (action.isEmpty() && !body.containsKey("version")) {
-            Inputs.only(body,"title","content","kind","file","stamp","images");
+            Inputs.only(body,"title","content","kind","file","stamp","images","formats");
             String kind=PartyDocuments.kind(body,"BRIEF");
             inserted(db.update("""
-                    INSERT INTO portal.party_brief(id,title,content,editor_id,kind) VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING
-                    """,id,Inputs.text(body,"title",120),PartyDocuments.content(body),user,kind));
+                    INSERT INTO portal.party_brief(id,title,content,editor_id,kind,formats) VALUES(?,?,?,?,?,?::jsonb) ON CONFLICT DO NOTHING
+                    """,id,Inputs.text(body,"title",120),PartyDocuments.content(body),user,kind,PartyDocuments.formats(body)));
             PartyDocuments.replacePages(db,id,body);
             return;
         }
@@ -310,12 +326,12 @@ public class OfficeService {
         checkVersion(row,body);
         boolean published = "PUBLISHED".equals(row.get("state"));
         if (action.isEmpty()) {
-            Inputs.only(body,"title","content","version","kind","file","stamp","images");
+            Inputs.only(body,"title","content","version","kind","file","stamp","images","formats");
             if (published) throw ApiFault.conflict("请先撤回文件再编辑");
             db.update("""
-                    UPDATE portal.party_brief SET title=?,content=?,editor_id=?,kind=?,state='DRAFT',version=version+1,updated_at=now()
+                    UPDATE portal.party_brief SET title=?,content=?,editor_id=?,kind=?,formats=?::jsonb,state='DRAFT',version=version+1,updated_at=now()
                     WHERE id=?
-                    """,Inputs.text(body,"title",120),PartyDocuments.content(body),user,PartyDocuments.kind(body,(String)row.get("kind")),id);
+                    """,Inputs.text(body,"title",120),PartyDocuments.content(body),user,PartyDocuments.kind(body,(String)row.get("kind")),PartyDocuments.formats(body),id);
             PartyDocuments.replacePages(db,id,body);
             return;
         }

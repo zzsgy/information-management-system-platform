@@ -53,17 +53,18 @@ public class OfficeLists {
                     WHERE (q.category='' OR q.category=e.kind)
                       AND strpos(lower(concat_ws(' ',e.title,e.location)),q.kw)>0
                     """, "e.created_at DESC,e.id", Set.of("ASSEMBLY","COMMITTEE","GROUP","CLASS","THEME","REVIEW"));
-            case "members" -> new Listing("p.id,u.employee_no,u.name,p.fields::text AS fields,p.details_version", """
+            case "members" -> new Listing("p.id,u.employee_no,u.name,p.stage,p.fields::text AS fields,p.details_version", """
                     portal.party_member p JOIN iam.user_account u ON u.id=p.user_id
-                    WHERE (q.manager OR p.user_id=q.viewer)
+                    WHERE (q.manager OR p.user_id=q.viewer) AND (q.category='' OR q.category=p.stage)
                       AND strpos(lower(concat_ws(' ',u.employee_no,u.name,p.fields->>'所在支部')),q.kw)>0
-                    """, "p.updated_at DESC,p.id", Set.of());
+                    """, "p.updated_at DESC,p.id", Set.of("PROBATION","MEMBER"));
             case "development" -> new Listing("p.id,u.employee_no,u.name,r.stage,r.recorded_on,p.version,p.fields::text AS fields,p.details_version", """
                     portal.party_profile p JOIN iam.user_account u ON u.id=p.user_id
                     JOIN portal.party_record r ON r.profile_id=p.id AND r.version=p.version
                     WHERE (q.manager OR p.user_id=q.viewer) AND (q.category='' OR q.category=r.stage)
+                      AND NOT EXISTS (SELECT 1 FROM portal.party_member m WHERE m.user_id=p.user_id)
                       AND strpos(lower(concat_ws(' ',u.employee_no,u.name,p.fields->>'所在支部')),q.kw)>0
-                    """, "p.updated_at DESC,p.id", Set.copyOf(OfficeService.STAGES));
+                    """, "p.updated_at DESC,p.id", Set.of("APPLICANT","ACTIVIST","CANDIDATE"));
             case "briefs" -> new Listing("""
                     b.id,b.title,b.kind,b.content,u.name AS editor,b.state,b.updated_at,b.version,
                     (SELECT count(*) FROM portal.party_page pg WHERE pg.brief_id=b.id AND slot='attachment') AS pages,
@@ -103,7 +104,8 @@ public class OfficeLists {
                 actor.userId(),manage,word,filter,category,SIZE,(page-1)*SIZE);
         // 每个 SELECT 显式列出允许对外提供的字段，再转换为网页驼峰命名。
         var items = rows.stream().map(row -> Sql.view(row,String.join(",",row.keySet()))).toList();
-        if (section.equals("development") && !items.isEmpty()) history(items);
+        if (!items.isEmpty() && (section.equals("development") || section.equals("members")))
+            history(items,actor,section.equals("members"));
         if (section.equals("trips") && manage && !items.isEmpty()) tripCosts(items);
         var result = Sql.map("items",items,"page",page,"pageSize",SIZE,"total",total,"hasNext",page*SIZE<total);
         if (section.equals("development") || section.equals("members")) {
@@ -129,7 +131,10 @@ public class OfficeLists {
     }
 
     /** 仅按本页已授权档案编号批量读取历程，不接受外部传入任意人员编号。 */
-    private void history(List<Map<String,Object>> items) {
+    private void history(List<Map<String,Object>> items,Actor actor,boolean transferred) {
+        // 转入后不能因拥有支部名册权限而扩大培养记录可见范围。
+        boolean all=actor.actions().contains("PLATFORM.PARTY_DEVELOPMENT_MANAGE");
+        if(transferred && !all && !actor.actions().contains("PLATFORM.PARTY_DEVELOPMENT_USE")) return;
         Map<Object,List<Map<String,Object>>> records = new HashMap<>();
         for (var item : items) {
             var history = new ArrayList<Map<String,Object>>();
@@ -137,10 +142,17 @@ public class OfficeLists {
             item.put("history",history);
         }
         String slots = String.join(",",Collections.nCopies(records.size(),"?"));
-        var rows = db.rows("""
-                SELECT r.profile_id,r.recorded_on,r.stage,r.note,u.name AS recorder
-                FROM portal.party_record r JOIN iam.user_account u ON u.id=r.recorder_id
-                WHERE r.profile_id IN (""" + slots + ") ORDER BY r.profile_id,r.version",records.keySet().toArray());
+        var arguments=new ArrayList<>(records.keySet());
+        String key=transferred?"m.id":"r.profile_id";
+        String join=transferred?" JOIN portal.party_profile p ON p.id=r.profile_id JOIN portal.party_member m ON m.user_id=p.user_id ":" ";
+        String restriction="";
+        if(transferred && !all){
+            restriction=" AND m.user_id=?";
+            arguments.add(actor.userId());
+        }
+        var rows=db.rows("SELECT "+key+" AS profile_id,r.recorded_on,r.stage,r.note,u.name AS recorder "+
+                "FROM portal.party_record r JOIN iam.user_account u ON u.id=r.recorder_id"+join+
+                "WHERE "+key+" IN ("+slots+")"+restriction+" ORDER BY r.profile_id,r.version",arguments.toArray());
         for (var row : rows)
             records.get(row.get("profile_id")).add(Sql.view(row,"stage,recorded_on,note,recorder"));
     }

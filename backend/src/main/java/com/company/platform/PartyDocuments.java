@@ -68,7 +68,7 @@ public class PartyDocuments {
             String name=Inputs.text(member,"name",64);
             if(memberId!=null) {
                 var official=db.required("""
-                    SELECT u.name FROM portal.party_member m JOIN iam.user_account u ON m.user_id=u.id WHERE m.id=?
+                    SELECT u.name FROM portal.party_member m JOIN iam.user_account u ON m.user_id=u.id WHERE m.id=? AND m.stage='MEMBER' FOR SHARE OF m
                     """,memberId);
                 if(!name.equals(official.get("name"))) throw ApiFault.invalid("党员姓名已变化，请重新选取");
             }
@@ -107,6 +107,55 @@ public class PartyDocuments {
     private ResponseEntity<byte[]> image(Map<String,Object> row) {
         return ResponseEntity.ok().header("Content-Type",(String)row.get("media_type"))
                 .header("Cache-Control","private, no-store").body((byte[])row.get("pixels"));
+    }
+
+    /** 按编号打开编辑页和阅读页。草稿或撤回件只允许本项管理人员读取，普通读者收到 404。 */
+    @GetMapping("/briefs/{id}")
+    public Object detail(@PathVariable UUID id,HttpServletRequest request){
+        boolean manager=OfficeArea.PARTY_BRIEF.access(OfficeWorkController.actor(request));
+        var row=db.required("""
+            SELECT b.id,b.title,b.content,b.kind,b.state,b.version,b.formats::text AS formats,
+                   (SELECT count(*) FROM portal.party_page WHERE brief_id=b.id AND slot='attachment') AS pages,
+                   (SELECT count(*) FROM portal.party_page WHERE brief_id=b.id AND slot='stamp') AS stamps,
+                   ARRAY(SELECT text_offset FROM portal.party_page WHERE brief_id=b.id AND slot='inline' ORDER BY page_no) AS offsets
+            FROM portal.party_brief b WHERE b.id=? AND (? OR b.state='PUBLISHED')
+            """,id,manager);
+        row.put("formats",Crypto.JSON.readTree((String)row.get("formats")));
+        return ApiController.envelope("OK","读取成功",row,ApiController.requestId(request));
+    }
+
+    /** 仅存样式白名单，不接收 HTML、任意 CSS 或 URL。每幅图片与段尾各占一个编辑位置。 */
+    static String formats(Map<String,Object> body){
+        if(!body.containsKey("formats"))return "[]";
+        var runs=Inputs.objects(body.get("formats"),4000);
+        int end=content(body).length()+1+(body.containsKey("images")?Inputs.objects(body.get("images"),6).size():0);
+        int last=0;
+        for(var run:runs){
+            Inputs.only(run,"from","to","styles");
+            if(!(run.get("from") instanceof Integer from) || !(run.get("to") instanceof Integer to)
+                    || from<last || to<=from || to>end || !(run.get("styles") instanceof Map<?,?> styles) || styles.isEmpty())
+                throw ApiFault.invalid("正文排版范围无效");
+            last=to;
+            for(var entry:styles.entrySet()){
+                Object value=entry.getValue();
+                boolean valid=switch(entry.getKey().toString()){
+                    case "bold","italic","underline","strike","blockquote" -> Boolean.TRUE.equals(value);
+                    case "font" -> value instanceof String s && Set.of("noto-sans","noto-serif","wenkai").contains(s);
+                    case "size" -> value instanceof String s && s.matches("(12|14|16|18|20|22|24|28|32|36|42|48)px");
+                    case "color","background" -> value instanceof String s && s.matches("#[a-fA-F0-9]{6}");
+                    case "header" -> value instanceof Integer i && i>=1 && i<=4;
+                    case "indent" -> value instanceof Integer i && i>=1 && i<=8;
+                    case "align" -> value instanceof String s && Set.of("center","right","justify").contains(s);
+                    case "list" -> "ordered".equals(value)||"bullet".equals(value);
+                    case "script" -> "super".equals(value)||"sub".equals(value);
+                    default -> false;
+                };
+                if(!valid)throw ApiFault.invalid("包含不支持的文字样式，请清除格式后重试");
+            }
+        }
+        String json=Crypto.json(runs);
+        if(json.length()>512000)throw ApiFault.invalid("格式过多，请简化后重试");
+        return json;
     }
 
     /** 兼容旧版简报请求。 */

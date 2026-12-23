@@ -1,6 +1,15 @@
 <script setup lang="ts">
-import { computed, reactive, ref, nextTick } from "vue";
-import { can, dateTime } from "./api";
+import {
+  computed,
+  reactive,
+  ref,
+  watch,
+  onMounted,
+  onBeforeUnmount,
+  inject,
+} from "vue";
+import PartyText from "./PartyText.vue";
+import { api, can, dateTime } from "./api";
 import { partyFile, saveOffice, type OfficeListRef } from "./office";
 import OfficeList from "./OfficeList.vue";
 import OfficeDialog from "./OfficeDialog.vue";
@@ -19,6 +28,7 @@ interface Brief {
   pages: number;
   stamps: number;
   offsets: number[];
+  formats?: { from: number; to: number; styles: Record<string, unknown> }[];
   id: string;
   title: string;
   content: string;
@@ -41,20 +51,20 @@ const mode = ref<keyof typeof titles>(),
 const upload = ref<File>(),
   removeFile = ref(false);
 let id = "";
-/** 正文按插图位置分段，图片不写入文本。修订时只传旧页号或新图，禁止加载外部网址。 */
-interface Paragraph {
-  text: string;
-  page?: number;
-  data?: string;
-  src?: string;
-}
-const paragraphs = ref<Paragraph[]>([]);
+/** 正文编辑器使用独立的站内地址，列表和阅读页不创建可编辑区域。 */
+const props = defineProps<{ route: string }>();
+const page = computed(() =>
+  manager.value
+    ? new URLSearchParams(props.route.split("?")[1]).get("edit")
+    : null,
+);
+const body = ref<InstanceType<typeof PartyText>>();
 const stamp = ref<File>(),
   removeStamp = ref(false),
-  reading = ref(false),
-  issue = ref("");
-const editor = ref<HTMLElement>();
-let cursor = 0;
+  busy = ref(false),
+  issue = ref(""),
+  dirty = ref(false);
+const inform = inject<(message: string) => void>("inform")!;
 function media(slot: string, page: number) {
   return (
     "/api/v1/office/briefs/" +
@@ -67,137 +77,132 @@ function media(slot: string, page: number) {
     target.value?.version
   );
 }
-/** 从焦点位置插入图片，按原文顺序保留已有插图。 */
-async function insert(file: File, index: number) {
-  if (reading.value) return;
-  const previous = paragraphs.value;
-  const box = editor.value?.querySelectorAll("textarea")[index];
-  const part = previous[index];
-  if (!part || !box) return;
-  issue.value = "";
-  const start = box.selectionStart,
-    end = box.selectionEnd;
-  reading.value = true;
-  try {
-    if (previous.length > 6) throw new Error("每篇最多插入 6 张图片");
-    if (!["image/png", "image/jpeg"].includes(file.type))
-      throw new Error("请选择 PNG 或 JPG 图片");
-    const data = await partyFile(file, 2);
-    if (previous !== paragraphs.value || !editor.value) return;
-    const tail = part.text.slice(end);
-    part.text = part.text.slice(0, start);
-    previous.splice(index + 1, 0, {
-      text: tail,
-      page: part.page,
-      data: part.data,
-      src: part.src,
-    });
-    part.data = data;
-    part.src = "data:" + file.type + ";base64," + data;
-    part.page = undefined;
-    await nextTick();
-    const next = editor.value.querySelectorAll("textarea")[index + 1];
-    next?.focus();
-    next?.setSelectionRange(0, 0);
-  } catch (e) {
-    issue.value = (e as Error).message;
-  } finally {
-    reading.value = false;
+function inline(page: number) {
+  return media("inline", page);
+}
+function leave() {
+  if (
+    !busy.value &&
+    (!dirty.value || window.confirm("尚未保存，确定放弃本次编辑吗？"))
+  ) {
+    dirty.value = false;
+    location.replace("#/party-briefs");
   }
 }
-function paste(e: ClipboardEvent, index: number) {
-  const file = Array.from(e.clipboardData?.files ?? []).find((f) =>
-    f.type.startsWith("image/"),
-  );
-  if (file) {
+function beforeUnload(e: BeforeUnloadEvent) {
+  if (page.value && dirty.value) {
     e.preventDefault();
-    void insert(file, index);
+    e.returnValue = "";
   }
 }
-function choose(event: Event) {
-  const input = event.currentTarget as HTMLInputElement;
-  if (input.files?.[0]) void insert(input.files[0], cursor);
-  input.value = "";
+onMounted(() => window.addEventListener("beforeunload", beforeUnload));
+onBeforeUnmount(() => window.removeEventListener("beforeunload", beforeUnload));
+/** 草稿各自持有资源编号。发布与撤回沿用旧确认流程。 */
+function prepare(row?: Brief) {
+  target.value = row;
+  id = row?.id ?? crypto.randomUUID();
+  draft.kind = row?.kind ?? "BRIEF";
+  draft.title = row?.title ?? "";
+  draft.content = row?.content ?? "";
+  stamp.value = upload.value = undefined;
+  removeStamp.value = removeFile.value = dirty.value = false;
+  issue.value = "";
 }
-function remove(index: number) {
-  const list = paragraphs.value;
-  list.splice(index, 2, {
-    ...list[index + 1],
-    text: list[index]!.text + list[index + 1]!.text,
-  });
-  cursor = index;
+// 编辑、发布预览与阅读均重新核对状态，避免使用列表中过期的草稿或权限。
+let revision = 0;
+async function open(action: keyof typeof titles, row?: Brief) {
+  if (action === "edit") {
+    location.hash = "/party-briefs?edit=" + (row?.id ?? "new");
+    return;
+  }
+  if (!row) return;
+  const ticket = ++revision;
+  try {
+    const detail = await api<Brief>("/office/briefs/" + row.id);
+    if (ticket !== revision) return;
+    if (action !== "view" && detail.version !== row.version)
+      throw Error("文件已变化，请刷新列表后重试");
+    prepare(detail);
+    mode.value = action;
+  } catch (e) {
+    if (ticket === revision) inform((e as Error).message);
+  }
 }
+watch(
+  page,
+  async (key) => {
+    const ticket = ++revision;
+    mode.value = undefined;
+    prepare();
+    if (!key || key === "new") return;
+    try {
+      if (!/^[a-f0-9-]{36}$/i.test(key)) throw Error("文件地址无效");
+      const detail = await api<Brief>("/office/briefs/" + key);
+      if (ticket !== revision) return;
+      if (detail.state === "PUBLISHED")
+        throw Error("请先撤回已发布的文件再编辑");
+      prepare(detail);
+    } catch (e) {
+      if (ticket === revision) issue.value = (e as Error).message;
+    }
+  },
+  { immediate: true },
+);
 async function documentData(file?: File) {
   return file
     ? partyFile(file, file.name.toLowerCase().endsWith(".pdf") ? 8 : 2)
     : undefined;
 }
-/** 发布和撤回前展示原文。编辑复制到独立草稿，取消时不会改变原列表。 */
-function open(action: keyof typeof titles, row?: Brief) {
-  mode.value = action;
-  target.value = row;
-  id = row?.id ?? crypto.randomUUID();
-  draft.kind = row?.kind ?? "BRIEF";
-  upload.value = undefined;
-  removeFile.value = false;
-  draft.title = row?.title ?? "";
-  draft.content = row?.content ?? "";
-  stamp.value = undefined;
-  removeStamp.value = false;
-  issue.value = "";
-  cursor = 0;
-  let from = 0;
-  paragraphs.value = (row?.offsets ?? []).map((end, i) => {
-    const part = {
-      text: draft.content.slice(from, end),
-      page: i + 1,
-      src: media("inline", i + 1),
-    };
-    from = end;
-    return part;
-  });
-  paragraphs.value.push({ text: draft.content.slice(from) });
-}
 async function save() {
-  const path = "/office/briefs/" + id;
-  if (mode.value !== "edit")
-    return saveOffice(path + "/" + mode.value, {
-      version: target.value?.version,
-    });
-  if (reading.value) throw new Error("图片读取中，请稍候");
-  const file = upload.value
-    ? await documentData(upload.value)
-    : removeFile.value
-      ? null
-      : undefined;
-  const seal = stamp.value
-    ? await documentData(stamp.value)
-    : removeStamp.value
-      ? null
-      : undefined;
-  const images = [];
-  let content = "";
-  for (const part of paragraphs.value) {
-    content += part.text;
-    if (part.src)
-      images.push({ offset: content.length, page: part.page, data: part.data });
-  }
-  if (content.length > 20000) throw new Error("正文最多 20000 字");
-  if (
-    !content.trim() &&
-    !images.length &&
-    !seal &&
-    !(target.value?.stamps && !removeStamp.value)
-  )
-    throw new Error("请填写正文、插入图片或上传盖章文件");
-  return saveOffice(path, {
-    ...draft,
-    content,
-    images,
-    stamp: seal,
-    file,
+  return saveOffice("/office/briefs/" + id + "/" + mode.value, {
     version: target.value?.version,
   });
+}
+/** 保留原文件，只有显式勾选移除才传空值。保存失败留在编辑页，便于继续修改。 */
+async function submit() {
+  if (!body.value || busy.value) return;
+  issue.value = "";
+  const ticket = revision;
+  busy.value = true;
+  try {
+    const { content, images, formats } = body.value.read();
+    if (content.length > 20000) throw Error("正文最多 20000 字");
+    if (
+      !content.trim() &&
+      !images.length &&
+      !stamp.value &&
+      !(target.value?.stamps && !removeStamp.value)
+    )
+      throw Error("请填写正文、插入图片或上传盖章文件");
+    const output = {
+      ...draft,
+      content,
+      images,
+      formats:
+        formats.length || target.value?.formats?.length ? formats : undefined,
+      version: target.value?.version,
+      file: upload.value
+        ? await documentData(upload.value)
+        : removeFile.value
+          ? null
+          : undefined,
+      stamp: stamp.value
+        ? await documentData(stamp.value)
+        : removeStamp.value
+          ? null
+          : undefined,
+    };
+    if (ticket !== revision) return;
+    await saveOffice("/office/briefs/" + id, output);
+    if (ticket !== revision) return;
+    inform("草稿已保存，可在列表中确认发布。");
+    dirty.value = false;
+    if (page.value) location.replace("#/party-briefs");
+  } catch (e) {
+    if (ticket === revision) issue.value = (e as Error).message;
+  } finally {
+    busy.value = false;
+  }
 }
 function saved() {
   if (!target.value) list.value?.reset();
@@ -207,8 +212,102 @@ function saved() {
 </script>
 
 <template>
+  <form
+    v-if="page"
+    class="office-page brief-editor"
+    @submit.prevent="submit"
+    @input="dirty = true"
+  >
+    <header class="page-heading">
+      <div>
+        <div class="eyebrow">党建工作　/　党务公开</div>
+        <h1>{{ page === "new" ? "新增文件" : "编辑文件" }}</h1>
+      </div>
+      <div class="office-actions">
+        <button type="button" class="secondary" :disabled="busy" @click="leave">
+          返回列表
+        </button>
+        <button
+          v-if="page === 'new' || target?.id === page"
+          class="primary"
+          :disabled="busy"
+        >
+          {{ busy ? "保存中…" : "保存草稿" }}
+        </button>
+      </div>
+    </header>
+    <p role="alert" v-if="issue" class="form-error">{{ issue }}</p>
+    <fieldset
+      v-if="page === 'new' || target?.id === page"
+      :disabled="busy"
+      class="panel paper"
+      :inert="busy"
+    >
+      <div class="brief-fields">
+        <label
+          >文件类别<select v-model="draft.kind">
+            <option v-for="(name, key) in kinds" :key="key" :value="key">
+              {{ name }}
+            </option>
+          </select></label
+        >
+        <label
+          >文件标题<input
+            v-model.trim="draft.title"
+            placeholder="请输入文件标题"
+            maxlength="120"
+            required
+        /></label>
+      </div>
+      <strong>正文</strong>
+      <PartyText
+        ref="body"
+        :key="page"
+        :content="draft.content"
+        :offsets="target?.offsets ?? []"
+        :media="inline"
+        :formats="target?.formats"
+        @change="dirty = true"
+      />
+      <div class="brief-files">
+        <div>
+          <label
+            >盖章文件（直接展示）<input
+              type="file"
+              accept=".pdf,.jpg,.jpeg,.png"
+              @change="stamp = ($event.target as HTMLInputElement).files?.[0]"
+          /></label>
+          <label v-if="target?.stamps && !stamp" class="checkbox-label"
+            ><input type="checkbox" v-model="removeStamp" />移除原盖章文件（{{
+              target.stamps
+            }}
+            页）</label
+          >
+        </div>
+        <div>
+          <label
+            >附件（可选）<input
+              type="file"
+              accept=".pdf,.jpg,.jpeg,.png"
+              @change="upload = ($event.target as HTMLInputElement).files?.[0]"
+          /></label>
+          <label v-if="target?.pages && !upload" class="checkbox-label"
+            ><input type="checkbox" v-model="removeFile" />移除原附件（{{
+              target.pages
+            }}
+            页）</label
+          >
+        </div>
+      </div>
+      <small
+        >盖章文件和附件分别支持 PDF（最多 20 页、8 MB）或 JPG、PNG（最大 2
+        MB）。保存草稿后可在列表中预览并发布。</small
+      >
+    </fieldset>
+  </form>
   <!-- @vue-generic {Brief} -->
   <OfficeList
+    v-else
     ref="list"
     section="党建工作"
     heading="党务公开"
@@ -271,90 +370,13 @@ function saved() {
   </OfficeList>
   <OfficeDialog
     v-if="mode"
-    :title="mode === 'edit' ? (target ? '编辑文件' : '新增文件') : titles[mode]"
+    :title="titles[mode]"
     :action="titles[mode]"
     :save="mode === 'view' ? undefined : save"
     @close="mode = undefined"
     @saved="saved"
   >
-    <template v-if="mode === 'edit'">
-      <label
-        >文件类别<select v-model="draft.kind">
-          <option v-for="(name, key) in kinds" :key="key" :value="key">
-            {{ name }}
-          </option>
-        </select></label
-      >
-      <label
-        >文件标题<input v-model.trim="draft.title" maxlength="120" required
-      /></label>
-      <div class="body-tools">
-        <strong>正文</strong>
-        <label class="add-image secondary"
-          ><Icon name="plus" :size="15" />插入图片<input
-            type="file"
-            accept="image/png,image/jpeg"
-            :disabled="reading"
-            @change="choose"
-        /></label>
-      </div>
-      <div ref="editor" class="picture-editor">
-        <div v-for="(part, i) in paragraphs" :key="i">
-          <textarea
-            :aria-label="i ? '续写段落 ' + i : '正文'"
-            v-model="part.text"
-            :rows="paragraphs.length === 1 ? 7 : 3"
-            maxlength="20000"
-            :readonly="reading"
-            @focus="cursor = i"
-            @paste="paste($event, i)"
-            placeholder="输入正文或粘贴图片，也可直接上传盖章文件"
-          />
-          <div v-if="part.src" class="inserted">
-            <img :src="part.src" :alt="'插图 ' + (i + 1)" /><button
-              class="secondary"
-              type="button"
-              :disabled="reading"
-              @click="remove(i)"
-            >
-              移除插图
-            </button>
-          </div>
-        </div>
-      </div>
-      <small>支持粘贴或插入 6 张 JPG、PNG 图片，每张不超过 2 MB。</small>
-      <p role="alert" v-if="issue" class="form-error">{{ issue }}</p>
-      <label
-        >盖章文件（直接展示）<input
-          type="file"
-          accept=".pdf,.jpg,.jpeg,.png"
-          @change="stamp = ($event.target as HTMLInputElement).files?.[0]"
-      /></label>
-      <label v-if="target?.stamps && !stamp" class="checkbox-label"
-        ><input type="checkbox" v-model="removeStamp" />移除原盖章文件（{{
-          target.stamps
-        }}
-        页）</label
-      >
-      <label
-        >附件（可选）<input
-          type="file"
-          accept=".pdf,.jpg,.jpeg,.png"
-          @change="upload = ($event.target as HTMLInputElement).files?.[0]"
-        />
-        <small
-          >PDF 最多 20 页、8 MB，PNG 或 JPEG 不超过 2
-          MB。上传后按页阅读。</small
-        ></label
-      >
-      <label v-if="target?.pages && !upload" class="checkbox-label"
-        ><input type="checkbox" v-model="removeFile" />移除原附件（{{
-          target.pages
-        }}
-        页）</label
-      >
-    </template>
-    <template v-else>
+    <template v-if="target">
       <p v-if="mode === 'publish'" class="office-note">
         确认发布后，具有党务公开权限的人员可以阅读。
       </p>
@@ -363,10 +385,14 @@ function saved() {
       </p>
       <h3>{{ draft.title }}</h3>
       <div class="reading-body">
-        <template v-for="(part, i) in paragraphs" :key="i"
-          ><p v-if="part.text" class="office-text">{{ part.text }}</p>
-          <img v-if="part.src" :src="part.src" :alt="'正文插图 ' + (i + 1)"
-        /></template>
+        <PartyText
+          v-if="draft.content || target.offsets.length"
+          readonly
+          :content="draft.content"
+          :offsets="target.offsets"
+          :formats="target.formats"
+          :media="inline"
+        />
         <a
           v-for="page in target?.stamps ?? 0"
           :key="'seal' + page"
@@ -400,51 +426,62 @@ function saved() {
   </OfficeDialog>
 </template>
 <style scoped>
-.body-tools,
-.inserted {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
+.paper {
+  display: grid;
   gap: 12px;
+  padding: clamp(16px, 2vw, 32px);
+  margin: 0;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
 }
-.body-tools .add-image {
-  position: relative;
-  overflow: hidden;
-  display: flex;
-  flex-direction: row;
-  align-items: center;
-  gap: 5px;
-  cursor: pointer;
+.brief-editor {
+  max-width: 1260px;
 }
-.add-image input {
-  position: absolute;
-  inset: 0;
-  opacity: 0;
-  cursor: pointer;
+.brief-fields,
+.brief-files {
+  display: grid;
+  grid-template-columns: minmax(160px, 1fr) minmax(0, 4fr);
+  gap: 20px;
+  margin-bottom: 10px;
 }
-.picture-editor {
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  overflow: hidden;
-  background: var(--surface);
+.brief-files {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin: 8px 0 0;
 }
-.picture-editor:focus-within {
-  border-color: var(--brand);
-}
-.picture-editor textarea {
-  width: 100%;
-  resize: vertical;
-  border: 0;
-  display: block;
-  box-shadow: none;
-}
-.inserted {
-  padding: 10px 14px;
+.brief-files > div {
+  display: grid;
+  gap: 10px;
+  align-content: start;
   background: var(--surface-muted);
+  border-radius: 10px;
+  padding: 16px;
+  min-width: 0;
 }
-.inserted img {
-  max-width: 65%;
-  max-height: 200px;
+.paper label:not(.checkbox-label) {
+  display: grid;
+  gap: 9px;
+  min-width: 0;
+  font-weight: 600;
+}
+.paper label :is(input:not([type="checkbox"]), select) {
+  min-width: 0;
+  width: 100%;
+  background: var(--surface);
+  font-weight: 400;
+}
+.paper small {
+  color: var(--text-secondary);
+  line-height: 1.7;
+}
+.brief-editor .form-error {
+  margin: 12px 0;
+}
+@media (max-width: 680px) {
+  .brief-fields,
+  .brief-files {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
 }
 .reading-body {
   display: grid;

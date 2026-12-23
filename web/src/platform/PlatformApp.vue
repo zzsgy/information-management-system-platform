@@ -772,7 +772,7 @@ onUnmounted(() => {
         <PartyBranch v-else-if="allowedRoute === 'party-branch'" />
         <PartyDevelopment v-else-if="allowedRoute === 'party-development' || allowedRoute === 'party-members'"
           :key="allowedRoute" :members="allowedRoute === 'party-members'" />
-        <PartyBriefs v-else-if="allowedRoute === 'party-briefs'" />
+        <PartyBriefs :route="route" v-else-if="allowedRoute === 'party-briefs'" />
         <ApprovalCenter v-else-if="allowedRoute === 'approvals' || allowedRoute === 'approval-admin'" :management="allowedRoute === 'approval-admin'" />
         <TechnicalLibrary v-else-if="allowedRoute === 'technical-library'" :route="route" />
         <CommunityForum :route="route" v-else-if="allowedRoute === 'community'" />

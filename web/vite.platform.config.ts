@@ -8,6 +8,13 @@ export default defineConfig({
     name: "ims-pdfjs-resources",
     // PDF.js 按固定文件名读取字符映射、字体及解码器，保留包内相对路径与许可证。
     generateBundle() {
+      // 党务编辑器及其运行时依赖的许可说明与静态网页一起交付。
+      const editorPackages = ["quill", "quill-delta", "parchment", "fast-diff", "eventemitter3", "lodash.clonedeep", "lodash.isequal"];
+      this.emitFile({
+        type: "asset",
+        fileName: "assets/party-editor/LICENSE.txt",
+        source: editorPackages.map(name => name + "\n" + readFileSync("node_modules/" + name + "/LICENSE", "utf8")).join("\n\n"),
+      });
       this.emitFile({ type: "asset", fileName: "assets/pdfjs/LICENSE", source: readFileSync("node_modules/pdfjs-dist/LICENSE") });
       for (const dir of ["cmaps", "standard_fonts", "wasm", "iccs"]) {
         for (const name of readdirSync(`node_modules/pdfjs-dist/${dir}`)) {
