@@ -19,7 +19,8 @@ async function submit() {
   error.value = "";
   busy.value = true;
   try {
-    await props.save();
+    // 返回 false 表示批量导入尚在核对阶段，保留对话框，暂不提示成功。
+    if ((await props.save()) === false) return;
     inform(props.action + "成功");
     emit("saved");
   } catch (failure) {

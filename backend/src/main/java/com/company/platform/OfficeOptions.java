@@ -28,7 +28,7 @@ public class OfficeOptions {
         if (keyword.length()>80 || page<1 || page>100000) throw ApiFault.invalid("请检查搜索条件");
         boolean branch=area==OfficeArea.PARTY_BRANCH;
         var rows=db.rows("SELECT u.name,u.employee_no AS \"employeeNo\","+
-                (branch?"m.id AS \"memberId\" FROM portal.party_member m JOIN iam.user_account u ON u.id=m.user_id AND m.stage='MEMBER'":
+                (branch?"m.id AS \"memberId\" FROM portal.party_member m JOIN iam.user_account u ON u.id=m.user_id AND m.stage='MEMBER' AND m.removed_at IS NULL":
                         "d.name AS department FROM iam.user_account u JOIN iam.department d ON u.department_id=d.id")+
                 """
                  WHERE u.status='ACTIVE' AND NOT u.it_shared_account AND strpos(lower(u.name||' '||u.employee_no),lower(?))>0

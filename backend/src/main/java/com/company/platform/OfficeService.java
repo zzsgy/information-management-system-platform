@@ -275,13 +275,13 @@ public class OfficeService {
                     SELECT id FROM iam.user_account WHERE employee_no=? AND status='ACTIVE' AND NOT it_shared_account FOR UPDATE
                     """,Inputs.text(body,"employeeNo",64));
             if (person==null) throw ApiFault.invalid("请核对在职员工的完整工号");
-            if(db.count("SELECT count(*) FROM portal.party_member WHERE user_id=?",person.get("id"))>0)
+            if(db.count("SELECT count(*) FROM portal.party_member WHERE user_id=? AND removed_at IS NULL",person.get("id"))>0)
                 throw ApiFault.conflict("该员工已在支部名册中");
             if (db.update("INSERT INTO portal.party_profile(id,user_id,fields) VALUES(?,?,?::jsonb) ON CONFLICT DO NOTHING",
                     id,person.get("id"),initialFields)==0) throw ApiFault.conflict("该员工已有发展档案，请在原档案中追加记录");
         } else {
-            var profile = db.required("SELECT version,user_id FROM portal.party_profile WHERE id=? FOR UPDATE",id);
-            if(db.count("SELECT count(*) FROM portal.party_member WHERE user_id=?",profile.get("user_id"))>0)
+            var profile = db.required("SELECT version,member_id FROM portal.party_profile WHERE id=? AND removed_at IS NULL FOR UPDATE",id);
+            if(profile.get("member_id")!=null)
                 throw ApiFault.conflict("已转入支部党员名册，请刷新列表");
             checkVersion(profile,body);
             version = (int)profile.get("version") + 1;
@@ -300,14 +300,17 @@ public class OfficeService {
                 """,id,version,stage,date,note,user);
         // 建档、Excel 导入和培养推进共用同一事务，转入时保留原历程和人工维护的字段。
         if ("PROBATION".equals(stage)) {
+            // 将本次转入和培养档案永久关联，移除不会使培养档案重新生效。
+            UUID member=UUID.randomUUID();
             int moved=db.update("""
                 INSERT INTO portal.party_member(id,user_id,stage,fields)
-                SELECT gen_random_uuid(),p.user_id,'PROBATION',
+                SELECT ?,p.user_id,'PROBATION',
                        jsonb_strip_nulls(jsonb_build_object('职务',nullif(u.job_title,''),'联系电话',nullif(u.mobile_phone,''))) || p.fields
                 FROM portal.party_profile p JOIN iam.user_account u ON u.id=p.user_id WHERE p.id=?
-                ON CONFLICT (user_id) DO NOTHING
-                """,id);
+                ON CONFLICT DO NOTHING
+                """,member,id);
             if(moved!=1) throw ApiFault.conflict("支部名册已有该人员，转入未完成");
+            db.update("UPDATE portal.party_profile SET member_id=? WHERE id=?",member,id);
         }
     }
 

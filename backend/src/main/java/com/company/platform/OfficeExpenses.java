@@ -48,12 +48,25 @@ public class OfficeExpenses {
         throw ApiFault.invalid("请核对日期格式");
     }
 
-    /** 列表、分类合计和金额总计共用同一组过滤条件，不受当前页影响。 */
+    /** 数值区间含边界；字段名与精度由服务端固定，传参只绑定数值，金额按元、里程按公里。 */
+    private static String range(Map<String,String> params,List<Object> bindings,String name,String column,int scale,String label) {
+        String min=params.getOrDefault("min"+name,""),max=params.getOrDefault("max"+name,"");
+        BigDecimal low=min.isBlank()?null:OfficeService.decimal(min,scale,label);
+        BigDecimal high=max.isBlank()?null:OfficeService.decimal(max,scale,label);
+        if(low!=null && high!=null && low.compareTo(high)>0) throw ApiFault.invalid(label+"下限不能大于上限");
+        String condition="";
+        if(low!=null) { condition+=" AND "+column+">=?"; bindings.add(low); }
+        if(high!=null) { condition+=" AND "+column+"<=?"; bindings.add(high); }
+        return condition;
+    }
+
+    /** 车辆管理员或费用使用者按所授权的范围查账。列表、分类金额和总计共用筛选，隐藏列不影响查询。 */
     @GetMapping("/{section:expenses|car-costs}")
     @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
     public Object list(@PathVariable String section,@RequestParam Map<String,String> params,HttpServletRequest request) {
         boolean car=cars(OfficeWorkController.actor(request),section,false);
-        Inputs.only(params,"from","to","category","page","keyword");
+        Inputs.only(params,"from","to","category","page","keyword","item","plate","department","editor","note",
+                "source","minAmount","maxAmount","minKm","maxKm","serviceFrom","serviceTo");
         var from=day(params.get("from"));
         var to=day(params.get("to"));
         if(from!=null && to!=null && from.isAfter(to)) throw ApiFault.invalid("开始日期不能晚于结束日期");
@@ -63,22 +76,43 @@ public class OfficeExpenses {
         if(keyword.length()>80) throw ApiFault.invalid("关键词最多 80 字");
         int page=Inputs.integer(params.get("page"),1,1,100000);
         String group=car?"e.item":"e.category";
+        // 固定业务列与查询参数的映射。车辆费用入口始终保留车辆限定。
+        var start=day(params.get("serviceFrom"));
+        var end=day(params.get("serviceTo"));
+        if(start!=null && end!=null && start.isAfter(end)) throw ApiFault.invalid("请核对下次保养日期范围");
+        List<Object> args=new ArrayList<>(Arrays.asList(from,to,keyword));
         String source="""
                 FROM portal.office_expense e
                 LEFT JOIN portal.office_vehicle v ON v.id=e.vehicle_id
                 JOIN iam.user_account u ON u.id=e.editor_id
                 WHERE e.occurred_on BETWEEN coalesce(?::date,'-infinity'::date) AND coalesce(?::date,'infinity'::date)
-                  AND strpos(lower(concat_ws(' ',e.item,e.department,v.plate,e.note)),lower(?))>0
-                """+(car?" AND e.vehicle_id IS NOT NULL ":"")+" AND (?='' OR "+group+"=?) ";
+                  AND strpos(lower(concat_ws(' ',e.occurred_on,e.category,e.item,e.department,v.plate,e.note,
+                    u.name,e.amount,e.odometer,e.next_service,
+                    CASE WHEN e.trip_id IS NULL THEN '单独登记' ELSE '随车费用' END)),lower(?))>0
+                """+(car?" AND e.vehicle_id IS NOT NULL":"");
+        if(!filter.isEmpty()) { source+=" AND "+group+"=?"; args.add(filter); }
+        for(var entry:Map.of("item","e.item","plate","v.plate","department","e.department","editor","u.name","note","e.note").entrySet()){
+            String text=params.getOrDefault(entry.getKey(),"").strip();
+            if(text.isEmpty()) continue;
+            if(text.length()>500) throw ApiFault.invalid("筛选内容最多 500 字");
+            source+=" AND strpos(lower("+entry.getValue()+"),lower(?))>0";
+            args.add(text);
+        }
+        String origin=params.getOrDefault("source","");
+        if(!origin.isEmpty()) source+=Inputs.choice(origin,"trip","manual").equals("trip")?" AND e.trip_id IS NOT NULL":" AND e.trip_id IS NULL";
+        if(start!=null){ source+=" AND e.next_service>=?"; args.add(start); }
+        if(end!=null){ source+=" AND e.next_service<=?"; args.add(end); }
+        source+=range(params,args,"Amount","e.amount",2,"金额");
+        source+=range(params,args,"Km","e.odometer",1,"保养公里数");
         var totals=db.rows("SELECT "+group+" AS label,count(*) AS count,sum(e.amount) AS amount "+source+
-                " GROUP BY 1 ORDER BY amount DESC, label",from,to,keyword,filter,filter);
+                " GROUP BY 1 ORDER BY amount DESC, label",args.toArray());
         long total=totals.stream().mapToLong(row->(long)row.get("count")).sum();
         var sum=totals.stream().map(row->(BigDecimal)row.get("amount")).reduce(BigDecimal.ZERO,BigDecimal::add);
+        args.add((page-1)*12);
         var rows=db.rows("""
                 SELECT e.id,e.version,e.occurred_on,e.category,e.item,e.amount,e.department,e.note,v.plate,e.trip_id,
                        e.odometer,e.next_service,u.name AS editor
-                """+source+"ORDER BY e.occurred_on DESC,e.updated_at DESC,e.id LIMIT 12 OFFSET ?",
-                from,to,keyword,filter,filter,(page-1)*12);
+                """+source+" ORDER BY "+(car?"v.plate,":"")+"e.occurred_on DESC,e.updated_at DESC,e.id LIMIT 12 OFFSET ?",args.toArray());
         var items=rows.stream().map(row->Sql.view(row,String.join(",",row.keySet()))).toList();
         return ApiController.envelope("OK","查询成功",Sql.map("items",items,"total",total,"amount",sum,"groups",totals,
                 "page",page,"hasNext",page*12<total),ApiController.requestId(request));

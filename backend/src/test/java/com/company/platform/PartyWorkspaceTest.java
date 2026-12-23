@@ -75,6 +75,18 @@ class PartyWorkspaceTest {
         }
     }
 
+    /** 只允许工具栏约定的公文字体标识，正文不得借字体名注入任意样式。 */
+    @Test void documentFonts() {
+        var styles=Sql.map("font","");
+        var body=Sql.map("content","正文", "formats",List.of(Sql.map("from",0,"to",2,"styles",styles)));
+        for(String font:List.of("fz-title","fangsong-gb","simhei","kaiti-gb","times-new","simsun","puhui")){
+            styles.put("font",font);
+            assertTrue(PartyDocuments.formats(body).contains(font));
+        }
+        styles.put("font","arbitrary-style");
+        assertThrows(ApiFault.class,()->PartyDocuments.formats(body));
+    }
+
     /** 气象服务只提供天气类型，日夜时段由首页本地判断。 */
     @Test void forecast() {
         assertEquals("rain",HomeWeatherController.condition("rainshowers_day"));

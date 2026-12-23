@@ -26,7 +26,17 @@ const host = ref<HTMLElement>(),
   pending = ref(false),
   count = ref(0);
 const style = ref<Record<string, unknown>>({});
-const fonts = appearanceFonts.slice(1),
+// 正文只存稳定的字形标识，优先调用阅读设备的公文和企业字库，缺失时按相近字形回退。
+const fonts = [
+    ...appearanceFonts.slice(1),
+    { id: "fz-title", name: "方正小标宋简体" },
+    { id: "fangsong-gb", name: "仿宋 GB2312" },
+    { id: "simhei", name: "黑体" },
+    { id: "kaiti-gb", name: "楷体 GB2312" },
+    { id: "times-new", name: "Times New Roman" },
+    { id: "simsun", name: "宋体（阿拉伯数字）" },
+    { id: "puhui", name: "阿里巴巴普惠体" },
+  ],
   sizes = [
     "12px",
     "14px",
@@ -562,6 +572,34 @@ defineExpose({ read });
   max-height: 85vh;
   object-fit: contain;
   vertical-align: middle;
+}
+.party-canvas :deep(.ql-font-fz-title) {
+  font-family:
+    "方正小标宋简体", "FZXiaoBiaoSong-B05S", "宋体", SimSun,
+    "IMS Noto Serif SC", serif;
+}
+.party-canvas :deep(.ql-font-fangsong-gb) {
+  font-family:
+    "仿宋_GB2312", FangSong_GB2312, "仿宋", FangSong, "IMS Noto Serif SC", serif;
+}
+.party-canvas :deep(.ql-font-simhei) {
+  font-family: "黑体", SimHei, "IMS Noto Sans SC", sans-serif;
+}
+.party-canvas :deep(.ql-font-kaiti-gb) {
+  font-family:
+    "楷体_GB2312", KaiTi_GB2312, "楷体", KaiTi, "IMS LXGW WenKai", serif;
+}
+.party-canvas :deep(.ql-font-times-new) {
+  font-family: "Times New Roman", Times, "IMS Noto Serif SC", serif;
+}
+.party-canvas :deep(.ql-font-simsun) {
+  font-family: "宋体", SimSun, "IMS Noto Serif SC", serif;
+}
+.party-canvas :deep(.ql-font-puhui) {
+  font-family:
+    "阿里巴巴普惠体", "Alibaba PuHuiTi", "阿里巴巴普惠体 3.0",
+    "Alibaba PuHuiTi 3.0", "阿里巴巴普惠体 2.0", "Alibaba PuHuiTi 2.0",
+    "IMS Noto Sans SC", sans-serif;
 }
 .party-canvas :deep(.ql-font-noto-sans) {
   font-family: "IMS Noto Sans SC", sans-serif;

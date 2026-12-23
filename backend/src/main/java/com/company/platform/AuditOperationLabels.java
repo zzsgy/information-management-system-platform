@@ -230,6 +230,7 @@ final class AuditOperationLabels {
         Map.entry("PARTY_RECORD_CREATE","登记党员或发展人员"),
         Map.entry("PARTY_RECORD_VIEW","查看党员名册完整资料"),
         Map.entry("PARTY_RECORD_EDIT","更正党员名册资料"),
+        Map.entry("PARTY_RECORD_REMOVE","移除名册人员"),
         Map.entry("PARTY_BRANCH_EDIT","更新支部概况及支委会"),
         Map.entry("OFFICE_VEHICLES_CREATE","登记车辆"),
         Map.entry("OFFICE_VEHICLES_EDIT","更新车辆台账"),

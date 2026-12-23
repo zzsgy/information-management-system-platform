@@ -55,14 +55,14 @@ public class OfficeLists {
                     """, "e.created_at DESC,e.id", Set.of("ASSEMBLY","COMMITTEE","GROUP","CLASS","THEME","REVIEW"));
             case "members" -> new Listing("p.id,u.employee_no,u.name,p.stage,p.fields::text AS fields,p.details_version", """
                     portal.party_member p JOIN iam.user_account u ON u.id=p.user_id
-                    WHERE (q.manager OR p.user_id=q.viewer) AND (q.category='' OR q.category=p.stage)
+                    WHERE p.removed_at IS NULL AND (q.manager OR p.user_id=q.viewer) AND (q.category='' OR q.category=p.stage)
                       AND strpos(lower(concat_ws(' ',u.employee_no,u.name,p.fields->>'所在支部')),q.kw)>0
                     """, "p.updated_at DESC,p.id", Set.of("PROBATION","MEMBER"));
             case "development" -> new Listing("p.id,u.employee_no,u.name,r.stage,r.recorded_on,p.version,p.fields::text AS fields,p.details_version", """
                     portal.party_profile p JOIN iam.user_account u ON u.id=p.user_id
                     JOIN portal.party_record r ON r.profile_id=p.id AND r.version=p.version
                     WHERE (q.manager OR p.user_id=q.viewer) AND (q.category='' OR q.category=r.stage)
-                      AND NOT EXISTS (SELECT 1 FROM portal.party_member m WHERE m.user_id=p.user_id)
+                      AND p.removed_at IS NULL AND p.member_id IS NULL
                       AND strpos(lower(concat_ws(' ',u.employee_no,u.name,p.fields->>'所在支部')),q.kw)>0
                     """, "p.updated_at DESC,p.id", Set.of("APPLICANT","ACTIVIST","CANDIDATE"));
             case "briefs" -> new Listing("""
@@ -144,7 +144,7 @@ public class OfficeLists {
         String slots = String.join(",",Collections.nCopies(records.size(),"?"));
         var arguments=new ArrayList<>(records.keySet());
         String key=transferred?"m.id":"r.profile_id";
-        String join=transferred?" JOIN portal.party_profile p ON p.id=r.profile_id JOIN portal.party_member m ON m.user_id=p.user_id ":" ";
+        String join=transferred?" JOIN portal.party_profile p ON p.id=r.profile_id JOIN portal.party_member m ON m.id=p.member_id ":" ";
         String restriction="";
         if(transferred && !all){
             restriction=" AND m.user_id=?";

@@ -75,7 +75,7 @@ public class PartyRoster {
 
     /** 归入支部后，原发展档案及历史仅供留存，禁止使用旧链接继续查改。 */
     private static String active(String section) {
-        return section.equals("development") ? " AND NOT EXISTS (SELECT 1 FROM portal.party_member m WHERE m.user_id=p.user_id)" : "";
+        return " AND p.removed_at IS NULL"+(section.equals("development") ? " AND p.member_id IS NULL" : "");
     }
 
     /** 工作簿列名标明必填项，解析时仍映射到稳定字段。 */
@@ -180,15 +180,14 @@ public class PartyRoster {
     }
 
     /** 新增关联账号，发展名册首条培养记录与详细字段一并提交。 */
-    private void create(Actor actor,String section,UUID id,Map<String,Object> input,UUID trace) {
+    private void create(Actor actor,String section,UUID id,Map<String,Object> input,Map<String,Object> employee,UUID trace) {
         boolean members=section.equals("members");
-        var employee=person(input,members);
         var fields=new LinkedHashMap<>(input);
         if(members) fillMissing(fields,employee);
         String values=validate(fields);
         String category=Objects.toString(input.get("身份"),"").strip();
         if (members) {
-            if(db.count("SELECT count(*) FROM portal.party_profile WHERE user_id=?",employee.get("id"))>0)
+            if(db.count("SELECT count(*) FROM portal.party_profile WHERE user_id=? AND removed_at IS NULL AND member_id IS NULL",employee.get("id"))>0)
                 throw ApiFault.conflict("该员工已有发展档案，请在党员发展中办理转入或检查支部名册");
             if(db.update("INSERT INTO portal.party_member(id,user_id,fields,stage) VALUES(?,?,?::jsonb,?) ON CONFLICT DO NOTHING",
                     id,employee.get("id"),values,memberStage(category))==0) throw ApiFault.conflict("该员工已在支部党员名册中");
@@ -210,50 +209,178 @@ public class PartyRoster {
     public Object save(@PathVariable String section,@PathVariable UUID id,@RequestBody Map<String,Object> body,
                        HttpServletRequest request) {
         Actor actor=OfficeWorkController.actor(request);
-        String table=table(actor,section);
+        table(actor,section);
         identity.lockActor(actor);
         UUID trace=ApiController.requestId(request);
         if (body.containsKey("version")) {
-            var allowed=new ArrayList<>(COLUMNS);
-            allowed.remove("姓名");
-            boolean members=section.equals("members");
-            if(!members) allowed.remove("身份");
-            allowed.add("version");
-            Inputs.only(body,allowed.toArray(String[]::new));
-            int version=Inputs.integer(body.get("version"),0,1,Integer.MAX_VALUE);
-            String values=validate(body);
-            int changed;
-            if(members){
-                String stage=body.containsKey("身份")?memberStage(Inputs.text(body,"身份",16)):null;
-                // 已任支委必须保留正式党员身份，调整名单后方可纠正。
-                db.required("SELECT id FROM portal.party_member WHERE id=? FOR UPDATE",id);
-                if("PROBATION".equals(stage) && db.count("SELECT count(*) FROM portal.party_officer WHERE member_id=?",id)>0)
-                    throw ApiFault.conflict("该员工已担任支委，请先调整支委名单");
-                changed=db.update("""
-                    UPDATE portal.party_member SET fields=fields || ?::jsonb,stage=coalesce(?,stage),
-                    details_version=details_version+1,updated_at=now() WHERE id=? AND details_version=?
-                    """,values,stage,id,version);
-            } else {
-                // 先锁档案再核对是否已经转入，避免等待另一事务时使用旧快照。
-                db.required("SELECT id FROM portal.party_profile WHERE id=? FOR UPDATE",id);
-                changed=db.update("UPDATE "+table+" p SET fields=fields || ?::jsonb,details_version=details_version+1,updated_at=now() WHERE id=? AND details_version=?"+active(section),values,id,version);
-            }
-            if(changed!=1) throw ApiFault.conflict("资料已变更或已转入支部名册，请刷新后重试");
-            audit.event(actor.userId(),"PLATFORM",OfficeArea.of(section).name(),id,"PARTY_RECORD_EDIT","SUCCEEDED",trace);
+            update(actor,section,id,body,trace);
         } else {
             Inputs.only(body,columns(section).toArray(String[]::new));
-            create(actor,section,id,body,trace);
+            create(actor,section,id,body,person(body,section.equals("members")),trace);
         }
         return ApiController.envelope("OK","保存成功",Sql.map("id",id),trace);
     }
 
-    /** 导入限制 4 MiB、1000 行。不覆盖旧记录，任一行失败全部回滚，仅报错行号和问题。 */
+    /** 编辑和导入共用版本保护、支委任职检查与字段校验。 */
+    private void update(Actor actor,String section,UUID id,Map<String,Object> body,UUID trace) {
+        String table=table(actor,section);
+        var allowed=new ArrayList<>(COLUMNS);
+        allowed.remove("姓名");
+        boolean members=section.equals("members");
+        if(!members) allowed.remove("身份");
+        allowed.add("version");
+        Inputs.only(body,allowed.toArray(String[]::new));
+        int version=Inputs.integer(body.get("version"),0,1,Integer.MAX_VALUE);
+        String values=validate(body);
+        int changed;
+        if(members){
+            String stage=body.containsKey("身份")?memberStage(Inputs.text(body,"身份",16)):null;
+            // 已任支委必须保留正式党员身份，调整名单后方可纠正。
+            db.required("SELECT id FROM portal.party_member WHERE id=? AND removed_at IS NULL FOR UPDATE",id);
+            if("PROBATION".equals(stage) && db.count("SELECT count(*) FROM portal.party_officer WHERE member_id=?",id)>0)
+                throw ApiFault.conflict("该员工已担任支委，请先调整支委名单");
+            changed=db.update("""
+                UPDATE portal.party_member SET fields=fields || ?::jsonb,stage=coalesce(?,stage),
+                details_version=details_version+1,updated_at=now() WHERE id=? AND details_version=?
+                """,values,stage,id,version);
+        } else {
+            // 先锁档案再核对是否已经转入，避免等待另一事务时使用旧快照。
+            db.required("SELECT id FROM portal.party_profile WHERE id=? AND removed_at IS NULL FOR UPDATE",id);
+            changed=db.update("UPDATE "+table+" p SET fields=fields || ?::jsonb,details_version=details_version+1,updated_at=now() WHERE id=? AND details_version=?"+active(section),values,id,version);
+        }
+        if(changed!=1) throw ApiFault.conflict("资料已变更或已转入支部名册，请刷新后重试");
+        audit.event(actor.userId(),"PLATFORM",OfficeArea.of(section).name(),id,"PARTY_RECORD_EDIT","SUCCEEDED",trace);
+    }
+
+    /** 仅本名册管理者可移除。核对资料及培养版本，支委、已转入或已变化的记录拒绝移除。 */
+    @PutMapping("/{id}/remove")
+    @Transactional
+    public Object remove(@PathVariable String section,@PathVariable UUID id,@RequestBody Map<String,Object> body,
+                         HttpServletRequest request) {
+        Actor actor=OfficeWorkController.actor(request);
+        String table=table(actor,section);
+        identity.lockActor(actor);
+        Inputs.only(body,"detailsVersion","version");
+        boolean members=section.equals("members");
+        // 与支委任命的共享锁互斥，先锁当前记录再核对任职和版本。
+        var row=db.required("SELECT p.details_version"+(members?"":",p.version")+" FROM "+table+
+                " p WHERE p.id=?"+active(section)+" FOR UPDATE",id);
+        if (!row.get("details_version").equals(Inputs.integer(body.get("detailsVersion"),0,1,Integer.MAX_VALUE))
+                || !members && !row.get("version").equals(Inputs.integer(body.get("version"),0,1,Integer.MAX_VALUE)))
+            throw ApiFault.conflict("名册已变化，请刷新后重新核对");
+        if(members && db.count("SELECT count(*) FROM portal.party_officer WHERE member_id=?",id)>0)
+            throw ApiFault.conflict("该员工已担任支委，请先解除任职");
+        db.update("UPDATE "+table+" SET removed_at=now(),removed_by=?,updated_at=now() WHERE id=?",actor.userId(),id);
+        UUID trace=ApiController.requestId(request);
+        audit.event(actor.userId(),"PLATFORM",OfficeArea.of(section).name(),id,"PARTY_RECORD_REMOVE","SUCCEEDED",trace);
+        return ApiController.envelope("OK","移除成功",Sql.map("id",id),trace);
+    }
+
+    /** 仅返回同名核对所需标识和版本，不泄露证件、联系方式或历史记录。发展表省略姓名时以工号核对。 */
+    private List<Map<String,Object>> candidates(String section,String table,String name,String number) {
+        String version=section.equals("members")?"0":"p.version";
+        return db.rows("SELECT p.id,u.name,u.employee_no AS \"employeeNo\",p.details_version AS \"detailsVersion\","+
+                version+" AS version FROM "+table+" p JOIN iam.user_account u ON u.id=p.user_id WHERE "+
+                (name.isEmpty()?"u.employee_no=?":"u.name=?")+active(section)+" ORDER BY u.employee_no",
+                name.isEmpty()?number:name);
+    }
+
+    /** 暂存通过核对的行；同一员工只能出现一次，全部核对完毕才会执行写入。 */
+    private record Plan(int line, Map<String,Object> fields, Map<String,Object> employee, Map<String,Object> match) {}
+
+    /** 根据原 Excel 行号解析决定；同一人必须仍是同一条记录、同一版本，不同人需重新核实完整工号。 */
+    private Plan resolve(ImportWorkbook.Row row,String section,String table,Map<String,Object> choice,
+                         List<Map<String,Object>> pending) {
+        var input=new LinkedHashMap<>(row.values());
+        // 工作簿解析器只返回非空单元格，不能把空白转换成编辑表单的清空指令。
+        boolean members=section.equals("members");
+        String name=Objects.toString(input.get("姓名"),"").strip();
+        String number=Objects.toString(input.get("工号"),"").strip();
+        if (members && name.isEmpty()) throw ApiFault.invalid("姓名必填");
+        if (name.isEmpty() && number.isEmpty()) throw ApiFault.invalid("请填写工号");
+        if (name.length()>128 || number.length()>64) throw ApiFault.invalid("姓名或工号过长");
+        var matches=candidates(section,table,name,number);
+        // 同名员工均未入册时，也允许在核对页直接补工号。
+        boolean needNumber=choice==null && matches.isEmpty() && number.isEmpty() && (!members || db.count(
+                "SELECT count(*) FROM iam.user_account WHERE status='ACTIVE' AND NOT it_shared_account AND name=?",name)>1);
+        Map<String,Object> match=null;
+        if (choice==null && (!matches.isEmpty() || needNumber)) {
+            var fields=input.keySet().stream().filter(k->!k.equals("工号") && !k.equals("姓名")).toList();
+            pending.add(Sql.map("row",row.number(),"name",name.isEmpty()?matches.getFirst().get("name"):name,
+                    "number",number,"candidates",matches,"fields",fields));
+            return null;
+        }
+        if (choice!=null) {
+            if (choice.containsKey("id")) {
+                Inputs.only(choice,"row","id","detailsVersion","version");
+                UUID id=Inputs.uuid(choice.get("id"));
+                match=matches.stream().filter(m->m.get("id").equals(id)).findFirst()
+                        .orElseThrow(()->ApiFault.conflict("原记录已变化，请重新上传核对"));
+                if(!match.get("detailsVersion").equals(Inputs.integer(choice.get("detailsVersion"),0,1,Integer.MAX_VALUE))
+                        || !match.get("version").equals(Inputs.integer(choice.get("version"),-1,0,Integer.MAX_VALUE)))
+                    throw ApiFault.conflict("原记录已变化，请重新上传核对");
+                if (!number.isEmpty() && !number.equals(match.get("employeeNo")))
+                    throw ApiFault.invalid("表中工号与所选人员不符，请核对");
+                input.put("工号",match.get("employeeNo"));
+            } else {
+                Inputs.only(choice,"row","employeeNo");
+                String other=Inputs.text(choice,"employeeNo",64);
+                // 发展表仅填了原工号时，以弹窗展示的候选姓名复核补充的另一个工号。
+                if(name.isEmpty() && !number.equals(other)) {
+                    if(matches.isEmpty()) throw ApiFault.conflict("原记录已变化，请重新上传核对");
+                    input.put("姓名",matches.getFirst().get("name"));
+                }
+                if(matches.stream().anyMatch(m->other.equals(m.get("employeeNo"))))
+                    throw ApiFault.invalid("该工号已在册，请确认同一人或填写另一工号");
+                input.put("工号",other);
+            }
+        }
+        var employee=person(input,members);
+        // 员工账号锁定后再用不可变的账号标识核对，防止核对期间工号调整导致错写。
+        if(match!=null && db.count("SELECT count(*) FROM "+table+" p WHERE p.id=? AND p.user_id=?"+active(section),
+                match.get("id"),employee.get("id"))!=1)
+            throw ApiFault.conflict("人员关联已变化，请重新上传核对");
+        return new Plan(row.number(),input,employee,match);
+    }
+
+    /** 空白不送入更正流程。培养阶段变化或新记录沿用原顺序、日期校验及预备党员转入事务。 */
+    private void merge(Actor actor,String section,Plan plan,UUID trace) {
+        var fields=new LinkedHashMap<>(plan.fields());
+        var match=plan.match();
+        UUID id=(UUID)match.get("id");
+        fields.remove("工号");
+        fields.remove("姓名");
+        String note=Objects.toString(fields.remove("培养记录"),"");
+        String day=Objects.toString(fields.remove("记录日期"),"");
+        String label=section.equals("development")?Objects.toString(fields.remove("身份"),""):"";
+        fields.put("version",match.get("detailsVersion"));
+        update(actor,section,id,fields,trace);
+        if (section.equals("members")) return;
+        // update 已持有档案锁，在锁内复查培养版本，避免核对过程中被他人推进。
+        var current=db.required("""
+                SELECT p.version,r.stage FROM portal.party_profile p JOIN portal.party_record r
+                ON r.profile_id=p.id AND r.version=p.version WHERE p.id=?
+                """,id);
+        if(!current.get("version").equals(match.get("version"))) throw ApiFault.conflict("培养记录已变化，请重新核对");
+        String stage=(String)current.get("stage");
+        if(!label.isEmpty()) {
+            int index=LABELS.indexOf(label);
+            if(index<0 || index>=4) throw ApiFault.invalid("请填写有效的发展身份");
+            stage=OfficeService.STAGES.get(index);
+        }
+        if(!stage.equals(current.get("stage")) || !note.isEmpty() || !day.isEmpty())
+            service.development(id,"records",Sql.map("version",match.get("version"),"stage",stage,
+                    "recordedOn",day.isEmpty()?LocalDate.now(ZoneId.of("Asia/Shanghai")).toString():date(day,false),
+                    "note",note.isEmpty()?"批量导入更新培养记录":note),actor.userId(),"{}");
+    }
+
+    /** 仅名册管理者可导入 4 MiB、1000 行以内的模板。未完成同名核对时返回待确认项，任一行失败整批回滚。 */
     @PostMapping("/import")
     @Transactional
     public Object upload(@PathVariable String section,@RequestBody Map<String,Object> body,HttpServletRequest request) {
         Actor actor=OfficeWorkController.actor(request);
-        table(actor,section);
-        Inputs.only(body,"data");
+        String table=table(actor,section);
+        Inputs.only(body,"data","decisions");
         byte[] bytes;
         try { bytes=Base64.getDecoder().decode(Inputs.text(body,"data",5592408)); }
         catch (IllegalArgumentException bad) { throw ApiFault.invalid("请使用完整的 XLSX 模板"); }
@@ -261,12 +388,35 @@ public class PartyRoster {
         var rows=ImportWorkbook.readMeeting(bytes,"PARTY-2-"+section,headers(section));
         identity.lockActor(actor);
         UUID trace=ApiController.requestId(request);
-        for (var row:rows) {
-            try { create(actor,section,UUID.randomUUID(),row.values(),trace); }
-            catch (ApiFault failure) {
-                throw new ApiFault(failure.status,failure.code,"第 "+row.number()+" 行："+failure.getMessage()+"。本批未导入");
-            }
+        // 同一行只能有一条确认，未经过服务端员工与版本核对的决定不直接使用。
+        var choices=new HashMap<Integer,Map<String,Object>>();
+        for (var item:Inputs.objects(body.getOrDefault("decisions",List.of()),1000)) {
+            int line=Inputs.integer(item.get("row"),0,3,1002);
+            if(choices.put(line,item)!=null) throw ApiFault.invalid("同一行不能重复确认");
         }
-        return ApiController.envelope("OK","导入成功",Sql.map("count",rows.size()),trace);
+        var pending=new ArrayList<Map<String,Object>>();
+        var plans=new ArrayList<Plan>();
+        var seen=new HashSet<Object>();
+        int line=0,updated=0;
+        try {
+            for (var row:rows) {
+                line=row.number();
+                var plan=resolve(row,section,table,choices.remove(line),pending);
+                if(plan==null) continue;
+                if(!seen.add(plan.employee().get("id"))) throw ApiFault.invalid("同一员工在工作簿内重复，请合并资料");
+                plans.add(plan);
+            }
+            if(!choices.isEmpty()) throw ApiFault.invalid("核对行与模板不符，请重新上传");
+            if(!pending.isEmpty())
+                return ApiController.envelope("OK","请先核对人员",Sql.map("count",0,"matches",pending),trace);
+            for (Plan plan:plans) {
+                line=plan.line();
+                if(plan.match()==null) create(actor,section,UUID.randomUUID(),plan.fields(),plan.employee(),trace);
+                else { merge(actor,section,plan,trace); updated++; }
+            }
+        } catch (ApiFault failure) {
+            throw new ApiFault(failure.status,failure.code,"第 "+line+" 行："+failure.getMessage()+"。本批未导入");
+        }
+        return ApiController.envelope("OK","导入成功",Sql.map("count",rows.size(),"updated",updated),trace);
     }
 }

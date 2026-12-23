@@ -332,6 +332,49 @@ async function main() {
     { ...other, amount: "2.008" },
     400,
   );
+  // 车辆及行政共用范围过滤，零元保养可查，明细、类别和总计采用同一条件。
+  const serviceQuery = new URLSearchParams({
+    plate,
+    item: "保养",
+    source: "manual",
+    department: "行政部",
+    editor: "分项验收1",
+    note: suffix,
+    minAmount: "0",
+    maxAmount: "0",
+    minKm: "1051.8",
+    maxKm: "1051.8",
+    from: "2026-12-01",
+    to: "2026-12-01",
+    serviceFrom: "2027-06-01",
+    serviceTo: "2027-06-01",
+  });
+  for (const scope of ["expenses", "car-costs"]) {
+    const route = "/office/" + scope + "?";
+    const filtered = await request(manager, route + serviceQuery);
+    assert.equal(filtered.total, 1);
+    assert.equal(filtered.amount, 0);
+    assert.equal(filtered.groups.length, 1);
+    assert.equal(filtered.items[0].item, "保养");
+    assert.equal(
+      (
+        await request(
+          manager,
+          route +
+            "source=trip&minAmount=176&plate=" +
+            encodeURIComponent(plate),
+        )
+      ).amount,
+      176.03,
+    );
+    for (const invalid of [
+      "minKm=3&maxKm=1",
+      "minAmount=1.001",
+      "source=unknown",
+      "serviceFrom=2028-01-01&serviceTo=2027-01-01",
+    ])
+      await request(manager, route + invalid, undefined, 400);
+  }
   const stats = await request(member, "/office/expenses?keyword=" + suffix);
   assert.equal(stats.total, 3);
   assert.equal(stats.amount, 435.93);
@@ -731,6 +774,13 @@ async function main() {
   await m.locator(".cost-keyword input").fill(suffix);
   await button(m, "查询").click();
   await expect(m.locator(".total")).toContainText("196.03");
+  await expect(m.locator(".ledger th").first()).toHaveText("车牌号");
+  await expect(m.getByText("保存记录成功", { exact: true })).toHaveCount(0);
+  await m.mouse.move(5, 5);
+  await shot(m, "vehicle-costs");
+  await button(m, "显示字段").click();
+  await m.locator(".columns").getByLabel("经办人").uncheck();
+  await expect(m.locator(".ledger th.editor")).toHaveCount(0);
   await side.getByText("费用统计", { exact: true }).click();
   await expect(m.locator(".cost-page h1")).toHaveText("费用统计");
   await m.locator(".cost-keyword input").fill(suffix);
@@ -739,6 +789,23 @@ async function main() {
   await m.mouse.move(5, 5);
   await expect(m.getByText("保存记录成功", { exact: true })).toHaveCount(0);
   await shot(m, "expenses");
+  // 两张表的显示偏好相互独立，刷新后隐藏列仍可参与筛选。
+  await expect(m.locator(".ledger th").first()).toHaveText("发生日期");
+  await expect(m.locator(".ledger th.editor")).toHaveCount(1);
+  await button(m, "显示字段").click();
+  await m.locator(".columns").getByLabel("备注").uncheck();
+  await m.reload();
+  await expect(m.locator(".ledger th.editor")).toHaveCount(1);
+  await expect(m.locator(".ledger th.note")).toHaveCount(0);
+  await m.getByRole("button", { name: /更多筛选/ }).click();
+  await m.locator(".extra-filter").getByLabel("备注").fill(suffix);
+  await m.getByLabel("最低金额").fill("200");
+  await button(m, "查询").click();
+  await expect(m.locator(".total")).toContainText("259.90");
+  await button(m, "显示字段").click();
+  await button(m, "全部显示").click();
+  await expect(m.locator(".ledger th.note")).toHaveCount(1);
+  await shot(m, "expense-filters");
   await m.setViewportSize({ width: 390, height: 844 });
   assert.ok(
     await m.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
@@ -800,6 +867,25 @@ async function main() {
   await expect(edit.getByLabel("员工工号")).toHaveValue(manager.no);
   await button(edit, "保存资料").click();
   await expect(m.locator(".party-sheet")).toContainText(manager.no);
+  // 移除必须是名册管理者，过期版本和支委任职均阻止操作。
+  await request(member, details + "/remove", { detailsVersion: 4 }, 403);
+  await request(manager, details + "/remove", { detailsVersion: 3 }, 409);
+  const committee = {
+    ...branch,
+    version: version + 1,
+    officers: [
+      ...branch.officers,
+      {
+        memberId: movedProfile.id,
+        name: "分项验收2",
+        team: "支部委员会",
+        duty: "委员",
+      },
+    ],
+  };
+  await request(manager, branchRoute, committee);
+  await request(manager, details + "/remove", { detailsVersion: 4 }, 409);
+  await request(manager, branchRoute, { ...branch, version: version + 2 });
   await side.getByText("党员发展", { exact: true }).click();
   await expect(m.locator(".office-page h1")).toHaveText("党员发展");
   await expect(m.locator(".party-sheet")).toContainText(peer.no);
@@ -844,6 +930,43 @@ async function main() {
   );
   await shot(m, "roster-mobile");
   await m.setViewportSize({ width: 1470, height: 940 });
+  // 已转入人员移除后，不能重新暴露原发展档案，也不能沿旧链接修改。
+  const retired = (await request(manager, "/office/members?keyword=" + peer.no))
+    .items[0];
+  await button(developing, "移除").click();
+  await expect(edit).toContainText(peer.no);
+  await button(edit, "确认移除").click();
+  await expect(developing).toHaveCount(0);
+  await request(
+    manager,
+    "/office/roster/members/" + retired.id,
+    undefined,
+    404,
+  );
+  assert.equal(
+    (await request(manager, "/office/development?keyword=" + peer.no)).total,
+    0,
+  );
+  const newProfile = randomUUID(),
+    fresh = "/office/roster/development/" + newProfile;
+  await request(manager, "/office/development/" + newProfile, {
+    ...record,
+    employeeNo: peer.no,
+  });
+  await request(
+    manager,
+    fresh + "/remove",
+    { version: 2, detailsVersion: 1 },
+    409,
+  );
+  await request(manager, fresh + "/remove", { version: 1, detailsVersion: 1 });
+  await request(manager, fresh, undefined, 404);
+  await request(
+    manager,
+    "/office/development/" + newProfile + "/records",
+    { ...record, version: 1 },
+    404,
+  );
   await side.getByText("党务公开", { exact: true }).click();
   await button(m, "新增文件").click();
   const dlg = m.locator("dialog.office-dialog"),
@@ -856,6 +979,19 @@ async function main() {
   await m.keyboard.press("Control+a");
   await button(page, "加粗").click();
   await button(page, "斜体").click();
+  // 逐项检查富文本工具栏应用字形，再按既有用例验证保存和重载。
+  for (const font of [
+    "fz-title",
+    "fangsong-gb",
+    "simhei",
+    "kaiti-gb",
+    "times-new",
+    "simsun",
+    "puhui",
+  ]) {
+    await page.getByLabel("字体", { exact: true }).selectOption(font);
+    await expect(page.locator(".ql-font-" + font).first()).toBeVisible();
+  }
   await page.getByLabel("字体", { exact: true }).selectOption("noto-serif");
   await page.getByLabel("字号").selectOption("20px");
   await page.getByLabel("段落样式").selectOption("2");
@@ -1036,10 +1172,13 @@ async function main() {
   await request(next, "/office/briefs", undefined, 403);
   await request(next, "/office/events");
   assert.equal((await next.ctx.request.get(preview)).status(), 403);
-  assert.equal((await next.ctx.request.get(photo)).status(), 200);
+  assert.equal((await manager.ctx.request.get(photo)).status(), 404);
+  const currentPhoto =
+    origin + "/api/v1/office/branch/" + (version + 3) + "/photos/1";
+  assert.equal((await next.ctx.request.get(currentPhoto)).status(), 200);
   await grant(reader.id, ["PARTY_BRIEF_USE"]);
   const revoked = await login(reader.no, reader.password);
-  assert.equal((await revoked.ctx.request.get(photo)).status(), 403);
+  assert.equal((await revoked.ctx.request.get(currentPhoto)).status(), 403);
   await request(revoked, "/office/briefs");
   assert.deepEqual(errors, []);
   console.log("浏览器导航、草稿保存、移动端、按项撤权及会话失效通过");

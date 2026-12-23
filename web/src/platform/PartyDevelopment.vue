@@ -35,6 +35,8 @@ interface Profile {
   fields: Record<string, string>;
   stage: Stage;
   version: number;
+  /** 资料并发版本，移除时按列表快照复核。 */
+  detailsVersion: number;
   recordedOn: string;
   history: {
     stage: Stage;
@@ -60,6 +62,7 @@ const titles = {
   edit: "编辑资料",
   read: "人员资料",
   upload: "批量导入",
+  remove: "移除名册人员",
   view: "发展历程",
   append: "新增培养记录",
 };
@@ -69,6 +72,41 @@ const mode = ref<Mode>(),
   stage = ref<Stage>("APPLICANT"),
   day = ref(""),
   note = ref("");
+/** 核对弹窗只保存本次 Excel 行号、候选标识、待更新列名和管理者的选择。 */
+interface CheckRow {
+  row: number;
+  name: string;
+  number: string;
+  fields: string[];
+  candidates: {
+    id: string;
+    employeeNo: string;
+    detailsVersion: number;
+    version: number;
+  }[];
+  selected: string;
+  other: string;
+}
+const checks = ref<CheckRow[]>([]);
+/** 不预选同一个人。非同一人不能使用已在册工号，最终由后端复核姓名工号关系。 */
+function decision(check: CheckRow) {
+  if (check.selected === "other") {
+    if (
+      !check.other ||
+      check.candidates.some((c) => c.employeeNo === check.other)
+    )
+      throw new Error("第 " + check.row + " 行请补充另一位员工的工号");
+    return { row: check.row, employeeNo: check.other };
+  }
+  const match = check.candidates.find((c) => c.id === check.selected);
+  if (!match) throw new Error("请核对第 " + check.row + " 行人员");
+  return {
+    row: check.row,
+    id: match.id,
+    detailsVersion: match.detailsVersion,
+    version: match.version,
+  };
+}
 const file = ref<File>(),
   error = ref(""),
   result = ref(""),
@@ -155,18 +193,51 @@ function close() {
   target.value = undefined;
   draft.value = {};
   file.value = undefined;
+  checks.value = [];
   note.value = "";
 }
 /** 一次只提交一种业务，修改资料不改变人员关联和阶段。 */
 async function save() {
+  if (mode.value === "remove") {
+    await saveOffice(base + "/" + id + "/remove", {
+      detailsVersion: target.value!.detailsVersion,
+      version: target.value!.version,
+    });
+    result.value = "已从" + heading + "名册移除，历史记录已保留。";
+    return;
+  }
   if (mode.value === "upload") {
     if (!file.value) throw new Error("请先选择填写完成的 Excel 模板");
+    const decisions = checks.value.map(decision);
     const data = await partyFile(file.value, 4);
-    const batch = await api<{ count: number }>(base + "/import", {
+    const batch = await api<{
+      count: number;
+      updated: number;
+      matches?: CheckRow[];
+    }>(base + "/import", {
       method: "POST",
-      body: JSON.stringify({ data }),
+      body: JSON.stringify({ data, decisions }),
     });
-    result.value = "本次成功导入 " + batch.count + " 人。";
+    if (batch.matches?.length) {
+      // 核对过程中若另有人建档，保留之前的决定，并要求确认新出现的同名记录。
+      checks.value = [
+        ...checks.value,
+        ...batch.matches.map((m) => ({
+          ...m,
+          selected: m.candidates.length ? "" : "other",
+          other: m.candidates.some((c) => c.employeeNo === m.number)
+            ? ""
+            : m.number,
+        })),
+      ];
+      return false;
+    }
+    result.value =
+      "本次成功导入 " +
+      batch.count +
+      " 人，其中更新 " +
+      batch.updated +
+      " 人。";
     return;
   }
   if (mode.value === "append") {
@@ -303,6 +374,14 @@ function saved() {
                       转为预备党员
                     </button></template
                   >
+                  <button
+                    v-if="manager"
+                    class="text-button remove"
+                    :disabled="busy"
+                    @click="open('remove', row)"
+                  >
+                    移除
+                  </button>
                 </div>
               </td>
             </tr>
@@ -313,22 +392,84 @@ function saved() {
   </OfficeList>
   <OfficeDialog
     v-if="mode"
-    :title="titles[mode]"
+    :title="checks.length ? '核对同名人员' : titles[mode]"
     :action="
-      mode === 'upload'
-        ? '确认导入'
-        : mode === 'append'
-          ? '保存记录'
-          : '保存资料'
+      mode === 'remove'
+        ? '确认移除'
+        : mode === 'upload'
+          ? checks.length
+            ? '确认并继续导入'
+            : '确认导入'
+          : mode === 'append'
+            ? '保存记录'
+            : '保存资料'
     "
     :save="read ? undefined : save"
     @close="close"
     @saved="saved"
   >
-    <template v-if="mode === 'upload'">
-      <p class="office-note">仅新增人员。保留前两行，从第 3 行开始填写。</p>
+    <template v-if="mode === 'remove' && target">
+      <p>
+        确认将
+        <strong>{{ target.name }}（{{ target.employeeNo }}）</strong> 从{{
+          heading
+        }}名册移除？
+      </p>
+      <p class="office-note">
+        移除后不再显示在当前名册，历史资料及公司账号均保留。{{
+          members ? "如担任支委，请先解除任职。" : ""
+        }}
+      </p>
+    </template>
+    <template v-else-if="mode === 'upload' && checks.length">
+      <p class="office-note">
+        有
+        {{ checks.length }}
+        行需要核对，本批尚未写入。同一人仅更新表中非空字段，空白保留原值。不同人请补充工号。
+      </p>
+      <section v-for="check in checks" :key="check.row" class="match-row">
+        <h3>
+          第 {{ check.row }} 行 · {{ check.name
+          }}<small v-if="check.number">表内工号 {{ check.number }}</small>
+        </h3>
+        <p v-if="check.fields.length">
+          表内字段　{{ check.fields.join("、") }}
+        </p>
+        <label v-if="check.candidates.length"
+          >是否为同一人
+          <select
+            v-model="check.selected"
+            required
+            :aria-label="'第 ' + check.row + ' 行是否为同一人'"
+          >
+            <option value="" disabled>请选择</option>
+            <option
+              v-for="c in check.candidates"
+              :key="c.id"
+              :value="c.id"
+              :disabled="!!check.number && check.number !== c.employeeNo"
+            >
+              同一人 · {{ check.name }}（{{ c.employeeNo }}） · 更新资料
+            </option>
+            <option value="other">不同人 · 补充工号新增</option>
+          </select>
+        </label>
+        <label v-if="check.selected === 'other'"
+          >补充工号<input
+            v-model.trim="check.other"
+            required
+            maxlength="64"
+            placeholder="请输入对应员工的完整工号"
+        /></label>
+      </section>
+    </template>
+    <template v-else-if="mode === 'upload'">
+      <p class="office-note">
+        保留前两行，从第 3
+        行开始填写。同名人员经核对后，按新表更新非空字段，空白保留原值。
+      </p>
       <p v-if="members">
-        姓名必填，工号选填。遇到重名时须补充工号。身份可填正式党员或预备党员，留空默认正式党员。职务、联系电话仅在未填写时从员工名册补入。
+        姓名必填，工号选填。遇到重名时须补充工号。身份可填正式党员或预备党员，新增时留空默认正式党员。仅新增时补入未填写的职务和联系电话。
       </p>
       <p v-else>
         工号必填，姓名如填写须与账号一致。身份请填写{{
@@ -553,6 +694,33 @@ function saved() {
 .buttons button {
   padding: 4px 5px;
   color: var(--brand);
+}
+.buttons .remove {
+  color: var(--danger, #b43b35);
+}
+.match-row {
+  display: grid;
+  gap: 12px;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+}
+.match-row h3 {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+}
+.match-row small,
+.match-row p {
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-weight: 400;
+}
+.match-row select {
+  min-width: 0;
+  width: 100%;
 }
 .roster-fields {
   margin-top: 12px;

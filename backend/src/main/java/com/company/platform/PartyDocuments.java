@@ -68,7 +68,7 @@ public class PartyDocuments {
             String name=Inputs.text(member,"name",64);
             if(memberId!=null) {
                 var official=db.required("""
-                    SELECT u.name FROM portal.party_member m JOIN iam.user_account u ON m.user_id=u.id WHERE m.id=? AND m.stage='MEMBER' FOR SHARE OF m
+                    SELECT u.name FROM portal.party_member m JOIN iam.user_account u ON m.user_id=u.id WHERE m.id=? AND m.stage='MEMBER' AND m.removed_at IS NULL FOR SHARE OF m
                     """,memberId);
                 if(!name.equals(official.get("name"))) throw ApiFault.invalid("党员姓名已变化，请重新选取");
             }
@@ -140,7 +140,8 @@ public class PartyDocuments {
                 Object value=entry.getValue();
                 boolean valid=switch(entry.getKey().toString()){
                     case "bold","italic","underline","strike","blockquote" -> Boolean.TRUE.equals(value);
-                    case "font" -> value instanceof String s && Set.of("noto-sans","noto-serif","wenkai").contains(s);
+                    case "font" -> value instanceof String s && Set.of("noto-sans","noto-serif","wenkai",
+                            "fz-title","fangsong-gb","simhei","kaiti-gb","times-new","simsun","puhui").contains(s);
                     case "size" -> value instanceof String s && s.matches("(12|14|16|18|20|22|24|28|32|36|42|48)px");
                     case "color","background" -> value instanceof String s && s.matches("#[a-fA-F0-9]{6}");
                     case "header" -> value instanceof Integer i && i>=1 && i<=4;
