@@ -17,11 +17,14 @@ public class CommunityController {
     private final CommunityTags tags;
 
     private final CommunityPolls polls;
-    public CommunityController(CommunityFeed feed, CommunityPublishing publishing, CommunityTags tags, CommunityPolls polls) {
+    /** 多题问卷独立校验，沿用社区投票的员工会话。 */
+    private final CommunitySheets sheets;
+    public CommunityController(CommunityFeed feed, CommunityPublishing publishing, CommunityTags tags, CommunityPolls polls, CommunitySheets sheets) {
         this.feed = feed;
         this.publishing = publishing;
         this.tags = tags;
         this.polls = polls;
+        this.sheets = sheets;
     }
 
     /** 员工按分类和可选关键词分页取标签，未知分类或无效页码返回 400。 */
@@ -103,14 +106,27 @@ public class CommunityController {
     /** 开放征集的公开投票才接受补充选项，封闭或已截止时返回冲突。 */
     @PostMapping("/polls/{id}/options")
     public Object suggest(@PathVariable UUID id,@RequestBody Map<String,Object> body,HttpServletRequest r) {
+        if(body.containsKey("question")) return ok(sheets.suggest(actor(r),id,body),r);
         return ok(polls.suggest(actor(r),id,body),r);
     }
     /** 单选、多选均一次提交完整选票，服务端按账号校验及去重。 */
     @PutMapping("/polls/{id}/ballot")
     public Object ballot(@PathVariable UUID id,@RequestBody Map<String,Object> body,HttpServletRequest r) {
+        if(body.containsKey("answers")) return ok(sheets.submit(actor(r),id,body),r);
         Inputs.only(body,"optionIds");
         if(!(body.get("optionIds") instanceof java.util.List<?> ids)) throw ApiFault.invalid("请选择投票选项");
         return ok(polls.ballot(actor(r),id,ids),r);
+    }
+    /** 员工查看公开问卷、本人当轮答卷和获准公开的逐题结果。不可见或旧投票返回 404。 */
+    @GetMapping("/polls/{id}/sheet")
+    public Object sheet(@PathVariable UUID id,HttpServletRequest r) {
+        return ok(sheets.read(actor(r),id),r);
+    }
+    /** 仅发起人可按非负游标分批读取无账号的答卷，每次至多 25 份，其他人返回 403。 */
+    @GetMapping("/polls/{id}/responses")
+    public Object responses(@PathVariable UUID id,@RequestParam(defaultValue="0") long after,
+                            @RequestParam(defaultValue="0") long until,HttpServletRequest r) {
+        return ok(sheets.responses(actor(r),id,after,until),r);
     }
     /** 登录及设密状态由统一过滤器验证，不接受调用方传入账号。 */
     private static Actor actor(HttpServletRequest request) {

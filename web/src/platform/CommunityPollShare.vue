@@ -5,7 +5,8 @@ import CommunityMessageBody from "./CommunityMessageBody.vue";
 import { pollLink } from "./pollLink";
 
 /** 分享只生成员工可访问的同站链接。查看和投票仍需接收者自己的登录会话。 */
-const props = defineProps<{ id: string; title: string }>();
+const props = defineProps<{ id: string; title: string; survey?: boolean }>();
+const name = computed(() => (props.survey ? "问卷" : "投票"));
 const link = computed(() => pollLink(location, props.id));
 const dialog = ref<HTMLDialogElement>();
 const address = ref<HTMLTextAreaElement>();
@@ -34,7 +35,7 @@ async function copy() {
 async function share() {
   hint.value = "";
   try {
-    await navigator.share({ title: "百林社区投票", url: link.value });
+    await navigator.share({ title: "百林社区" + name.value, url: link.value });
     dialog.value?.close();
   } catch (e) {
     if ((e as Error).name !== "AbortError")
@@ -45,11 +46,15 @@ async function share() {
 
 <template>
   <button type="button" class="poll-share" aria-haspopup="dialog" @click="open">
-    <Icon name="share" :size="16" />分享投票
+    <Icon name="share" :size="16" />分享{{ name }}
   </button>
-  <dialog ref="dialog" class="form-dialog poll-dialog" aria-label="分享投票">
+  <dialog
+    ref="dialog"
+    class="form-dialog poll-dialog"
+    :aria-label="'分享' + name"
+  >
     <header>
-      <h2>分享投票</h2>
+      <h2>分享{{ name }}</h2>
       <button
         type="button"
         class="icon-button"
@@ -65,12 +70,12 @@ async function share() {
         :size="16"
       />
     </a>
-    <p>同事打开链接并登录平台后，可直接进入这项投票。</p>
+    <p>同事打开链接并登录平台后，可直接进入这项{{ name }}。</p>
     <textarea
       ref="address"
       rows="3"
       spellcheck="false"
-      aria-label="投票链接"
+      :aria-label="name + '链接'"
       readonly
       :value="link"
       @click="address?.select()"

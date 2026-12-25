@@ -27,7 +27,21 @@
 
 ## 投票与技术文库
 
-在「投票」中可发起固定选项或开放征集。开放征集允许只发主题，员工先添加候选项，再提交整张选票。固定投票最少两项，每场最多五十项。每人提交一次，可设单选或多选上限，并可设置截止时间。统计分别显示参与人数、各选项票数和参与者选择该项的比例。
+在「百林社区 → 投票」中选择「发起投票」或「创建问卷」。每个主题有一个分享链接，可设 1 到 80 道题。员工整份提交，各题按有效回答份数单独统计。旧版单题继续保留原票数和原链接。
+
+### 题目、规则和预览
+
+- 支持单选、多选、下拉选择、五星评分、推荐度、排序、矩阵单选、单行填空、多行简答、数字和日期。选择题可随机排列、允许员工补充，或使用发起人设定的固定选项。多选可限制最少和最多选择数。每题最多 50 个候选项，排序最多 15 项，矩阵最多 20 行。
+- 单题留空题干时沿用主题。固定题至少两个选项，开放征集可留空，员工补充后再选。支持复制、移动、删除、必答和选填。显示条件引用前面选择题的某个选项，未触发的题目不提交、不计入该题分母。
+- 从文本导入时在题干前写【题型】，选项每行一条，题目之间空一行。未指定题型按单选处理。矩阵行使用“行：”开头。导入只追加题目或替换初始空题。可在发布前试填，试填不会计票。
+- 投票和问卷分别有一个按账号区分的浏览器草稿。主动保存后可在同一浏览器载入，成功发布后清除。共用设备请注意本机存储。
+- 每人一次或北京时间每天一次。开始、截止留空表示立即开始、长期开放。未开始可预览不可提交。重新提交相同选票不重复计票。开放征集的追加选项不修改已经提交的答卷。
+
+### 结果和权限
+
+发起人可查看统计，导出逐题汇总及不带账号的 CSV 答卷。投票默认提交后可见，问卷默认仅发起人可见，还可以选择实时公开或截止后公开。系统为去重和本人回显保留账号关联，填写内容可能包含员工主动提供的身份信息。管理审核可核对题目及候选项，审核权限不授予答卷导出权。
+
+多选结果占比合计可能超过 100%。排序按名次、矩阵按行展示，五星评分显示均值。推荐度用 9–10 分占比减去 0–6 分占比计算。文本、数字和日期题不公开原始回答。投票墙打开后每 10 秒刷新，后台页面暂停。
 
 已发布的投票可在卡片右上角点击「分享投票」，再点击「复制链接」发给同事。支持系统分享的浏览器也可直接选择应用。链接使用当前平台的访问地址，请从同事能够访问的平台入口分享。同事登录后直接进入该项投票，仍按自己的账号参与。分享不会授予额外权限。
 
@@ -70,9 +84,13 @@
 | 获取所选分类的公开标签 | `GET /community/tags`，必填 `channel`，可选 `q`、`page`、`pageSize` |
 | 按分类、标签、身份、关键词或本人参与情况分页 | `GET /community/posts`，支持 `channel`、`tagId`、`identity`、`scope`、`q`、`page`、`pageSize` |
 | 发帖、读取帖子 | `POST /community/posts`、`GET /community/posts/{id}` |
-| 浏览投票或博客 | `GET /community/posts?section=polls` 或 `section=blogs`，支持分页与关键词；投票可按 `pollState=all/open/closed/joined/created` 筛选 |
-| 发起投票 | `POST /community/polls`，携带操作号、主题、选项列表、`allowOptions`、`maxChoices` 及可选 ISO 截止时间 `closesAt` |
-| 补充选项、提交整张选票 | `POST /community/polls/{id}/options` 提交 `label`，`PUT /community/polls/{id}/ballot` 提交 `optionIds` 数组 |
+| 浏览投票或博客 | `GET /community/posts?section=polls` 或 `section=blogs`，支持分页与关键词；投票可按 `pollState=all/open/upcoming/closed/joined/created` 筛选 |
+| 新多题投票和问卷 | `POST /community/polls` 携带操作号、主题、说明、`formKind`、`frequency`、`visibility`、`questions`、可选 ISO 开始和截止时间，最大 256 KiB |
+| 题目与统计 | `GET /community/polls/{id}/sheet` 仅返回公开表单、本人当轮回答和按权限开放的统计 |
+| 逐题补项、整份提交 | `POST /community/polls/{id}/options` 提交 `question` 及 `label`，`PUT /community/polls/{id}/ballot` 提交 `answers`，以题目标识对应字符串数组，最大 2 MiB。非法或隐藏题整份退回 |
+| 发起人读取答卷 | `GET /community/polls/{id}/responses?after=0&until=0`，每页最多 25 份，按响应中的 next 和 until 翻页。无权读取返回 403，未公开返回 404 |
+| 旧单题投票 | `POST /community/polls`，携带操作号、主题、选项列表、`allowOptions`、`maxChoices` 及可选 ISO 截止时间 `closesAt` |
+| 旧投票补充选项、提交整张选票 | `POST /community/polls/{id}/options` 提交 `label`，`PUT /community/polls/{id}/ballot` 提交 `optionIds` 数组 |
 | 本人文章与工作稿 | `GET /community/blogs/mine?page=1`、`GET /community/blogs/{id}/draft` |
 | 保存或送审 | `PUT /community/blogs/{id}/draft`，携带 `title`、`body`、`version`、`publish`；创建时采用新 UUID 和版本 0 |
 | 评论列表、发表评论 | `GET` 或 `POST /community/posts/{id}/comments` |
@@ -86,7 +104,7 @@
 
 标签目录返回 `items`、`total`、`page`、`pageSize`、`hasNext`。每项含 `id`、`name`、`count`、`rowVersion`。读取标签时默认每页 20 项，最多 80 项。筛选帖子时传回所选标签的 UUID 作为 `tagId`。
 
-配图可用 `image` 提交图片 data URL，或用 `favoriteImageId` 选用一张本人收藏。评论提交 `body` 和 `anonymous`，也可携带 `favoriteImageId`。有图时允许 `body` 为空字符串。发帖和评论均须携带 `X-Operation-Id`，同一账号重试相同提交会取得已有记录。同一操作号用于不同内容返回 409。投票按账号限每帖一票。
+配图可用 `image` 提交图片 data URL，或用 `favoriteImageId` 选用一张本人收藏。评论提交 `body` 和 `anonymous`，也可携带 `favoriteImageId`。有图时允许 `body` 为空字符串。发帖和评论均须携带 `X-Operation-Id`，同一账号重试相同提交会取得已有记录。同一操作号用于不同内容返回 409。旧投票按账号限每帖一票，新问卷按参与规则限制。
 
 | 管理操作 | 路径与方法 |
 | --- | --- |
@@ -108,6 +126,8 @@
 热议吃瓜榜取最近 30 天热度最高的五篇公开同事圈主帖。每条公开评论 3 分，每个当前有效表态、每人一张选票各 2 分；员工显式打开详情时调用 `PUT /community/posts/{id}/view`，同一账号对同一帖按北京时间每天计 1 分。新发布的主帖可以零分入榜，同分按发帖时间从新到旧排列。V101 启用浏览统计，既有评论、表态和投票按原时间参与排名。
 
 ## 数据库与验收
+
+V124 为投票新增题目定义、开始时间及整份答卷表。新旧投票分别校验，旧选项接口不能绕过整份校验。主帖下架后停止查看、补项、提交及导出，恢复时重新检查题目与所有候选项。
 
 V99 建立投票规则和本人博客草稿表。历史投票在独立版面沿用同一主帖、选项和选票；旧客户端仍可用原单选接口。V105 增加文库专题，V106 分开社区与文库管理职责。升级时原有审核职责的允许和拒绝同步迁移，后续授权可分别调整。
 

@@ -17,10 +17,12 @@ public class CommunityFeed {
     }
 
     /** 主帖字段清单中不含工号、账号、幂等标识或请求摘要。 */
-    private static final String POST_FIELDS = "id,kind,channel,article_topic,tags,title,body,has_image,anonymous,display_name,department_name,created_at,status,max_choices,allow_options,closes_at,closed,voters";
+    private static final String POST_FIELDS = "id,kind,channel,article_topic,tags,title,body,has_image,anonymous,display_name,department_name,created_at,status,max_choices,allow_options,closes_at,closed,voters,starts_at,form_kind,question_count";
     private static final String POST_SELECT = "SELECT p.id,p.kind,p.channel,p.article_topic,p.title,p.body,p.has_image,p.anonymous,p.display_name,p.department_name,p.created_at,p.status,"
             + "r.max_choices,r.allow_options,r.closes_at,coalesce(r.closes_at<=now(),false) AS closed,"
-            + "CASE WHEN r.post_id IS NOT NULL THEN (SELECT count(DISTINCT v.user_id) FROM portal.community_vote v WHERE v.post_id=p.id) ELSE 0 END AS voters,"
+            + "r.starts_at,r.sheet->>'formKind' AS form_kind,jsonb_array_length(r.sheet->'questions') AS question_count,"
+            + "CASE WHEN r.sheet IS NOT NULL THEN (SELECT count(DISTINCT a.user_id) FROM portal.community_response a WHERE a.post_id=p.id) "
+            + "WHEN r.post_id IS NOT NULL THEN (SELECT count(DISTINCT v.user_id) FROM portal.community_vote v WHERE v.post_id=p.id) ELSE 0 END AS voters,"
             + "ARRAY(SELECT t.name FROM portal.community_post_tag pt JOIN portal.community_tag t ON t.id=pt.tag_id "
             + "WHERE pt.post_id=p.id ORDER BY pt.position) AS tags,"
             + "(SELECT count(*) FROM portal.community_content c WHERE c.parent_id=p.id AND c.status='PUBLISHED') AS comment_count";
@@ -45,10 +47,15 @@ public class CommunityFeed {
         }
         if (query.containsKey("pollState")) {
             if (!section.equals("polls")) throw ApiFault.invalid("投票筛选仅适用于投票区");
-            switch(Inputs.choice(query.get("pollState"),"open","closed","joined","created","all")) {
-                case "open" -> from += " AND (r.closes_at IS NULL OR r.closes_at>now())";
+            switch(Inputs.choice(query.get("pollState"),"open","upcoming","closed","joined","created","all")) {
+                case "upcoming" -> from += " AND r.starts_at>now()";
+                case "open" -> from += " AND (r.starts_at IS NULL OR r.starts_at<=now()) AND (r.closes_at IS NULL OR r.closes_at>now())";
                 case "closed" -> from += " AND r.closes_at<=now()";
-                case "joined" -> { from += " AND EXISTS(SELECT 1 FROM portal.community_vote v WHERE v.post_id=p.id AND v.user_id=?)"; args.add(actor.userId()); }
+                case "joined" -> {
+                    from += " AND (EXISTS(SELECT 1 FROM portal.community_vote v WHERE v.post_id=p.id AND v.user_id=?)"
+                            +" OR EXISTS(SELECT 1 FROM portal.community_response a WHERE a.post_id=p.id AND a.user_id=?))";
+                    args.add(actor.userId());args.add(actor.userId());
+                }
                 case "created" -> { from += " AND p.author_id=?"; args.add(actor.userId()); }
             }
         }

@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import {type Sheet,questionTypes} from "./pollSheet";
+/** 审核只读取已发布定义，不读取员工答卷。 */
+function reviewSheet(value:string):Sheet{return JSON.parse(value)}
 import CommunityMessageBody from './CommunityMessageBody.vue';
 import { CommunityBlogBody } from './blogMarkdown';
 import './blogEditor.css';
@@ -12,6 +15,7 @@ import { api, can, COLLECTION, dateTime, mutate, query, type Page } from "./api"
 interface ReviewItem {
   kind: 'BLOG' | 'POLL' | 'POST';
   /** 送审记录如有关联投票，可同时复核选项来源、数量和截止时间。 */
+  sheet: string|null;
   maxChoices: number|null;
   allowOptions: boolean|null;
   closesAt: string|null;
@@ -371,7 +375,15 @@ onMounted(load);
             <time>{{ dateTime(item.createdAt) }}</time>
           </div>
           <h3 v-if="item.title"><CommunityMessageBody compact :body="item.title" /></h3>
-          <p v-if="item.maxChoices" class="muted">{{ item.allowOptions?'开放征集':'固定选项' }} · {{ item.maxChoices===1?'单选':'最多选 '+item.maxChoices+' 项' }} · {{ item.closesAt?dateTime(item.closesAt)+' 截止':'长期开放' }}</p>
+          <details v-if="item.sheet">
+            <summary>{{reviewSheet(item.sheet).formKind==='SURVEY'?'调查问卷':'多题投票'}} · {{reviewSheet(item.sheet).questions.length}} 题 · {{item.closesAt?dateTime(item.closesAt)+' 截止':'长期开放'}}</summary>
+            <ol><li v-for="q in reviewSheet(item.sheet).questions" :key="q.id">
+              <strong>{{q.title}}</strong> · {{questionTypes[q.type]}} {{q.open?' · 开放征集':''}}
+              <p v-if="q.rows.length">{{q.rows.join('、')}}</p>
+              <CommunityMessageBody v-if="q.options.length" compact :body="q.options.join('、')"/>
+            </li></ol>
+          </details>
+          <p v-else-if="item.maxChoices" class="muted">{{ item.allowOptions?'开放征集':'固定选项' }} · {{ item.maxChoices===1?'单选':'最多选 '+item.maxChoices+' 项' }} · {{ item.closesAt?dateTime(item.closesAt)+' 截止':'长期开放' }}</p>
           <div v-if="item.tags?.length" class="review-tags" aria-label="帖子标签">
             <span v-for="name in item.tags" :key="name"># {{ name }}</span>
           </div>

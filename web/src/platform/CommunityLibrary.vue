@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { ref, watch } from "vue";
 import { api, query } from "./api";
+import {pollHash} from "./pollLink";
+import "./pollSheet.css";
 import CommunityPost from "./CommunityPost.vue";
 import CommunityPollEditor from "./CommunityPollEditor.vue";
 import {
@@ -10,7 +12,7 @@ import {
 
 /** 投票列表和独立投票详情共用筛选与分页。 */
 const props = defineProps<{ article: string }>();
-const tabs = [["all", "全部投票"], ["open", "进行中"], ["closed", "已截止"], ["joined", "我参与的"], ["created", "我发起的"]];
+const tabs = [["all", "全部投票"], ["open", "进行中"], ["upcoming", "未开始"], ["closed", "已截止"], ["joined", "我参与的"], ["created", "我发起的"]];
 const scope = ref("all"),
   page = ref(1),
   q = ref(""),
@@ -33,14 +35,16 @@ function browse(tab: string) {
   notice.value = "";
   revision.value++;
 }
-function edit() {
+const kind = ref<"POLL"|"SURVEY">("POLL");
+function edit(mode:"POLL"|"SURVEY") {
+  kind.value = mode;
   editing.value = true;
   error.value = "";
   notice.value = "";
 }
-function saved() {
-  browse("all");
-  notice.value = "投票已发布。";
+function saved(id:string) {
+  editing.value=false;
+  location.hash=pollHash(id);
 }
 function setSearch() {
   search.value = q.value.trim();
@@ -121,23 +125,23 @@ function update(post: ForumPost) {
       <CommunityPost
         v-if="detail"
         :post="detail"
+        detail
         in-polls
         @updated="update"
       />
       <CommunityPollEditor
         v-else-if="editing"
+        :kind="kind"
         @published="saved"
         @cancel="editing = false"
       />
       <template v-else-if="!article">
         <div class="forum-card hub-toolbar">
           <div>
-            <h2>社区投票</h2>
-            <p>发起议题、征集选项，一起投票。</p>
+            <h2>投票与问卷</h2>
+            <p>一个主题可设置多道题，提交后按题统计。</p>
           </div>
-          <button class="primary" @click="edit()">
-            发起投票
-          </button>
+          <div class="sheet-row"><button class="secondary" @click="edit('SURVEY')">创建问卷</button><button class="primary" @click="edit('POLL')">发起投票</button></div>
         </div>
         <form
           class="hub-inline"
@@ -149,7 +153,7 @@ function update(post: ForumPost) {
             type="search"
             maxlength="100"
             aria-label="搜索投票"
-            placeholder="搜索投票主题"
+            placeholder="搜索投票或问卷主题"
           /><button class="secondary">搜索</button>
         </form>
         <p v-if="notice" role="status">{{ notice }}</p>

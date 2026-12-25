@@ -1,0 +1,329 @@
+/* 投票与问卷沿用社区卡片，题目、操作和结果按内容区宽度折行。 */
+.sheet-stack,
+.sheet-question,
+.sheet-results,
+.sheet-editor label {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+.sheet-editor {
+  scroll-margin-top: 96px;
+  padding: clamp(14px, 2vw, 28px);
+}
+.sheet-import summary {
+  cursor: pointer;
+  width: fit-content;
+  color: var(--brand);
+  font-weight: 600;
+}
+.sheet-import[open] summary {
+  margin-bottom: 10px;
+}
+.sheet-editor fieldset {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  gap: 18px;
+}
+.sheet-editor label {
+  gap: 6px;
+  font-size: 14px;
+}
+.sheet-stack :is(h2, h3, h4, p) {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.sheet-stack h2 {
+  font-size: 20px;
+}
+.sheet-stack h3 {
+  font-size: 16px;
+}
+.sheet-stack h4 {
+  font-size: 16px;
+  line-height: 1.6;
+  color: var(--ink);
+  font-weight: 650;
+}
+.sheet-stack small {
+  font-size: 13px;
+  color: var(--text-secondary);
+  font-weight: 400;
+}
+.sheet-stack em {
+  font-style: normal;
+  color: var(--danger);
+}
+.sheet-row,
+.sheet-between,
+.sheet-flex,
+.sheet-editor .sheet-check-label,
+.sheet-scale {
+  display: flex;
+  gap: 9px 14px;
+  align-items: center;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.sheet-between {
+  justify-content: space-between;
+}
+.sheet-stack :is(input, textarea, select) {
+  box-sizing: border-box;
+  max-width: 100%;
+  min-width: 0;
+}
+.sheet-stack textarea {
+  resize: vertical;
+}
+.sheet-flex:not(label) > input,
+.sheet-flex:not(label) > select {
+  flex: 1 1 165px;
+}
+.platform-shell .sheet-editor .sheet-row label.sheet-check-label {
+  display: inline-flex;
+  flex-direction: row;
+  flex-wrap: nowrap;
+  align-items: center;
+  font-weight: 400;
+  gap: 7px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.sheet-editor input[type="checkbox"] {
+  accent-color: var(--brand);
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  min-height: 0;
+}
+.platform-shell .sheet-editor .sheet-check-label > input[type="number"] {
+  width: 76px;
+}
+.sheet-editor .sheet-row select {
+  width: auto;
+}
+.sheet-editor textarea {
+  font-weight: 400;
+  padding: 10px 12px;
+}
+.sheet-editor .question-title {
+  font-size: 16px;
+  font-weight: 600;
+}
+.sheet-question {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: clamp(12px, 1.65vw, 22px);
+  background: var(--surface);
+  align-items: start;
+  overflow-wrap: anywhere;
+  scroll-margin: 100px;
+}
+.sheet-editor .sheet-question {
+  background: var(--surface-muted);
+}
+.sheet-question:focus-within {
+  border-color: color-mix(in srgb, var(--brand) 60%, var(--line));
+}
+.sheet-question.has-issue {
+  border-color: var(--danger);
+}
+.sheet-number,
+.sheet-badge,
+.sheet-note {
+  color: var(--brand);
+  background: var(--brand-soft);
+  padding: 4px 9px;
+  border-radius: 6px;
+  font-size: 13px;
+}
+.sheet-number {
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.sheet-badge {
+  background: var(--surface-muted);
+  color: var(--text-secondary);
+}
+.sheet-note {
+  padding: 10px 14px;
+}
+.sheet-overview,
+.sheet-progress {
+  background: var(--surface-muted);
+  padding: 12px 16px;
+  border-radius: 10px;
+}
+.sheet-link {
+  background: var(--brand);
+  color: var(--brand-contrast);
+  text-decoration: none;
+  padding: 8px 16px;
+  border-radius: 8px;
+  font-weight: 600;
+}
+.sheet-tab,
+.sheet-scale button {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  color: var(--ink);
+  border-radius: 8px;
+  padding: 8px 14px;
+}
+.sheet-tab[aria-pressed="true"],
+.sheet-scale button[aria-pressed="true"] {
+  background: var(--brand);
+  color: var(--brand-contrast);
+  border-color: var(--brand);
+}
+.sheet-progress {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  justify-content: space-between;
+}
+.sheet-progress > .sheet-row {
+  flex: 1 1 230px;
+}
+.sheet-stack progress {
+  width: 100%;
+  height: 7px;
+  border-radius: 5px;
+  border: none;
+  overflow: hidden;
+  accent-color: var(--brand);
+}
+.sheet-stack progress::-webkit-progress-bar {
+  background: color-mix(in srgb, var(--brand) 9%, var(--surface));
+}
+.sheet-stack progress::-webkit-progress-value {
+  background: var(--brand);
+  border-radius: 8px;
+}
+.sheet-progress progress {
+  flex: 1 1 65px;
+  max-width: 340px;
+}
+.sheet-choices {
+  display: grid;
+  grid-template-columns: repeat(
+    auto-fit,
+    minmax(min(100%, max(245px, 44%)), 1fr)
+  );
+  gap: 10px;
+}
+.sheet-option {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--surface);
+  color: var(--ink);
+  text-align: left;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  font-size: 14px;
+}
+.sheet-option:hover:not(:disabled),
+.sheet-option[aria-pressed="true"] {
+  border-color: var(--brand);
+  background: var(--brand-soft);
+}
+.sheet-option[aria-pressed="true"]:disabled,
+.sheet-scale button[aria-pressed="true"]:disabled {
+  opacity: 1;
+}
+.sheet-check {
+  width: 19px;
+  height: 19px;
+  display: grid;
+  place-content: center;
+  flex: none;
+  border: 1px solid color-mix(in srgb, var(--brand) 48%, var(--line));
+  border-radius: 5px;
+  font-size: 12px;
+}
+.sheet-check.circle {
+  border-radius: 50%;
+}
+.sheet-option[aria-pressed="true"] .sheet-check {
+  background: var(--brand);
+  color: var(--brand-contrast);
+  border-color: var(--brand);
+}
+.sheet-question > .forum-text {
+  justify-self: start;
+}
+.sheet-scale {
+  gap: 7px;
+  margin-bottom: 7px;
+}
+.sheet-scale button {
+  flex: auto;
+  padding: 9px 8px;
+  min-width: 38px;
+}
+.sheet-results {
+  gap: 9px;
+}
+.sheet-results b {
+  font-variant-numeric: tabular-nums;
+  font-size: 13px;
+  color: var(--brand);
+}
+/* 投票墙只展示聚合结果，退出操作固定在页首。 */
+.sheet-wall {
+  position: fixed;
+  inset: 0;
+  background: var(--canvas);
+  z-index: 1200;
+  overflow: auto;
+  align-content: start;
+  padding: clamp(12px, 4vw, 56px) max(4vw, (100vw - 1050px)/2);
+  font-size: 17px;
+}
+.sheet-wall > .sheet-between:not(.sheet-overview) {
+  position: sticky;
+  top: 0;
+  background: var(--canvas);
+  z-index: 1;
+  padding: 9px 0;
+}
+.sheet-wall h4,
+.sheet-wall .sheet-overview strong {
+  font-size: 20px;
+}
+@media (max-width: 600px) {
+  .sheet-stack,
+  .sheet-question {
+    gap: 12px;
+  }
+  .sheet-row,
+  .sheet-between {
+    gap: 8px;
+  }
+  .sheet-overview,
+  .sheet-progress {
+    padding: 10px;
+  }
+  .sheet-editor .hub-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .sheet-editor input[type="datetime-local"] {
+    width: 100%;
+  }
+  .sheet-question h4 {
+    font-size: 15px;
+  }
+  .sheet-scale button {
+    min-width: 34px;
+    padding: 8px 5px;
+  }
+}

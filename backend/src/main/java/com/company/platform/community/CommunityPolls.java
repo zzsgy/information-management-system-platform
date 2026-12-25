@@ -20,7 +20,9 @@ public class CommunityPolls {
     /** 创建实名投票；开放征集可只写主题，固定模式须至少提供两个选项。相同操作号可重试。 */
     @Transactional
     public Map<String,Object> create(Actor actor, UUID operation, Map<String,Object> body) {
-        Inputs.only(body,"title","body","options","allowOptions","maxChoices","closesAt");
+        boolean sheet=body.containsKey("questions");
+        if(sheet) Inputs.only(body,"title","body","formKind","questions","frequency","visibility","startsAt","closesAt");
+        else Inputs.only(body,"title","body","options","allowOptions","maxChoices","closesAt");
         identity.lockActor(actor);
         String digest=Crypto.hash(Crypto.json(Sql.map("poll",body)));
         var prior=db.one("SELECT id,request_digest FROM portal.community_content WHERE author_id=? AND operation_id=?",actor.userId(),operation);
@@ -30,32 +32,43 @@ public class CommunityPolls {
         }
         String title=CommunityText.text(body.get("title"),120,"投票主题");
         String description=Objects.equals(body.getOrDefault("body",""),"") ? title : CommunityText.text(body.get("body"),3000,"说明");
-        if(!(body.get("allowOptions") instanceof Boolean open)) throw ApiFault.invalid("请选择选项来源");
+        // 新问卷复用主帖身份、重试及审核流程，不向旧单选表写入任何候选项。
+        var fields=new ArrayList<>(List.of(title,description));
+        Map<String,Object> definition=sheet?PollSheet.prepare(body,fields):null;
+        if(!sheet && !(body.get("allowOptions") instanceof Boolean)) throw ApiFault.invalid("请选择选项来源");
+        boolean open=Boolean.TRUE.equals(body.get("allowOptions"));
         int limit=Inputs.integer(body.get("maxChoices"),1,1,20);
-        if(!(body.get("options") instanceof List<?> raw) || raw.size()>50 || (!open && raw.size()<2))
+        if(!(body.getOrDefault("options",List.of()) instanceof List<?> raw) || raw.size()>50 || (!sheet && !open && raw.size()<2))
             throw ApiFault.invalid("固定投票至少需要两项，最多五十项");
         var labels=raw.stream().map(s->CommunityText.text(s,80,"选项")).toList();
-        if(labels.stream().map(CommunityPolls::key).distinct().count()!=labels.size() || (!open && limit>labels.size()))
+        if(labels.stream().map(CommunityPolls::key).distinct().count()!=labels.size() || (!sheet && !open && limit>labels.size()))
             throw ApiFault.invalid("请检查重复选项及每人可选项数");
-        var fields=new ArrayList<>(labels); fields.add(title); fields.add(description); moderation.requireAllowed(fields);
+        fields.addAll(labels); moderation.requireAllowed(fields);
         Timestamp end=null;
         if(body.get("closesAt")!=null) {
             try { end=Timestamp.from(Instant.parse(body.get("closesAt").toString())); }
             catch(RuntimeException e) {throw ApiFault.invalid("截止时间格式无效");}
             if(!end.toInstant().isAfter(Instant.now())) throw ApiFault.invalid("截止时间必须在将来");
         }
+        Timestamp start=null;
+        if(body.get("startsAt")!=null) {
+            try {start=Timestamp.from(Instant.parse(body.get("startsAt").toString()));}
+            catch(RuntimeException e) {throw ApiFault.invalid("开始时间格式无效");}
+            if(end!=null&&!start.before(end)) throw ApiFault.invalid("开始时间须早于截止时间");
+        }
         UUID id=UUID.randomUUID();
         db.update("""
                 INSERT INTO portal.community_content(id,kind,channel,author_id,anonymous,display_name,title,body,status,operation_id,request_digest)
                 SELECT ?,'POLL','TEA',id,false,name,?,?,'PUBLISHED',?,? FROM iam.user_account WHERE id=?
                 """,id,title,description,operation,digest,actor.userId());
-        db.update("INSERT INTO portal.community_poll(post_id,allow_options,max_choices,closes_at) VALUES(?,?,?,?)",id,open,limit,end);
+        db.update("INSERT INTO portal.community_poll(post_id,allow_options,max_choices,closes_at,starts_at,sheet) VALUES(?,?,?,?,?,?::jsonb)",
+                id,open,limit,end,start,definition==null?null:Crypto.json(definition));
         for(int i=0;i<labels.size();i++) insertOption(id,labels.get(i),i+1);
         return Sql.map("id",id);
     }
 
     /** 同一投票内按全半角及大小写识别重复名称，保留原文展示。 */
-    private static String key(String label) {
+    static String key(String label) {
         return java.text.Normalizer.normalize(label,java.text.Normalizer.Form.NFKC).strip().toLowerCase(Locale.ROOT);
     }
     private void insertOption(UUID post,String label,int position) {
@@ -67,7 +80,7 @@ public class CommunityPolls {
         identity.lockActor(actor);
         return db.required("""
                 SELECT r.allow_options,r.max_choices,r.closes_at FROM portal.community_content c
-                JOIN portal.community_poll r ON r.post_id=c.id WHERE c.id=? AND c.status='PUBLISHED' FOR UPDATE OF c
+                JOIN portal.community_poll r ON r.post_id=c.id WHERE c.id=? AND c.status='PUBLISHED' AND r.sheet IS NULL FOR UPDATE OF c
                 """,post);
     }
     private static void requireOpen(Map<String,Object> rule) {

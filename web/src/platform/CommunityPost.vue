@@ -4,6 +4,7 @@ import { api } from './api';
 import { portalTime } from './portal';
 import Icon from '../preview/PlatformIcon.vue';
 import CommunityDiscussion from './CommunityDiscussion.vue';
+import CommunitySheet from './CommunitySheet.vue';
 import CommunityBallot from './CommunityBallot.vue';
 import CommunityPollShare from './CommunityPollShare.vue';
 import { pollHash } from './pollLink';
@@ -12,7 +13,7 @@ import CommunityMessageBody from './CommunityMessageBody.vue';
 import { channels, forumStatuses, reactionLabels, type ForumPost } from './community';
 
 /** 当前已通过权限过滤的动态，数据由上层随筛选刷新。 */
-const props = defineProps<{ post: ForumPost; inPolls?: boolean }>();
+const props = defineProps<{ post: ForumPost; inPolls?: boolean; detail?: boolean }>();
 /** 写操作后传回最新动态，供所在列表和热议榜更新。 */
 const emit = defineEmits<{ updated: [post: ForumPost] }>();
 /** 只允许在可公开参与的帖子上发表评论、投票、表态。 */
@@ -44,8 +45,8 @@ async function participate(path: string, data: object) {
         <strong>{{ post.displayName }}</strong>
         <small>{{ post.anonymous ? '匿名马甲' : (post.departmentName || '实名动态') }}<span class="forum-dot">·</span><a v-if="!inPolls && published" :href="'#/community?post='+post.id" aria-label="打开动态详情"><time :datetime="post.createdAt">{{ portalTime(post.createdAt) }}</time></a><time v-else :datetime="post.createdAt">{{ portalTime(post.createdAt) }}</time></small>
       </div>
-      <span class="forum-topic-badge">{{ post.kind==='POLL'?'社区投票':topic?.icon+' '+topic?.name }}</span>
-      <CommunityPollShare v-if="published && post.maxChoices" :key="post.id" :id="post.id" :title="post.title" />
+      <span class="forum-topic-badge">{{ post.formKind==='SURVEY'?'问卷调查':post.kind==='POLL'?'社区投票':topic?.icon+' '+topic?.name }}</span>
+      <CommunityPollShare v-if="published && post.maxChoices" :key="post.id" :id="post.id" :title="post.title" :survey="post.formKind==='SURVEY'" />
     </header>
     <div class="forum-post-copy">
       <span v-if="!published" class="forum-status">{{ forumStatuses[post.status] }}</span>
@@ -58,8 +59,9 @@ async function participate(path: string, data: object) {
     <div v-if="post.tags?.length" class="forum-post-tags" aria-label="帖子标签">
       <span v-for="name in post.tags" :key="name"># {{ name }}</span>
     </div>
-    <CommunityBallot v-if="post.maxChoices && inPolls" :post="post" @updated="emit('updated',$event)"/>
-    <a v-else-if="post.maxChoices" class="forum-tool" :href="pollHash(post.id)"><Icon name="chart" :size="16"/>查看投票 · {{ post.voters }} 人参与</a>
+    <CommunitySheet v-if="post.formKind && inPolls && published" :key="post.id" :post="post" :detail="detail" @updated="emit('updated',$event)" />
+    <CommunityBallot v-else-if="post.maxChoices && inPolls && !post.formKind" :post="post" @updated="emit('updated',$event)"/>
+    <a v-else-if="post.maxChoices && published" class="forum-tool" :href="pollHash(post.id)"><Icon name="chart" :size="16"/>查看投票 · {{ post.voters }} 人参与</a>
     <footer v-if="published" class="forum-post-actions">
       <div class="forum-inline">
         <button v-for="r in post.reactions" :key="r.code" class="forum-react" type="button" :disabled="busy" :aria-pressed="r.selected"

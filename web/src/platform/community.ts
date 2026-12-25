@@ -28,6 +28,10 @@ export interface ForumComment {
 export interface ForumPost extends ForumComment {
   /** 历史附投票动态仍属于 POST；投票规则由同一份选票记录提供。 */
   kind: 'POST' | 'POLL' | 'BLOG';
+  /** 新投票和问卷在列表只展示摘要，旧投票不携带题库。 */
+  formKind?: 'POLL'|'SURVEY'|null;
+  questionCount?: number|null;
+  startsAt?: string|null;
   maxChoices: number | null;
   allowOptions: boolean | null;
   closesAt: string | null;

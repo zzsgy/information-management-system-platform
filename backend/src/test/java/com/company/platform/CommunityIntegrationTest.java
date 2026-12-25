@@ -659,6 +659,39 @@ class CommunityIntegrationTest {
         manage("/content/"+id+"/review","POST",Map.of("status",nextState),id,"COMMUNITY_CONTENT","REVIEW_COMMUNITY_CONTENT",version);
     }
 
+    /** 实际会话验证整份去重、权限隔离、隐藏题校验、审核撤下与恢复。 */
+    @Test void surveySubmissionAndVisibilityFollowPost() throws Exception {
+        var questions=List.of(
+                Sql.map("id","q1","type","SINGLE","title","有建议吗","options",List.of("是","否"),"required",true),
+                Sql.map("id","q2","type","LONG","title","请填写建议","ifId","q1","ifValue","是","required",true));
+        var draft=Sql.map("title","建议征集"+UUID.randomUUID(),"formKind","SURVEY","frequency","ONCE",
+                "visibility","AFTER","questions",questions);
+        String id=ok(submit("/community/polls",draft)).path("id").asString();
+        String base="/community/polls/"+id;
+        assertFalse(read(reader,base+"/sheet").has("counts"));
+        assertEquals(403,request(reader,base+"/responses","GET",null,Map.of()).statusCode());
+        var choices=Map.of("q1",List.of("是"),"q2",List.of("新增一个自习室"));
+        var body=Map.of("answers",choices);
+        for(var invalid:List.of(Map.of("q1",List.of("是")),Map.of("q1",List.of("否"),"q2",List.of("隐藏回答"))))
+            assertEquals(400,request(reader,base+"/ballot","PUT",Map.of("answers",invalid),Map.of()).statusCode());
+        assertEquals(0,read(author,base+"/sheet").path("total").asInt());
+        for(int i=0;i<2;i++) ok(request(reader,base+"/ballot","PUT",body,Map.of()));
+        assertEquals(1,read(reader,base+"/sheet").path("total").asInt());
+        assertEquals(2,read(reader,base+"/sheet").path("counts").size());
+        assertEquals(409,request(reader,base+"/ballot","PUT",Map.of("answers",Map.of("q1",List.of("否"))),Map.of()).statusCode());
+        assertFalse(read(author,base+"/sheet").toString().contains("新增一个自习室"));
+        var export=read(author,base+"/responses");
+        assertTrue(export.toString().contains("新增一个自习室"));
+        assertFalse(export.toString().contains(reader.id().toString()));
+        assertTrue(read(reader,posts+"?section=polls&pollState=joined").toString().contains(id));
+        review(id,"PUBLISHED","HIDDEN");
+        assertEquals(404,request(reader,base+"/sheet","GET",null,Map.of()).statusCode());
+        assertEquals(404,request(author,base+"/responses","GET",null,Map.of()).statusCode());
+        assertEquals(404,request(author,base+"/ballot","PUT",body,Map.of()).statusCode());
+        review(id,"HIDDEN","PUBLISHED");
+        assertEquals("新增一个自习室",read(reader,base+"/sheet").path("mine").path("q2").get(0).asString());
+    }
+
     /** 从私人收藏复制的图片独立送审；删除原件和隐藏父帖分别验证内容副本与读取边界。 */
     @Test void favoriteImagesFollowPostAndCommentModeration() throws Exception {
         String id = UUID.randomUUID().toString(), picture = "/community/emoji-favorites/images/"+id;

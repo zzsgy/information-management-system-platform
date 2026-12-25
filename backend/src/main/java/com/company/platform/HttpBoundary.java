@@ -69,7 +69,10 @@ public class HttpBoundary extends OncePerRequestFilter {
                 boolean partyBrief=method.equals("PUT") && path.matches("/api/v1/office/briefs/[0-9a-f-]{36}");
                 boolean partyMedia=method.equals("PUT") && path.equals("/api/v1/office/branch");
                 boolean partySheet=method.equals("POST") && path.matches("/api/v1/office/roster/(members|development)/import");
-                long limit=partyBrief?38L*1024*1024:partyMedia?12L*1024*1024:partySheet?6L*1024*1024:articleImport?16L*1024*1024:blogDraft?20L*1024*1024:weeklyWorkbook?com.company.platform.intake.WeeklySummaryWorkbook.MAX_BYTES:
+                // 多题问卷逐题校验，允许一份答卷容纳 80 道简答或多选题，其它社区接口不变。
+                boolean pollDefinition=method.equals("POST")&&path.equals("/api/v1/community/polls");
+                boolean wholeBallot=method.equals("PUT")&&path.matches("/api/v1/community/polls/[0-9a-f-]{36}/ballot");
+                long limit=wholeBallot?2L*1024*1024:pollDefinition?256L*1024:partyBrief?38L*1024*1024:partyMedia?12L*1024*1024:partySheet?6L*1024*1024:articleImport?16L*1024*1024:blogDraft?20L*1024*1024:weeklyWorkbook?com.company.platform.intake.WeeklySummaryWorkbook.MAX_BYTES:
                         communityImageUpload?3L*1024*1024:feedback||announcement||meetingMaterials?9L*1024*1024:employeeWorkbook||meetingWorkbook?6L*1024*1024:minutes?16L*1024*1024:part?8L*1024*1024:meetingReply?1024L*1024:importBatch?512L*1024:65536;
                 if (request.getContentLengthLong()>limit || (request.getContentLengthLong()<0 && request.getHeader("Transfer-Encoding")!=null)) throw ApiFault.invalid("请求正文超过该接口上限");
             }
