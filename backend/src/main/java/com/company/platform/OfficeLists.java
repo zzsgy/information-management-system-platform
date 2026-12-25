@@ -38,13 +38,33 @@ public class OfficeLists {
             case "trips" -> new Listing("""
                     t.id,u.name AS applicant,t.applicant_id=q.viewer AS mine,t.destination,t.purpose,t.passengers,
                     t.starts_at,t.ends_at,t.state,v.plate,t.driver,t.reason,t.returned_at,t.version,
-                    t.rider,t.department,t.departed_at,t.out_km,t.in_km,t.distance,t.car_check,t.clean_check,t.check_note
+                    t.rider,t.department,t.departed_at,t.out_km,t.in_km,t.distance,t.car_check,t.clean_check,t.check_note,
+                    s.stage,t.direct,t.dispatch_note,t.arrived_at,t.checked_at,access.handler,
+                    t.departed_at IS NOT NULL AND t.arrived_at IS NULL AND t.state='DISPATCHED' AND t.ends_at<now() AS overdue,
+                    CASE WHEN s.stage='DEPART' THEN meter.km END AS previous_km,
+                    CASE WHEN access.detail THEN t.parking END AS parking,
+                    CASE WHEN access.detail THEN t.return_check END AS return_check,
+                    CASE WHEN access.detail THEN t.differences END AS differences,
+                    CASE WHEN access.detail THEN t.difference_note END AS difference_note,
+                    access.detail
                     """, """
                     portal.office_trip t JOIN iam.user_account u ON u.id=t.applicant_id
+                    JOIN portal.trip_stage s ON s.id=t.id
                     LEFT JOIN portal.office_vehicle v ON v.id=t.vehicle_id
-                    WHERE (q.manager OR t.applicant_id=q.viewer) AND (q.category='' OR q.category=t.state OR (q.category='TRAVEL' AND t.vehicle_id IS NOT NULL))
-                      AND strpos(lower(concat_ws(' ',t.destination,t.purpose,v.plate,t.rider,t.department,t.driver)),q.kw)>0
-                    """, "t.created_at DESC,t.id", Set.of("PENDING","DISPATCHED","RETURNED","REJECTED","CANCELLED","TRAVEL"));
+                    LEFT JOIN portal.vehicle_meter meter ON meter.id=v.id
+                    CROSS JOIN LATERAL (
+                        SELECT h.id IS NOT NULL AS handler, q.manager OR t.driver_id=q.viewer OR
+                           EXISTS(SELECT 1 FROM portal.vehicle_staff a WHERE a.user_id=q.viewer
+                                  AND a.duty IN ('ADMIN','SUPERVISOR')) AS detail
+                        FROM (SELECT 1) x LEFT JOIN portal.trip_handler h ON h.id=t.id AND h.user_id=q.viewer
+                    ) access
+                    WHERE (access.detail OR access.handler OR t.applicant_id=q.viewer OR t.dept_by=q.viewer
+                       OR t.admin_by=q.viewer OR t.dispatched_by=q.viewer)
+                      AND (q.category='' OR q.category=s.stage OR q.category=t.state OR
+                        (q.category='TODO' AND access.handler) OR (q.category='TRAVEL' AND t.vehicle_id IS NOT NULL))
+                      AND (t.id::text=q.kw OR strpos(lower(concat_ws(' ',t.destination,t.purpose,v.plate,t.rider,t.department,t.driver)),q.kw)>0)
+                    """, "t.changed_at DESC,t.id", Set.of("TODO","DEPT","ADMIN","DISPATCH","ASSIGN","METER","DEPART","RETURN","CHECK",
+                    "PENDING","DISPATCHED","RETURNED","REJECTED","CANCELLED","TRAVEL"));
             case "events" -> new Listing(EVENTS + (manage ? """
                     ,ARRAY(SELECT u.name FROM portal.party_attendance a JOIN iam.user_account u ON u.id=a.user_id
                             WHERE a.event_id=e.id ORDER BY a.signed_at,u.id) AS attendees
@@ -106,7 +126,7 @@ public class OfficeLists {
         var items = rows.stream().map(row -> Sql.view(row,String.join(",",row.keySet()))).toList();
         if (!items.isEmpty() && (section.equals("development") || section.equals("members")))
             history(items,actor,section.equals("members"));
-        if (section.equals("trips") && manage && !items.isEmpty()) tripCosts(items);
+        if (section.equals("trips") && !items.isEmpty()) tripDetails(items);
         var result = Sql.map("items",items,"page",page,"pageSize",SIZE,"total",total,"hasNext",page*SIZE<total);
         if (section.equals("development") || section.equals("members")) {
             // 名册始终先脱敏，完整字段仅由管理编辑接口按单人返回。
@@ -116,18 +136,27 @@ public class OfficeLists {
         return result;
     }
 
-    /** 只为车辆管理人员汇总当前页各车次的随车支出，员工申请列表不返回费用。 */
-    private void tripCosts(List<Map<String,Object>> items) {
-        Map<Object,List<Map<String,Object>>> costs=new HashMap<>();
+    /** 仅授权过的本页申请查询办理轨迹。司机、主管、行政经理及台账管理者可看逐笔随车费用。 */
+    private void tripDetails(List<Map<String,Object>> items) {
+        Map<Object,List<Map<String,Object>>> costs=new HashMap<>(),history=new HashMap<>();
         for(var item:items) {
-            List<Map<String,Object>> groups=new ArrayList<>();
-            costs.put(item.get("id"),groups);
-            item.put("costs",groups);
+            Object id=item.get("id");
+            if(Boolean.TRUE.equals(item.remove("detail"))) {
+                costs.put(id,new ArrayList<>());
+                item.put("costs",costs.get(id));
+            }
+            history.put(id,new ArrayList<>());
+            item.put("events",history.get(id));
         }
+        String events=String.join(",",Collections.nCopies(history.size(),"?"));
+        for(var row:db.rows("SELECT e.trip_id,e.action,u.name,e.created_at FROM portal.trip_event e JOIN iam.user_account u ON u.id=e.actor_id "+
+                "WHERE trip_id IN ("+events+") ORDER BY e.version",history.keySet().toArray()))
+            history.get(row.get("trip_id")).add(Sql.view(row,"action,name,created_at"));
+        if(costs.isEmpty()) return;
         String slots=String.join(",",Collections.nCopies(costs.size(),"?"));
-        for(var row:db.rows("SELECT trip_id,item,sum(amount) AS amount FROM portal.office_expense "+
-                "WHERE trip_id IN ("+slots+") GROUP BY trip_id,item ORDER BY item",costs.keySet().toArray()))
-            costs.get(row.get("trip_id")).add(Sql.view(row,"item,amount"));
+        for(var row:db.rows("SELECT trip_id,id,item,amount,note FROM portal.office_expense "+
+                "WHERE trip_id IN ("+slots+") ORDER BY updated_at,id",costs.keySet().toArray()))
+            costs.get(row.get("trip_id")).add(Sql.view(row,"id,item,amount,note"));
     }
 
     /** 仅按本页已授权档案编号批量读取历程，不接受外部传入任意人员编号。 */

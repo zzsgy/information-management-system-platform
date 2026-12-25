@@ -15,6 +15,8 @@ const props = defineProps<{
   categories?: Record<string, string>;
   filters?: Record<string, string>;
   preset?: string;
+  /** 从消息直达单条记录时使用固定查询条件，退出后恢复正常列表。 */
+  focusId?: string;
 }>();
 /** 暂存搜索词，回车或点击查询后才替换当前分页条件。 */
 const keyword = ref(""),
@@ -36,7 +38,7 @@ async function load(page = 1) {
         "?" +
         query({
           page,
-          keyword: applied,
+          keyword: props.focusId || applied,
           filter: props.preset || filter.value,
           category: category.value || undefined,
         }),
@@ -58,7 +60,9 @@ function reset() {
   records.value = undefined;
   void load();
 }
-watch([() => props.path, () => props.preset], reset, { immediate: true });
+watch([() => props.path, () => props.preset, () => props.focusId], reset, {
+  immediate: true,
+});
 defineExpose({ reset, refresh: () => load(records.value?.page) });
 </script>
 
@@ -93,6 +97,7 @@ defineExpose({ reset, refresh: () => load(records.value?.page) });
         </button>
       </div>
       <form
+        v-if="!focusId"
         class="office-tools"
         role="search"
         @submit.prevent="

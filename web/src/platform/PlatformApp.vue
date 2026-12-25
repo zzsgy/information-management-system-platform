@@ -549,7 +549,7 @@ onUnmounted(() => {
           :mode="allowedRoute === 'production/admin' ? 'admin' : 'employee'" />
         <PortalSearchResults v-else-if="allowedRoute === 'search'" />
         <ExpenseDesk v-else-if="allowedRoute === 'expenses'" />
-        <VehicleDesk v-else-if="allowedRoute === 'vehicles'" />
+        <VehicleDesk v-else-if="allowedRoute === 'vehicles'" :key="route" />
         <PartyEvents v-else-if="allowedRoute === 'party-events'" />
         <PartyBranch v-else-if="allowedRoute === 'party-branch'" />
         <PartyDevelopment v-else-if="allowedRoute === 'party-development' || allowedRoute === 'party-members'"

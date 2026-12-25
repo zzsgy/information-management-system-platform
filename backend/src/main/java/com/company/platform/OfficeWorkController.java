@@ -25,7 +25,7 @@ public class OfficeWorkController {
         return ApiController.envelope("OK","查询成功",data,ApiController.requestId(request));
     }
 
-    /** UUID 标识单据。除本人申请、取消、签到外要求本项管理权；越权 403、不可见 404、版本或状态冲突 409。 */
+    /** UUID 标识单据。行程按当前节点验权，其他业务除签到外要求本项管理权；越权 403、不可见 404、版本或状态冲突 409。 */
     @PutMapping({"/{section:vehicles|trips|development|events|briefs}/{id}", "/{section:vehicles|trips|development|events|briefs}/{id}/{action}"})
     public Object save(@PathVariable String section, @PathVariable UUID id,
                        @PathVariable(required=false) String action, @RequestBody Map<String,Object> body,

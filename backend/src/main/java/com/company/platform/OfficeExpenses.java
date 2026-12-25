@@ -13,7 +13,7 @@ import java.util.*;
 public class OfficeExpenses {
     /** 分类由平台统一维护，车辆细项可单独筛选。 */
     private static final String[] CATEGORIES={"车辆费用","接待费用","酒店","租房","水电","广告","礼品","福利","其他"};
-    private static final String[] ITEMS={"加油","充电","过路费","停车费","保养","维修","保险","其他车费"};
+    static final String[] ITEMS={"加油","充电","过路费","停车费","保养","维修","保险","其他车费"};
     private final Sql db;
     private final IdentityService identity;
     private final Audit audit;
@@ -154,7 +154,9 @@ public class OfficeExpenses {
         }
         if(trip!=null){
             if(!edit && !car) throw ApiFault.denied();
-            db.required("SELECT id FROM portal.office_trip WHERE id=? AND vehicle_id=? AND departed_at IS NOT NULL",trip,vid);
+            // 复核期间更正费用会使旧的核对表失效，防止主管按过期明细收车。
+            db.required("SELECT id FROM portal.office_trip WHERE id=? AND vehicle_id=? AND departed_at IS NOT NULL FOR UPDATE",trip,vid);
+            db.update("UPDATE portal.office_trip SET version=version+1 WHERE id=? AND arrived_at IS NOT NULL AND state='DISPATCHED'",trip);
         }
         if(!edit) {
             if(db.update("""

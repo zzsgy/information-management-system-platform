@@ -16,6 +16,21 @@ class OfficeTravelTest {
         assertThrows(ApiFault.class,()->OfficeService.decimal("0.22",1,"公里数"));
     }
 
+    /** 偏差可多选停车位置和本次费用；禁止引用他单流水，未填原因不得结单。 */
+    @Test void verifyTripDifferences() {
+        String charge=UUID.randomUUID().toString();
+        var fields=List.of("parking","time",charge);
+        var body=Sql.map("review","DIFFERENT","differences",fields,"differenceNote","车位不符");
+        assertEquals(fields,VehicleFlow.differences(body,Set.of(charge)));
+        assertThrows(ApiFault.class,()->VehicleFlow.differences(body,Set.of()));
+        body.put("differenceNote"," ");
+        assertThrows(ApiFault.class,()->VehicleFlow.differences(body,Set.of(charge)));
+        body.put("review","OK");
+        assertThrows(ApiFault.class,()->VehicleFlow.differences(body,Set.of(charge)));
+        body.put("differences",List.of());
+        assertTrue(VehicleFlow.differences(body,Set.of()).isEmpty());
+    }
+
     /** 保留首尾空白和表情，否则图片会错位。纯盖章文件允许空文本。 */
     @Test void bodyOffsets() {
         String content="  第一段\n🌱第二段  ";

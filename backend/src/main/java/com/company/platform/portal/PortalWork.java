@@ -94,6 +94,13 @@ public class PortalWork {
     @Transactional
     public Map<String,Object> readMessage(Actor actor,UUID id){
         identity.lockActor(actor);
+        if(vehicleAccess(actor)) {
+            var vehicle=db.one("""
+                UPDATE portal.trip_notice SET read_at=coalesce(read_at,now())
+                WHERE id=? AND user_id=? AND retired_at IS NULL RETURNING trip_id
+                """,id,actor.userId());
+            if(vehicle!=null) return Sql.map("entry","#/vehicles?trip="+vehicle.get("trip_id"));
+        }
         var reply=db.one("SELECT r.feedback_id FROM portal.feedback_reply r JOIN portal.feedback f ON f.id=r.feedback_id WHERE r.id=? AND f.applicant_id=? FOR UPDATE OF r",id,actor.userId());
         if(reply!=null){db.update("UPDATE portal.feedback_reply SET read_at=COALESCE(read_at,CURRENT_TIMESTAMP) WHERE id=?",id);return Sql.map("entry","#/feedback?id="+reply.get("feedback_id"));}
         if(actor.actions().contains("PLATFORM.PRODUCTION_VIEW")){
@@ -196,6 +203,10 @@ public class PortalWork {
         long unread=db.count("SELECT count(*) FROM ("+messages+") n WHERE n.state='UNREAD'",args.toArray());
         return Sql.map("todoSummary",counts,"unreadCount",unread);
     }
+    /** 当前会话须仍有车辆入口权限，模块内岗位不能替代平台授权。 */
+    private static boolean vehicleAccess(Actor actor) {
+        return actor.actions().contains("PLATFORM.VEHICLE_USE") || actor.actions().contains("PLATFORM.VEHICLE_MANAGE");
+    }
     /** 固定SQL分支只接收服务端权限和绑定标识，不接收客户端表名或表达式。 */
     private String taskSources(Actor actor,List<Object> args){
         List<String> parts=new ArrayList<>();parts.add("SELECT NULL::uuid AS id,''::text AS title,''::text AS category,NULL::timestamptz AS due_at,''::text AS entry WHERE false");
@@ -274,6 +285,17 @@ public class PortalWork {
                   CASE WHEN creator_id=assignee_id THEN 'PERSONAL' ELSE 'ASSIGNED' END,state,created_at,completed_at
                 FROM portal.employee_todo WHERE state<>'DELETED' AND (creator_id=? OR assignee_id=?)
                 """;
+        // 本人待办随业务节点变更，其他同岗人员办理后自动消失，重新校验当前任职。
+        if(vehicleAccess(actor)) {
+            employeeTasks+="""
+                UNION ALL SELECT n.id,n.content,CASE WHEN n.kind IN ('ADMIN','DEPT') THEN 'APPROVAL' ELSE 'HANDLING' END,
+                  t.ends_at,'#/vehicles?trip='||t.id,'SYSTEM',n.kind,n.created_at,NULL::timestamptz
+                FROM portal.trip_notice n JOIN portal.office_trip t ON t.id=n.trip_id
+                JOIN portal.trip_handler h ON h.id=t.id AND h.user_id=n.user_id AND h.stage=n.kind
+                WHERE n.user_id=? AND n.is_task AND n.retired_at IS NULL
+                """;
+            args.add(actor.userId());
+        }
         // 每人每场会议复用受邀关系 ID，阶段变化时只更新这一条待办的状态。
         args.addAll(List.of(actor.userId(),actor.userId(),actor.userId(),actor.userId()));
         args.add(actor.userId()); // 离职归还跟进只显示给各自的收件人。
@@ -359,6 +381,13 @@ public class PortalWork {
     /** 反馈答复不依赖档案入口；档案来源在权限撤销后从联合收件箱实时消失。 */
     private String messageSources(Actor actor,List<Object> args){
         String sql="SELECT r.id,'FEEDBACK_REPLY'::text AS source_kind,r.feedback_id AS source_id,'FEEDBACK_REPLIED'::text AS kind,CASE WHEN r.read_at IS NULL THEN 'UNREAD' ELSE 'READ' END AS state,r.created_at,NULL::text AS content FROM portal.feedback_reply r JOIN portal.feedback f ON f.id=r.feedback_id WHERE f.applicant_id=?";args.add(actor.userId());
+        if(vehicleAccess(actor)){
+            sql+="""
+                 UNION ALL SELECT id,'VEHICLE',trip_id,kind,CASE WHEN read_at IS NULL THEN 'UNREAD' ELSE 'READ' END,
+                   created_at,content FROM portal.trip_notice WHERE user_id=? AND retired_at IS NULL
+                """;
+            args.add(actor.userId());
+        }
         sql += """
                  UNION ALL SELECT id,'MEETING',COALESCE(item_id,meeting_id),kind,
                  CASE WHEN read_at IS NULL THEN 'UNREAD' ELSE 'READ' END,created_at,content

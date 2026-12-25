@@ -38,30 +38,36 @@ public class OfficeOptions {
                 ApiController.requestId(request));
     }
 
-    /** 车辆使用者只看状态，无任何行程个人信息。管理员指定待派申请时，核对时段和座位。 */
+    /** 车辆使用者只看状态，无任何行程个人信息。获权调度人员指定待派申请时核对时段和座位。 */
     @GetMapping("/fleet")
     public Object fleet(@RequestParam(required=false) UUID trip,HttpServletRequest request) {
-        boolean manager=OfficeArea.VEHICLE.access(OfficeWorkController.actor(request));
-        if(trip!=null && !manager) throw ApiFault.denied();
+        Actor actor=OfficeWorkController.actor(request);
+        OfficeArea.VEHICLE.access(actor);
+        // 无派车职责只可查看状态，不提供车表读数或他人的计划冲突信息。
+        boolean dispatch=db.count("SELECT count(*) FROM portal.vehicle_staff WHERE user_id=? AND duty IN ('ADMIN','SUPERVISOR','DISPATCHER')",actor.userId())>0;
+        if(trip!=null && db.count("SELECT count(*) FROM portal.trip_handler WHERE id=? AND stage='DISPATCH' AND user_id=?",trip,actor.userId())==0)
+            throw ApiFault.denied();
         if(trip!=null) db.required("SELECT id FROM portal.office_trip WHERE id=? AND state='PENDING'",trip);
         var rows=db.rows("""
-            SELECT v.plate,v.model,v.seats,
+            SELECT v.plate,v.model,v.seats,CASE WHEN ? THEN m.km END AS "previousKm",
               CASE WHEN v.state<>'ACTIVE' THEN v.state
-                   WHEN busy.overdue THEN 'OVERDUE' WHEN busy.driving THEN 'OUT'
+                   WHEN busy.overdue THEN 'OVERDUE' WHEN busy.review THEN 'REVIEW' WHEN busy.driving THEN 'OUT'
                    WHEN busy.occupied THEN 'BUSY' WHEN busy.reserved THEN 'BOOKED' ELSE 'ACTIVE' END AS status,
               CASE WHEN plan.id IS NULL THEN NULL WHEN v.state<>'ACTIVE' THEN '不可调度'
                    WHEN plan.ends_at<=now() THEN '申请已过期'
                    WHEN plan.passengers>=v.seats THEN '座位不足'
                    WHEN busy.overdue THEN '逾期未归' WHEN busy.conflict THEN '时段冲突' END AS reason
             FROM portal.office_vehicle v
+            JOIN portal.vehicle_meter m ON m.id=v.id
             LEFT JOIN portal.office_trip plan ON plan.id=? AND plan.state='PENDING'
             LEFT JOIN LATERAL (
-              SELECT bool_or(t.ends_at<=now()) AS overdue,bool_or(t.departed_at IS NOT NULL) AS driving,
+              SELECT bool_or(t.ends_at<now() AND t.departed_at IS NOT NULL AND t.arrived_at IS NULL) AS overdue,
+                     bool_or(t.arrived_at IS NOT NULL) AS review,bool_or(t.departed_at IS NOT NULL) AS driving,
                      bool_or(t.starts_at<=now()) AS occupied,bool_or(t.starts_at>now()) AS reserved,
-                     bool_or(least(t.starts_at,t.departed_at)<plan.ends_at AND t.ends_at>plan.starts_at) AS conflict
+                     bool_or(t.ends_at<=now() OR (least(t.starts_at,t.departed_at)<plan.ends_at AND t.ends_at>plan.starts_at)) AS conflict
               FROM portal.office_trip t WHERE t.vehicle_id=v.id AND t.state='DISPATCHED'
             ) busy ON true ORDER BY v.plate
-            """,trip);
+            """,dispatch,trip);
         return ApiController.envelope("OK","读取成功",rows,ApiController.requestId(request));
     }
 }
