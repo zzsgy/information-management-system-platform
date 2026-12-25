@@ -35,9 +35,8 @@ function browse(tab: string) {
   notice.value = "";
   revision.value++;
 }
-const kind = ref<"POLL"|"SURVEY">("POLL");
-function edit(mode:"POLL"|"SURVEY") {
-  kind.value = mode;
+/** 单入口发起问卷调查，历史投票继续由原详情组件处理。 */
+function edit() {
   editing.value = true;
   error.value = "";
   notice.value = "";
@@ -131,7 +130,6 @@ function update(post: ForumPost) {
       />
       <CommunityPollEditor
         v-else-if="editing"
-        :kind="kind"
         @published="saved"
         @cancel="editing = false"
       />
@@ -141,7 +139,7 @@ function update(post: ForumPost) {
             <h2>投票与问卷</h2>
             <p>一个主题可设置多道题，提交后按题统计。</p>
           </div>
-          <div class="sheet-row"><button class="secondary" @click="edit('SURVEY')">创建问卷</button><button class="primary" @click="edit('POLL')">发起投票</button></div>
+          <button class="primary" @click="edit">发起问卷调查</button>
         </div>
         <form
           class="hub-inline"

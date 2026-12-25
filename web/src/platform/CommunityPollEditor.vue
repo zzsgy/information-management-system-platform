@@ -14,12 +14,8 @@ import {
   visibilityNames,
 } from "./pollSheet";
 
-/** 投票和调查共享出题器。发布后跳转到原生投票链接，预览不保存答案。 */
-const props = defineProps<{ kind: Sheet["formKind"] }>();
+/** 合并入口后使用问卷类型发布，原有分享地址和整份提交接口保持不变。 */
 const emit = defineEmits<{ published: [id: string]; cancel: [] }>();
-const survey = props.kind === "SURVEY";
-const name = survey ? "问卷" : "投票";
-const key = "ims-sheet-draft-" + profile.value?.user.id + "-" + props.kind;
 type Draft = Question & { raw: string; rowText: string };
 /** 每题可自由调整位置，条件引用稳定标识。 */
 function make(type: Question["type"]): Draft {
@@ -46,7 +42,7 @@ const doc = ref({
   start: "",
   end: "",
   frequency: "ONCE" as Sheet["frequency"],
-  visibility: (survey ? "OWNER" : "AFTER") as Sheet["visibility"],
+  visibility: "OWNER" as Sheet["visibility"],
   list: [make("SINGLE")],
 });
 const busy = ref(false),
@@ -56,25 +52,55 @@ const busy = ref(false),
   root = ref<HTMLElement>(),
   insertType = ref<Question["type"]>("SINGLE");
 let retry: { json: string; id: string } | undefined;
-/** 本机草稿只在主动保存时写入，按当前账号和表单类型区分。 */
-const saved = ref(false);
+/** 新草稿单独存放。旧投票和问卷草稿按账号读取，载入后沿用其参与设置。 */
+const prefix = "ims-sheet-draft-" + profile.value?.user.id + "-";
+const slotNames = {
+  FORM: "当前草稿",
+  SURVEY: "原问卷草稿",
+  POLL: "原投票草稿",
+};
+type Slot = keyof typeof slotNames;
+const available = ref<Slot[]>([]);
+let active: Slot = "FORM";
+let savedSnapshot: string | null = null;
 try {
-  saved.value = !!localStorage.getItem(key);
+  available.value = (Object.keys(slotNames) as Slot[]).filter((slot) =>
+    localStorage.getItem(prefix + slot),
+  );
 } catch {
-  /* 浏览器可禁止本地保存。 */
+  /* 浏览器可禁止本地存储，仍可直接发布。 */
 }
-function draft(read: boolean) {
+/** 只操作选定的一份草稿，不覆盖另一种原有草稿。 */
+function loadDraft(slot: Slot) {
   try {
-    if (read) {
-      doc.value = JSON.parse(localStorage.getItem(key)!);
-      note.value = "已载入上次保存的草稿。";
-    } else {
-      localStorage.setItem(key, JSON.stringify(doc.value));
-      saved.value = true;
-      note.value = "草稿已保存在当前浏览器。";
-    }
+    const raw = localStorage.getItem(prefix + slot);
+    if (!raw) throw new Error();
+    const value = JSON.parse(raw);
+    if (!Array.isArray(value?.list) || !value.list.length) throw new Error();
+    doc.value = value;
+    active = slot;
+    savedSnapshot = raw;
+    error.value = "";
+    note.value = "已载入" + slotNames[slot] + "。";
   } catch {
-    error.value = "当前浏览器无法读写草稿。";
+    error.value = "无法载入这份草稿，请检查当前浏览器中的草稿。";
+  }
+}
+/** 单次载入后恢复占位项，可重复选择同一草稿。 */
+function selectDraft(event: Event) {
+  const select = event.target as HTMLSelectElement;
+  loadDraft(select.value as Slot);
+  select.value = "";
+}
+function saveDraft() {
+  try {
+    const raw = JSON.stringify(doc.value);
+    localStorage.setItem(prefix + active, raw);
+    savedSnapshot = raw;
+    if (!available.value.includes(active)) available.value.push(active);
+    note.value = "草稿已保存在当前浏览器。";
+  } catch {
+    error.value = "当前浏览器无法保存草稿。";
   }
 }
 /** 只替换初始空白题，已有题目整批保留。 */
@@ -142,7 +168,7 @@ const questions = computed<Question[]>(() =>
 );
 /** 发布和试填共用基本检查，正式写入由服务端重新判定。 */
 function validate() {
-  if (!doc.value.title.trim()) return "请填写" + name + "主题。";
+  if (!doc.value.title.trim()) return "请填写问卷主题。";
   for (const [i, q] of questions.value.entries()) {
     const prefix = "第 " + (i + 1) + " 题";
     if (!q.title) return prefix + "缺少题目。";
@@ -188,7 +214,7 @@ async function submit(test: boolean) {
   if (error.value) return;
   const d = doc.value;
   const sheet: Sheet = {
-    formKind: props.kind,
+    formKind: "SURVEY",
     visibility: d.visibility,
     frequency: d.frequency,
     questions: questions.value,
@@ -234,7 +260,10 @@ async function submit(test: boolean) {
       body: json,
     });
     try {
-      localStorage.removeItem(key);
+      // 新建后直接发布不清除未载入的草稿，也保留其他标签页的新版本。
+      const key = prefix + active;
+      if (savedSnapshot && localStorage.getItem(key) === savedSnapshot)
+        localStorage.removeItem(key);
     } catch {
       /* 正式提交已完成，不因本地存储不可用而重试。 */
     }
@@ -261,30 +290,71 @@ async function submit(test: boolean) {
     </template>
     <fieldset v-else class="sheet-stack" :disabled="busy">
       <div class="sheet-between">
-        <h2>{{ survey ? "创建问卷" : "发起投票" }}</h2>
+        <h2>发起问卷调查</h2>
         <div class="sheet-row">
           <button class="forum-text" @click="emit('cancel')">取消</button>
-          <button v-if="saved" class="forum-text" @click="draft(true)">
+          <button
+            v-if="available.length === 1"
+            class="forum-text"
+            @click="loadDraft(available[0])"
+          >
             载入草稿
           </button>
-          <button class="secondary" @click="draft(false)">保存草稿</button>
+          <select
+            v-else-if="available.length > 1"
+            aria-label="载入草稿"
+            @change="selectDraft"
+          >
+            <option value="" disabled selected>载入草稿</option>
+            <option v-for="slot in available" :key="slot" :value="slot">
+              {{ slotNames[slot] }}
+            </option>
+          </select>
+          <button class="secondary" @click="saveDraft">保存草稿</button>
         </div>
       </div>
       <small v-if="note" role="status">{{ note }}</small>
-      <label
-        >{{ name }}主题<input
-          v-model="doc.title"
-          maxlength="120"
-          :placeholder="survey ? '例如：员工满意度调查' : '例如：年会奖品调查'"
-      /></label>
-      <label
-        >补充说明（选填）<textarea
-          v-model="doc.body"
-          maxlength="3000"
-          rows="2"
-          placeholder="说明目的和参与方式"
-        />
-      </label>
+      <div class="sheet-stack sheet-basics">
+        <label
+          >问卷主题<input
+            v-model="doc.title"
+            maxlength="120"
+            placeholder="例如：年会奖品调查"
+        /></label>
+        <label
+          >补充说明（选填）<textarea
+            v-model="doc.body"
+            maxlength="3000"
+            rows="2"
+            placeholder="说明目的和参与方式"
+          />
+        </label>
+        <h3>参与设置</h3>
+        <div class="sheet-settings">
+          <label
+            >开始时间（北京）<input type="datetime-local" v-model="doc.start"
+          /></label>
+          <label
+            >截止时间（北京）<input type="datetime-local" v-model="doc.end"
+          /></label>
+          <label
+            >参与次数<select v-model="doc.frequency">
+              <option value="ONCE">每人一次</option>
+              <option value="DAILY">每天一次</option>
+            </select></label
+          >
+          <label
+            >统计结果<select v-model="doc.visibility">
+              <option v-for="(label, t) in visibilityNames" :key="t" :value="t">
+                {{ label }}
+              </option>
+            </select></label
+          >
+        </div>
+        <small
+          >时间留空表示立即开始、长期开放。发起人可导出不含账号的答卷，其他人仅按设置查看汇总。</small
+        >
+      </div>
       <div class="sheet-between">
         <h3>
           题目设计 <small>共 {{ doc.list.length }} 题</small>
@@ -429,36 +499,11 @@ async function submit(test: boolean) {
           ＋ 添加题目
         </button>
       </div>
-      <h3>参与设置</h3>
-      <div class="hub-fields">
-        <label
-          >开始时间（北京）<input type="datetime-local" v-model="doc.start"
-        /></label>
-        <label
-          >截止时间（北京）<input type="datetime-local" v-model="doc.end"
-        /></label>
-        <label
-          >参与次数<select v-model="doc.frequency">
-            <option value="ONCE">每人一次</option>
-            <option value="DAILY">每天一次</option>
-          </select></label
-        >
-        <label
-          >统计结果<select v-model="doc.visibility">
-            <option v-for="(label, t) in visibilityNames" :key="t" :value="t">
-              {{ label }}
-            </option>
-          </select></label
-        >
-      </div>
-      <small
-        >时间留空表示立即开始、长期开放。发起人可导出不含账号的答卷，其他人仅按设置查看汇总。</small
-      >
       <p v-if="error" class="form-error" role="alert">{{ error }}</p>
       <div class="hub-actions">
         <button class="secondary" @click="submit(true)">预览试填</button
         ><button class="primary" @click="submit(false)">
-          {{ busy ? "正在发布…" : "发布" + name }}
+          {{ busy ? "正在发布…" : "发布问卷" }}
         </button>
       </div>
     </fieldset>

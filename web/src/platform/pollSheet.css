@@ -12,6 +12,33 @@
   scroll-margin-top: 96px;
   padding: clamp(14px, 2vw, 28px);
 }
+/* 先填写主题、说明和参与规则，再进入题目设计。按编辑区可用宽度成对换行。 */
+.sheet-basics {
+  container-type: inline-size;
+  padding-bottom: 18px;
+  border-bottom: 1px solid var(--line);
+}
+.sheet-basics h3 {
+  margin-top: 4px;
+}
+.sheet-settings {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1.25fr)) minmax(0, 0.8fr) minmax(
+      0,
+      1fr
+    );
+  gap: 14px;
+}
+@container (max-width: 800px) {
+  .sheet-settings {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@container (max-width: 475px) {
+  .sheet-settings {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
 .sheet-import summary {
   cursor: pointer;
   width: fit-content;
