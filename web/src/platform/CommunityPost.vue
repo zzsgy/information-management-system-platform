@@ -5,6 +5,8 @@ import { portalTime } from './portal';
 import Icon from '../preview/PlatformIcon.vue';
 import CommunityDiscussion from './CommunityDiscussion.vue';
 import CommunityBallot from './CommunityBallot.vue';
+import CommunityPollShare from './CommunityPollShare.vue';
+import { pollHash } from './pollLink';
 import CommunityAnimatedEmoji from './CommunityAnimatedEmoji.vue';
 import CommunityMessageBody from './CommunityMessageBody.vue';
 import { channels, forumStatuses, reactionLabels, type ForumPost } from './community';
@@ -43,6 +45,7 @@ async function participate(path: string, data: object) {
         <small>{{ post.anonymous ? '匿名马甲' : (post.departmentName || '实名动态') }}<span class="forum-dot">·</span><a v-if="!inPolls && published" :href="'#/community?post='+post.id" aria-label="打开动态详情"><time :datetime="post.createdAt">{{ portalTime(post.createdAt) }}</time></a><time v-else :datetime="post.createdAt">{{ portalTime(post.createdAt) }}</time></small>
       </div>
       <span class="forum-topic-badge">{{ post.kind==='POLL'?'社区投票':topic?.icon+' '+topic?.name }}</span>
+      <CommunityPollShare v-if="published && post.maxChoices" :key="post.id" :id="post.id" :title="post.title" />
     </header>
     <div class="forum-post-copy">
       <span v-if="!published" class="forum-status">{{ forumStatuses[post.status] }}</span>
@@ -56,7 +59,7 @@ async function participate(path: string, data: object) {
       <span v-for="name in post.tags" :key="name"># {{ name }}</span>
     </div>
     <CommunityBallot v-if="post.maxChoices && inPolls" :post="post" @updated="emit('updated',$event)"/>
-    <a v-else-if="post.maxChoices" class="forum-tool" :href="'#/community?section=polls&poll='+post.id"><Icon name="chart" :size="16"/>查看投票 · {{ post.voters }} 人参与</a>
+    <a v-else-if="post.maxChoices" class="forum-tool" :href="pollHash(post.id)"><Icon name="chart" :size="16"/>查看投票 · {{ post.voters }} 人参与</a>
     <footer v-if="published" class="forum-post-actions">
       <div class="forum-inline">
         <button v-for="r in post.reactions" :key="r.code" class="forum-react" type="button" :disabled="busy" :aria-pressed="r.selected"

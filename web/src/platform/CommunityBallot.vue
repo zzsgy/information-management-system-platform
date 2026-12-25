@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import Icon from "../preview/PlatformIcon.vue";
 import CommunityMessageBody from "./CommunityMessageBody.vue";
 import { computed, ref, watch } from "vue";
 import { api } from "./api";
@@ -60,20 +61,28 @@ async function send(add: boolean) {
 </script>
 <template>
   <section class="forum-poll" aria-label="投票选项">
-    <div class="forum-line">
-      <strong>{{
-        post.maxChoices === 1 ? "单选投票" : "最多选 " + post.maxChoices + " 项"
-      }}</strong>
-      <small
-        >{{ post.voters }} 人参与 ·
-        {{
-          post.closed
-            ? "已截止"
-            : post.closesAt
-              ? portalTime(post.closesAt) + " 截止"
-              : "长期开放"
-        }}</small
+    <div class="forum-line ballot-summary">
+      <div class="ballot-rule">
+        <strong>{{
+          post.maxChoices === 1
+            ? "单选投票"
+            : "最多选 " + post.maxChoices + " 项"
+        }}</strong>
+        <small>{{ post.voters }} 人参与</small>
+      </div>
+      <!-- 截止状态沿用服务端结果，结束后仍保留准确的北京时间。 -->
+      <div
+        class="ballot-deadline"
+        :class="{ timed: post.closesAt && !post.closed, closed: post.closed }"
       >
+        <span>
+          <Icon name="clock" :size="17" />
+          {{ post.closed ? "已截止" : post.closesAt ? "截止时间" : "长期开放" }}
+        </span>
+        <time v-if="post.closesAt" :datetime="post.closesAt" title="北京时间">{{
+          portalTime(post.closesAt)
+        }}</time>
+      </div>
     </div>
     <button
       v-for="o in post.options"
@@ -94,7 +103,11 @@ async function send(add: boolean) {
       <span><CommunityMessageBody compact :body="o.label" /></span
       ><small
         >{{ o.selected ? "已投 · " : chosen.includes(o.id) ? "已选 · " : ""
-        }}{{ o.votes }} 票{{ post.voters ? ' · '+Math.round(o.votes*100/post.voters)+'%' : '' }}</small
+        }}{{ o.votes }} 票{{
+          post.voters
+            ? " · " + Math.round((o.votes * 100) / post.voters) + "%"
+            : ""
+        }}</small
       >
     </button>
     <p v-if="!post.options.length" class="forum-muted">

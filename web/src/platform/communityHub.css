@@ -191,6 +191,41 @@
   flex: 1 1 12rem;
   min-width: 0;
 }
+/* 参与人数和投票规则同组，截止时间单独突出，窄屏时整组折到下一行。 */
+.ballot-summary { margin-bottom: 4px; gap: 10px 16px; }
+.ballot-rule, .ballot-deadline, .ballot-deadline span {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.ballot-rule { flex-wrap: wrap; gap: 6px 12px; }
+.ballot-rule strong { font-size: 15px; }
+.ballot-rule small { padding-left: 12px; border-left: 1px solid var(--line); }
+.ballot-deadline {
+  flex-wrap: wrap;
+  gap: 3px 10px;
+  padding: 6px 11px;
+  border-radius: 8px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--brand);
+  background: var(--brand-soft);
+  border: 1px solid transparent;
+}
+.ballot-deadline.timed {
+  color: var(--warning);
+  background: var(--warning-soft);
+  border-color: color-mix(in srgb, var(--warning) 32%, transparent);
+}
+.ballot-deadline.closed { color: var(--text-secondary); background: var(--surface); border-color: var(--line); }
+.ballot-deadline span { gap: 6px; }
+.ballot-deadline time { font-size: 16px; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
+@media (max-width: 600px) {
+  .forum-post-head:has(.poll-share) .forum-topic-badge { display: none; }
+  .forum-post-head .poll-share { margin-left: auto; padding-inline: 9px; }
+  .ballot-deadline { font-size: 13px; padding: 6px 8px; gap: 3px 7px; }
+  .ballot-deadline time { font-size: 14px; }
+}
 .ballot-submit {
   justify-self: start;
 }

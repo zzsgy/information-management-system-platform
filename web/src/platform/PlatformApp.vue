@@ -2,6 +2,7 @@
 import { archiveSuperAdministrator, systemAdministrator } from "./roleAccess";
 import { trackInteractions } from "./interaction";
 import { platformNavigation } from "./platformNavigation";
+import { sharedPollHash } from "./pollLink";
 import type { MeetingListView } from "./meeting";
 
 import PasswordRecovery from "./PasswordRecovery.vue";
@@ -214,14 +215,14 @@ function finishVerification(accepted: boolean) {
 }
 provide("askPassword", askPassword);
 provide("inform", inform);
-/** 登录成功后回到本人工作台；不会显示静态模拟身份。 */
+/** 员工通过投票直达链接登录时保留目标，首次设密后的再次登录也适用。其他登录仍回工作台。 */
 async function signIn() {
   busy.value = true;
   error.value = "";
   try {
     await login(loginName.value, password.value);
     if (!profile.value?.user.passwordSetupRequired) password.value = "";
-    location.hash = "/home";
+    location.hash = sharedPollHash(location.hash) ?? "/home";
   } catch (failure) {
     error.value = (failure as Error).message;
     password.value = "";
@@ -260,6 +261,8 @@ async function setupPassword() {
 async function signOut() {
   try {
     await api("/auth/logout", { method: "POST" });
+    // 主动退出后不把当前投票留作下一位使用者的登录目标。
+    if (sharedPollHash(location.hash)) location.hash = "/home";
     setProfile(null);
     password.value = "";
   } catch (failure) {
