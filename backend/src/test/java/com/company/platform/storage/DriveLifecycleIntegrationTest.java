@@ -95,6 +95,28 @@ class DriveLifecycleIntegrationTest {
         db.update("INSERT INTO iam.service_identity(id,service_type,name,allowed_module,department_scope,allowed_actions,credential_ref,valid_until) VALUES(?,'FILE_CHECK','隔离验收扫描','DRIVE',?::uuid[],'{FILE_CHECK}','test-only',CURRENT_TIMESTAMP+interval '1 day') ON CONFLICT(id) DO UPDATE SET department_scope=EXCLUDED.department_scope",service,"{"+department+"}");
         leader=login(leaderNo,password);staff=login(staffNo,password);assertNotEquals(staffId,leader.userId());
     }
+    @Test @org.springframework.transaction.annotation.Transactional
+    void procurementManagerRecyclesOnlyInternalChildren() {
+        UUID root=UUID.randomUUID(),child=UUID.randomUUID(),doc=UUID.randomUUID();
+        db.update("INSERT INTO drive.folder(id,zone,department_id,folder_level,name,name_key) VALUES(?,'DEPARTMENT_INTERNAL',?,'TOP',?,?)",root,department,"内部"+root,root.toString());
+        db.update("INSERT INTO drive.folder(id,parent_id,zone,department_id,folder_level,name,name_key) VALUES(?,?,'DEPARTMENT_INTERNAL',?,'CHILD','子目录','子目录')",child,root,department);
+        var reason=Sql.map("reason","内部文件夹回收验收");
+        var recycle=context(leader,"FOLDER",child,"RECYCLE_FOLDER",1);
+        assertEquals(403,assertThrows(ApiFault.class,()->folderLifecycle.change(recycle,child,reason,"RECYCLE_FOLDER")).status);
+        // 临时切换合成部门编号，测试事务结束后回滚。
+        db.update("UPDATE iam.department SET code='QA-'||id WHERE code='PD'");
+        db.update("UPDATE iam.department SET code='PD' WHERE id=?",department);
+        assertEquals(403,assertThrows(ApiFault.class,()->folderLifecycle.change(context(staff,"FOLDER",child,"RECYCLE_FOLDER",1),child,reason,"RECYCLE_FOLDER")).status);
+        assertEquals(403,assertThrows(ApiFault.class,()->folderLifecycle.change(context(leader,"FOLDER",root,"RECYCLE_FOLDER",1),root,reason,"RECYCLE_FOLDER")).status);
+        db.update("INSERT INTO drive.document(id,folder_id,publishing_department_id,uploaded_by,name,name_key) VALUES(?,?,?,?,'文件.pdf','文件.pdf')",doc,child,department,staff.userId());
+        assertEquals(409,assertThrows(ApiFault.class,()->folderLifecycle.change(context(leader,"FOLDER",child,"RECYCLE_FOLDER",1),child,reason,"RECYCLE_FOLDER")).status);
+        db.update("UPDATE drive.document SET status='RECYCLED',deleted_at=now(),deleted_by=? WHERE id=?",staff.userId(),doc);
+        assertEquals("RECYCLED",folderLifecycle.change(context(leader,"FOLDER",child,"RECYCLE_FOLDER",1),child,reason,"RECYCLE_FOLDER").get("state"));
+        assertEquals(1L,folderLifecycle.recycledFolders(leader,Map.of()).get("total"));
+        assertEquals(403,assertThrows(ApiFault.class,()->folderLifecycle.change(context(leader,"FOLDER",child,"PURGE_FOLDER",2),child,reason,"PURGE_FOLDER")).status);
+        assertEquals("ACTIVE",folderLifecycle.change(context(leader,"FOLDER",child,"RESTORE_FOLDER",2),child,reason,"RESTORE_FOLDER").get("state"));
+        assertEquals("RECYCLED",db.required("SELECT status FROM drive.document WHERE id=?",doc).get("status"));
+    }
     /** 用户资料由真实数据库角色关系生成。 */
     private UUID person(String no,String name,String roleCode) {
         UUID id=UUID.randomUUID();db.update("INSERT INTO iam.user_account(id,employee_no,name,department_id,company_email,password_hash,password_setup_required) VALUES(?,?,?,?,?,?,false)",id,no,name,department,no.toLowerCase(Locale.ROOT)+"@biolink.com",Crypto.password(password));

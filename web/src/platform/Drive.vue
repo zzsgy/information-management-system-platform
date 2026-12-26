@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import ConfirmedDateField from "../components/ConfirmedDateField.vue";
 import EmptyState from "./EmptyState.vue";
-import { computed, onMounted, onUnmounted, ref } from "vue";
-import { ApiError, api, query, profile, dateTime, type Department, type Page } from "./api";
+import { computed, inject, onMounted, onUnmounted, ref } from "vue";
+import { ApiError, api, mutate, query, profile, dateTime, type Department, type Page } from "./api";
 import { canDiagnoseDrive, systemAdministrator } from "./roleAccess";
 import Icon from "../preview/PlatformIcon.vue";
 import DriveActions from "./DriveActions.vue";
@@ -26,6 +26,7 @@ interface Folder {
   parentId: string | null;
   rowVersion: number;
   canManage: boolean;
+  canRecycleFolder?: boolean;
   canGrant?: boolean;
   departmentName?: string;
   /** 目录标识。 */ id: string;
@@ -301,6 +302,27 @@ function handleShortcut(event: KeyboardEvent) {
 function back(index: number) {
   trail.value = trail.value.slice(0, index + 1);
   void open(trail.value.at(-1) || null);
+}
+const askPassword = inject<(title: string) => Promise<string | null>>("askPassword")!;
+const deletingFolder = ref(false);
+async function recycleFolder() {
+  const folder = selected.value;
+  if (!folder?.canRecycleFolder || deletingFolder.value) return;
+  deletingFolder.value = true;
+  error.value = "";
+  try {
+    const password = await askPassword(`将文件夹「${folder.name}」移至回收站？请先移走在用文件和子文件夹。`);
+    if (!password) return;
+    await mutate(`/drive/folders/${folder.id}`, "DELETE", { reason: "部门负责人回收内部文件夹" },
+      folder.id, "FOLDER", "RECYCLE_FOLDER", password, folder.rowVersion);
+    back(trail.value.length - 2);
+    void loadPersonal();
+    notice.value = `文件夹「${folder.name}」已移至回收站。恢复时请先恢复上级目录。`;
+  } catch (failure) {
+    error.value = (failure as Error).message;
+  } finally {
+    deletingFolder.value = false;
+  }
 }
 function managementChanged(
   update?: { id: string; name: string; rowVersion: number } | null,
@@ -665,6 +687,8 @@ onUnmounted(() => {
       </nav>
       <button v-if="!recycle && isIT" type="button" class="secondary" @click="scopeEditor = true">访问范围</button>
       <a v-if="!recycle && selected && canDiagnoseDrive" class="secondary" :href="'#/diagnosis?type=FOLDER&resourceId=' + selected.id">权限诊断</a>
+      <button v-if="!recycle && selected?.canRecycleFolder" type="button" class="secondary"
+        :disabled="deletingFolder || loading" @click="recycleFolder"><Icon name="trash" :size="16" />删除文件夹</button>
       <button v-if="!recycle && canManage" type="button" class="secondary drive-manage-button"
         @click="management = true"><Icon name="settings" :size="16" />{{ selected?.canGrant ? "员工权限" : "目录与权限" }}</button>
     </div>

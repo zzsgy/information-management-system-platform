@@ -31,10 +31,10 @@ public class DriveController {
         Collections.addAll(parameters,actor.userId(),zone,zone,department,department);
         String where=" FROM drive.folder f WHERE "+level+" AND f.state='ACTIVE' AND drive.can_folder(?,f.id,'VIEW') AND (?='' OR f.zone=?) AND (?::uuid IS NULL OR f.department_id=?)"+space.condition(actor,parameters);
         long total=db.count("SELECT count(*)"+where,parameters.toArray());
-        parameters.addAll(0,List.of(actor.userId(),actor.userId()));
+        parameters.addAll(0,List.of(actor.userId(),actor.userId(),actor.userId()));
         Collections.addAll(parameters,size,(page-1)*size);
-        var rows=db.rows("SELECT f.*,EXISTS(SELECT FROM drive.active_path(f.id) a JOIN drive.folder_scope s ON s.folder_id=a.id) AS restricted,(SELECT name FROM iam.department d WHERE d.id=f.department_id) AS department_name,drive.can_folder(?,f.id,'UPLOAD') AS can_upload,drive.manager_scope(?,f.id,'FOLDER_MANAGE') AS can_manage"+where+" ORDER BY f.name,f.id LIMIT ? OFFSET ?",parameters.toArray());
-        return ok(Sql.map("items",rows.stream().map(r->Sql.view(r,"id,parent_id,name,zone,department_id,department_name,row_version,can_upload,can_manage,restricted")).toList(),"page",page,"pageSize",size,"total",total,"hasNext",(long)page*size<total),request);
+        var rows=db.rows("SELECT f.*,EXISTS(SELECT FROM drive.active_path(f.id) a JOIN drive.folder_scope s ON s.folder_id=a.id) AS restricted,(SELECT name FROM iam.department d WHERE d.id=f.department_id) AS department_name,drive.can_folder(?,f.id,'UPLOAD') AS can_upload,drive.manager_scope(?,f.id,'FOLDER_MANAGE') AS can_manage,"+DriveFolders.INTERNAL_RECYCLE+" AS can_recycle_folder"+where+" ORDER BY f.name,f.id LIMIT ? OFFSET ?",parameters.toArray());
+        return ok(Sql.map("items",rows.stream().map(r->Sql.view(r,"id,parent_id,name,zone,department_id,department_name,row_version,can_upload,can_manage,can_recycle_folder,restricted")).toList(),"page",page,"pageSize",size,"total",total,"hasNext",(long)page*size<total),request);
     }
     /** 当前目录正式文档分页，文档级拒绝在计数前生效。 */
     @GetMapping("/documents") public Map<String,Object> list(@RequestParam Map<String,String> query,HttpServletRequest request) {return ok(documents.documents(actor(request),query),request);}

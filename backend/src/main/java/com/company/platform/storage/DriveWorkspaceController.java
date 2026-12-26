@@ -119,11 +119,12 @@ public class DriveWorkspaceController {
         return ok(db.rows("""
             SELECT f.id,f.name,p.favorite,p.subscribed,f.zone,f.department_id,f.row_version,
              EXISTS(SELECT FROM drive.active_path(f.id) a JOIN drive.folder_scope s ON s.folder_id=a.id) AS restricted,
-             drive.can_folder(?,f.id,'UPLOAD') AS can_upload,drive.manager_scope(?,f.id,'FOLDER_MANAGE') AS can_manage
-            FROM drive.personal_folder p JOIN drive.folder f ON f.id=p.folder_id
+             drive.can_folder(?,f.id,'UPLOAD') AS can_upload,drive.manager_scope(?,f.id,'FOLDER_MANAGE') AS can_manage,
+             """+DriveFolders.INTERNAL_RECYCLE+"""
+             AS can_recycle_folder FROM drive.personal_folder p JOIN drive.folder f ON f.id=p.folder_id
             WHERE p.user_id=? AND (p.favorite OR p.subscribed) AND drive.can_folder(?,f.id,'VIEW') ORDER BY f.name
-            """,user.userId(),user.userId(),user.userId(),user.userId()).stream()
-            .map(r->Sql.view(r,"id,name,favorite,subscribed,restricted,zone,department_id,row_version,can_upload,can_manage")).toList(),request);
+            """,user.userId(),user.userId(),user.userId(),user.userId(),user.userId()).stream()
+            .map(r->Sql.view(r,"id,name,favorite,subscribed,restricted,zone,department_id,row_version,can_upload,can_manage,can_recycle_folder")).toList(),request);
     }
 
     /** 仅更新本人偏好，不产生任何业务授权。 */

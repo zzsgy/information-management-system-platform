@@ -295,7 +295,7 @@ onMounted(load);
               >
                 恢复目录</button
               ><button
-                v-if="item.retentionElapsed"
+                v-if="item.canPurge && item.retentionElapsed"
                 class="text-button danger"
                 @click="choose(item, 'PURGE', true)"
               >
