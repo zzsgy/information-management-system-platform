@@ -5,7 +5,7 @@ import { productionTime } from "./productionApi";
 import { batchWindow, compareBatches, isActive, type BatchRecord, type LeaderBatch } from "./productionBatchComparison";
 import ProductionBatchChart from "./ProductionBatchChart.vue";
 
-const props = defineProps<{ demo: boolean; refreshKey?: string }>();
+const props = defineProps<{ demo: boolean; refreshKey?: number }>();
 const emit = defineEmits<{ denied: [] }>();
 const catalog = shallowRef<LeaderBatch[]>([]), records = shallowRef<BatchRecord[]>([]);
 const route = ref(""), anchorId = ref(""), selectedId = ref(""), metricId = ref("");
@@ -118,6 +118,7 @@ function showComparison(row: BatchRecord) {
           <option v-for="[code, name] in products" :key="code" :value="code">{{ name }}</option>
         </select>
       </label>
+      <slot />
       <span v-if="demo" class="sample">模拟数据 · 不产生正式报警</span>
       <span class="explain">同版本最近 5 个历史批次 · 每批取最后一次有实测时间的读数 · 至少 3 批才判断偏离</span>
     </div>

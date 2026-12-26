@@ -5,6 +5,9 @@ import { productionWriter, productionTime } from "./productionApi";
 import ProductionTrend from "./ProductionTrend.vue";
 import ProductionBatches from "./ProductionBatches.vue";
 
+/** 大屏顶部负责切换视图，此处只展示授权内容。 */
+const props = defineProps<{ history: boolean }>();
+
 /** 指标归属确定的路线版本，同名工序按显示序号和表单区分。 */
 interface Metric {
   id: string; name: string; unit: string | null; nodeKey: string; executionSite: string;
@@ -29,7 +32,7 @@ interface Alert extends Limits {
 interface Detail extends Alert {
   actions: { seq: number; action: Action; note: string; actedAt: string; operator: string }[];
 }
-const tabs = ["待处理", "来源已更正", "已处理", "阈值规则", "历史趋势", "历史批次"] as const;
+const tabs = ["待处理", "来源已更正", "已处理", "阈值规则", "历史趋势"] as const;
 type Tab = typeof tabs[number];
 const tab = ref<Tab>("待处理");
 const directory = ref<Directory>(), pending = ref<Alert[]>([]), handled = ref<Alert[]>([]);
@@ -39,6 +42,7 @@ const corrected = computed(() => pending.value.filter(item => item.corrected));
 const list = computed(() => tab.value === "待处理" ? live.value : tab.value === "来源已更正" ? corrected.value : handled.value);
 const monitor = computed(() => ["待处理", "来源已更正", "已处理"].includes(tab.value));
 const demo = ref(false);
+const historyRefresh = ref(0);
 const error = ref(""), success = ref(""), denied = ref(false), busy = ref(false);
 const last = ref(""), offline = ref(false);
 const write = productionWriter();
@@ -81,9 +85,13 @@ async function loadDirectory() {
   if (!metrics.value.some(m => m.id === metricId.value)) metricId.value = metrics.value[0]?.id || "";
   resetLimits();
 }
-// 预警更新成功后，批次页按同一节奏刷新。不覆盖正在输入的规则和处理备注，也不延长登录时间。
+// 只刷新当前视图，查历史不读取预警和规则，后台轮询不延长登录时间。
 async function refresh() {
   if (loading || denied.value || busy.value) return;
+  if (props.history) {
+    if (!demo.value) historyRefresh.value++;
+    return;
+  }
   loading = true;
   try {
     if (!directory.value) await loadDirectory();
@@ -106,7 +114,10 @@ async function refresh() {
     if (e instanceof ApiError && [401, 403].includes(e.status)) expire();
   } finally { loading = false; }
 }
-onMounted(() => { void refresh(); poll = window.setInterval(refresh, 5000); });
+onMounted(() => {
+  if (!props.history) void refresh();
+  poll = window.setInterval(refresh, 5000);
+});
 onUnmounted(() => window.clearInterval(poll));
 
 const route = ref(""), metricId = ref(""), point = ref(""), low = ref(""), high = ref("");
@@ -135,12 +146,10 @@ watch(metricId, () => { point.value = ""; resetLimits(); success.value = error.v
 watch(point, () => { resetLimits(); success.value = error.value = ""; });
 async function changeTab(t: Tab, target?: string) {
   tab.value = t;
-  demo.value = false;
   await selectAlert("");
   success.value = error.value = "";
   try {
     if (monitor.value) { await refresh(); return; }
-    if (t === "历史批次") return;
     await loadDirectory();
     if (target) {
       const found = directory.value?.metrics.find(m => m.id === target);
@@ -176,30 +185,28 @@ async function handle(action: Action) {
 </script>
 
 <template>
-  <main class="leader" aria-label="领导预警大屏">
-    <header>
-      <div class="brand"><svg width="42" height="42" viewBox="0 0 42 42" aria-hidden="true">
-        <rect width="42" height="42" rx="12" fill="#173f4b"/>
-        <path d="M6 22H14L18 11L24 31L28 19L31 22H36" stroke="#75e6cc" stroke-width="2.5" stroke-linejoin="round" fill="none"/>
-      </svg><div><h1>生产预警中心</h1><small>领导办公室 · 独立监测</small></div></div>
-      <div class="sync" v-if="!denied">
-        <span :class="{lost: offline}">{{ offline ? '刷新中断 · 正在重试' : last ? '预警每 5 秒刷新' : '正在连接' }}</span>
+  <section class="leader" :aria-label="history ? '历史批次对比' : '异常预警'">
+    <div v-if="!denied && !history" class="leader-bar">
+      <nav aria-label="预警视图">
+        <button v-for="t in tabs" :key="t" :aria-pressed="t === tab" :disabled="busy || !directory" @click="changeTab(t)">
+          {{ t }} <b v-if="t === '待处理'">{{ live.length }}</b><b v-if="t === '来源已更正'">{{ corrected.length }}</b>
+        </button>
+      </nav>
+      <div class="sync">
+        <span :class="{lost: offline}">{{ offline ? '刷新中断 · 正在重试' : last ? '每 5 秒刷新' : '正在连接' }}</span>
         {{ last ? '最近更新 ' + last : '' }}
         <button type="button" :disabled="busy" @click="refresh">立即刷新</button>
       </div>
-      <a href="#/home">返回工作台 ↗</a>
-    </header>
-    <p v-if="denied" role="alert">登录已失效或查看权限已变更，请返回工作台重新登录。</p>
-    <p v-else-if="!directory">{{ offline ? '暂时无法加载预警，正在重新连接…' : '正在读取授权范围…' }}</p>
+    </div>
+    <p v-if="denied" role="alert">请核对登录状态、领导查看权限和负责的车间范围。</p>
+    <ProductionBatches v-else-if="history" :key="String(demo)" :demo="demo" :refresh-key="historyRefresh" @denied="expire">
+      <button class="demo-toggle" :aria-pressed="demo" @click="demo = !demo">
+        {{ demo ? "退出模拟演示" : "查看模拟数据" }}
+      </button>
+      <button v-if="!demo" @click="refresh">立即刷新</button>
+    </ProductionBatches>
+    <p v-else-if="!directory">{{ offline ? '暂时无法加载，正在重新连接…' : '正在读取授权范围…' }}</p>
     <template v-else>
-      <nav aria-label="监测视图">
-        <button v-for="t in tabs" :key="t" :aria-pressed="t === tab" :disabled="busy" @click="changeTab(t)">
-          {{ t }} <b v-if="t === '待处理'">{{ live.length }}</b><b v-if="t === '来源已更正'">{{ corrected.length }}</b>
-        </button>
-        <button v-if="tab === '历史批次'" class="demo-toggle" @click="demo = !demo">
-          {{ demo ? "退出模拟演示" : "查看模拟数据" }}
-        </button>
-      </nav>
       <p v-if="error" role="alert">{{ error }}</p>
       <p v-if="success" role="status">{{ success }}</p>
       <div v-if="monitor" class="inbox">
@@ -216,7 +223,7 @@ async function handle(action: Action) {
               <strong>{{ a.metricName }} <em :class="{down: a.direction === 'LOW'}">{{ a.direction === 'HIGH' ? '超上限 ↑' : '低于下限 ↓' }}</em></strong>
               <small>{{ a.displayNo }} {{ a.nodeName }} · {{ a.pointTag || a.formName }}</small>
             </div>
-            <div class="reading"><strong>{{ a.triggerValue }} <small>{{ a.unit }}</small></strong><small>范围 {{ range(a) }}</small></div>
+            <div class="alert-value"><strong>{{ a.triggerValue }} <small>{{ a.unit }}</small></strong><small>范围 {{ range(a) }}</small></div>
             <div class="stamp"><span>{{ a.status === 'ACK' ? '已确认' : a.status === 'NEW' ? '未确认' : '已处理' }}</span>
               <small>{{ productionTime(a.triggeredAt) }}</small><small v-if="a.corrected">来源已更正</small></div>
           </button>
@@ -242,7 +249,7 @@ async function handle(action: Action) {
               <div class="controls">
                 <button v-if="detail.status === 'NEW'" @click="handle('ACK')">确认报警</button>
                 <button :disabled="!note" @click="handle('NOTE')">添加备注</button>
-                <button class="accent" @click="handle('DONE')">标记已处理</button>
+                <button class="primary-action" @click="handle('DONE')">标记已处理</button>
               </div>
             </fieldset>
             <h3>处理记录</h3>
@@ -255,7 +262,6 @@ async function handle(action: Action) {
           <p v-else class="empty">{{ selected ? '正在读取详情…' : '选择一条预警查看详情' }}</p>
         </aside>
       </div>
-      <ProductionBatches v-else-if="tab === '历史批次'" :key="String(demo)" :demo="demo" :refresh-key="last" @denied="expire" />
       <section v-else class="panel settings">
         <div class="section-title"><h2>{{ tab }}</h2><span>同一产品的各工艺版本分别展示</span></div>
         <p v-if="!products.size" class="empty">当前可见范围没有可用的数值指标。</p>
@@ -279,7 +285,7 @@ async function handle(action: Action) {
               <fieldset class="controls" :disabled="busy">
                 <label>下限 {{ metric.unit }}<input v-model.trim="low" inputmode="decimal" placeholder="可留空" /></label>
                 <label>上限 {{ metric.unit }}<input v-model.trim="high" inputmode="decimal" placeholder="可留空" /></label>
-                <button type="submit" :disabled="!low && !high" class="accent">{{ current && !current.enabled ? '启用规则' : '保存规则' }}</button>
+                <button type="submit" :disabled="!low && !high" class="primary-action">{{ current && !current.enabled ? '启用规则' : '保存规则' }}</button>
                 <button v-if="current?.enabled" type="button" @click="saveRule(false)">停用规则</button>
               </fieldset>
             </form>
@@ -293,7 +299,7 @@ async function handle(action: Action) {
         </template>
       </section>
     </template>
-  </main>
+  </section>
 </template>
 
 <style scoped src="./productionLeader.css"></style>

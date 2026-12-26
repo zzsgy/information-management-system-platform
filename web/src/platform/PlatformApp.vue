@@ -43,7 +43,6 @@ import ServiceHealthNotice from "./ServiceHealthNotice.vue";
 /** 生产岗位与经营大屏按需加载，共用当前登录会话。 */
 const ProductionWorkspace = defineAsyncComponent(() => import("./ProductionWorkspace.vue"));
 const ProductionHistory = defineAsyncComponent(() => import("./ProductionHistory.vue"));
-const ProductionLeader = defineAsyncComponent(() => import("./ProductionLeader.vue"));
 const ProductionDashboard = defineAsyncComponent(() => import("./ProductionDashboard.vue"));
 /** 首页扩展页面仅在访问时加载，员工不下载全部内容管理表单。 */
 const PortalAnnouncements = defineAsyncComponent(
@@ -313,7 +312,7 @@ onUnmounted(() => {
   window.removeEventListener("hashchange", onHash);
   window.removeEventListener("ims-session-expired", onExpired);
 });
-const productionDisplay = computed(() => ['production/dashboard', 'production/leader'].includes(allowedRoute.value));
+const productionDisplay = computed(() => allowedRoute.value === "production/dashboard");
 </script>
 
 <template>
@@ -548,8 +547,7 @@ const productionDisplay = computed(() => ['production/dashboard', 'production/le
         <PendingHandover v-else-if="allowedRoute === 'approval-handover' || allowedRoute === 'draft-handover'"
           :archive="allowedRoute === 'draft-handover'" />
         <ProductionHistory v-else-if="allowedRoute === 'production/history'" />
-        <ProductionLeader v-else-if="allowedRoute === 'production/leader'" />
-        <ProductionDashboard v-else-if="allowedRoute === 'production/dashboard'" />
+        <ProductionDashboard v-else-if="productionDisplay" :open-alerts="route.split('?')[0] === 'production/leader'" />
         <ProductionWorkspace v-else-if="allowedRoute === 'production' || allowedRoute === 'production/admin'"
           :mode="allowedRoute === 'production/admin' ? 'admin' : 'employee'" />
         <PortalSearchResults v-else-if="allowedRoute === 'search'" />

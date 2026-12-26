@@ -268,6 +268,7 @@ test("生产经营大屏按车间汇总，不在普通页面加载管理台账",
   const board = page.getByRole("region", { name: "车间跟踪" });
   await expect(board).toBeVisible();
   await expect(page.locator(".production-board")).not.toContainText(/报警|预警|提示音/);
+  await expect(page.getByRole("navigation", { name: "生产大屏视图" }).getByRole("button")).toHaveText(["经营总览", "生产明细"]);
   const shops = board.getByRole("button");
   await expect(shops).toHaveCount(2);
   for (const shop of await shops.all()) {

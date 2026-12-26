@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
+import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
+import { can } from "./api";
 import {
   alarmDeviation,
   batchAlarmLabel,
@@ -29,8 +30,12 @@ import {
   type BoardScene,
 } from "./productionBoardView";
 
-/** 仅离线演示注入快照。平台路由使用真实的只读接口，不创建或修改生产记录。 */
+/** 仅在打开授权视图时加载，普通生产大屏不请求领导接口。 */
+const ProductionLeader = defineAsyncComponent(() => import("./ProductionLeader.vue"));
 const props = defineProps<{
+  /** 兼容原领导大屏收藏地址，仍需校验当前登录权限。 */
+  openAlerts?: boolean;
+  /** 原经营演示的离线快照，不访问领导数据。 */
   previewData?: ProductionOverview;
   previewInsights?: BoardInsights;
 }>();
@@ -49,9 +54,11 @@ const selected = ref(""),
   focusId = ref("");
 const range = ref<7 | 30>(7);
 const full = ref(false);
-const scene = ref<BoardScene>("all"),
-  touring = ref(false),
-  detail = ref(false);
+const scene = ref<BoardScene>("all"), touring = ref(false);
+const canMonitor = computed(() => !props.previewData && can("PLATFORM.PRODUCTION_LEADER_VIEW"));
+const view = ref<"overview" | "detail" | "history" | "alerts">(props.openAlerts && canMonitor.value ? "alerts" : "overview");
+const detail = computed(() => view.value === "detail");
+const monitoring = computed(() => canMonitor.value && (view.value === "history" || view.value === "alerts"));
 const shop = ref(""),
   product = ref(""),
   place = ref(""),
@@ -333,7 +340,7 @@ function switchScene(key: BoardScene) {
   if (key === "quality") pick("quality", "待检、全检与放行");
 }
 function switchDetail(value: boolean) {
-  detail.value = value;
+  view.value = value ? "detail" : "overview";
   if (!value) switchScene("all");
 }
 /** 人工点选、进入详情、新报警、离开标签页后停止巡览，避免正在查看的内容切走。 */
@@ -419,7 +426,7 @@ function listLine() {
   if (!line.value) return;
   clearFilters();
   pick("route:" + line.value.code, line.value.name + " · 跟踪中");
-  detail.value = true;
+  switchDetail(true);
   modal.value?.close();
 }
 /** 列表内二次打开详情时回到同一对话框的顶部。 */
@@ -497,23 +504,24 @@ onUnmounted(() => {
   <section
     ref="screen"
     class="production-board"
-    :class="{ day: !dark, details: detail }"
+    :class="{ day: !dark, details: detail, monitoring }"
     @click="stopTour"
   >
     <header class="heading">
       <div class="brand">
         <img :src="dark ? brandWhite : brand" alt="BIO-LINK 百林科" />
         <h1>生产经营总览</h1>
-        <span class="demo" v-if="samples || simulated || previewData"
+        <span class="demo" v-if="!monitoring && (samples || simulated || previewData)"
           >{{ previewData ? "离线演示" : "含试用" }} {{ samples }} 批<template v-if="previewData"> · {{ simulated }} 条模拟报警</template></span
         >
       </div>
-      <nav class="views segments">
-        <button @click="switchDetail(false)" :aria-pressed="!detail">
-          经营总览</button
-        ><button @click="switchDetail(true)" :aria-pressed="detail">
-          生产明细
-        </button>
+      <nav class="views segments" aria-label="生产大屏视图">
+        <button @click="switchDetail(false)" :aria-pressed="!detail && !monitoring">经营总览</button>
+        <button @click="switchDetail(true)" :aria-pressed="detail">生产明细</button>
+        <template v-if="canMonitor">
+          <button @click="view = 'history'" :aria-pressed="view === 'history'">历史批次</button>
+          <button @click="view = 'alerts'" :aria-pressed="view === 'alerts'">异常预警</button>
+        </template>
       </nav>
       <div class="tools">
         <button
@@ -527,7 +535,7 @@ onUnmounted(() => {
           <Icon name="step" />模拟流转
         </button>
         <button
-          v-else
+          v-else-if="!monitoring"
           :title="
             lastRead
               ? '上次成功读取 ' + stamp(lastRead) + '，点击立即刷新'
@@ -548,7 +556,7 @@ onUnmounted(() => {
                   : "刷新"
           }}
         </button>
-        <button class="tour" :aria-pressed="touring" @click.stop="toggleTour">
+        <button v-if="!monitoring" class="tour" :aria-pressed="touring" @click.stop="toggleTour">
           <Icon :name="touring ? 'pause' : 'flow'" />{{
             touring ? "暂停巡览" : "自动巡览"
           }}
@@ -580,7 +588,7 @@ onUnmounted(() => {
       </div>
     </header>
     <div
-      v-if="error || actionMessage || (data && !insights)"
+      v-if="actionMessage || (!monitoring && (error || (data && !insights)))"
       class="board-error"
       role="alert"
     >
@@ -596,7 +604,8 @@ onUnmounted(() => {
         <button @click="actionMessage = ''">关闭</button></span
       >
     </div>
-    <template v-if="data">
+    <ProductionLeader v-if="monitoring" :key="view" :history="view === 'history'" />
+    <template v-else-if="data">
       <div class="metrics panel">
         <button
           v-for="m in kpis"

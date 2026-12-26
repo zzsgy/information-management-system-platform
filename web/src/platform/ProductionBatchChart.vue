@@ -66,8 +66,8 @@ const difference = computed(() => {
 
 <style scoped>
 .chart { --point: var(--jade); position: relative; min-width: 0; display: flex; flex-direction: column; padding: 5px 4px; }
-.chart.above { --point: #ff9d86; }
-.chart.below { --point: #ffca80; }
+.chart.above { --point: var(--red); }
+.chart.below { --point: var(--orange); }
 .chart.sparse { --point: var(--muted); }
 .chart-title, .legend { display: flex; align-items: center; gap: 6px 14px; justify-content: space-between; flex-wrap: wrap; }
 .chart-title strong { font-size: 1.1em; }
@@ -82,10 +82,10 @@ polyline { fill: none; stroke: var(--jade); stroke-width: 2.4px; vector-effect: 
   height: 100%; padding: 0; overflow: visible; color: var(--jade); border: none; border-radius: 0; background: transparent; }
 .chart button.hit:hover:not(:disabled) { background: #94c8ed10; }
 .chart button.hit.latest { color: var(--point); }
-.dot { width: 11px; height: 11px; border: 2px solid currentColor; background: #122d39; border-radius: 50%;
+.dot { width: 11px; height: 11px; border: 2px solid currentColor; background: var(--surface); border-radius: 50%;
   position: absolute; left: 50%; transform: translate(-50%,-50%); }
-.dot b { position: absolute; left: 50%; bottom: 8px; transform: translateX(-50%); font-size: 1.08em; color: #e7f3ff;
-  text-shadow: 0 1px 4px #0a1927; white-space: nowrap; }
+.dot b { position: absolute; left: 50%; bottom: 8px; transform: translateX(-50%); font-size: 1.08em; color: var(--ink);
+  text-shadow: 0 1px 4px var(--surface); white-space: nowrap; }
 .hit[aria-pressed=true] .dot, .hit.latest .dot { background: currentColor; box-shadow: 0 0 0 5px color-mix(in srgb, currentColor 17%, transparent); }
 .hit.latest .dot b { color: var(--point); font-size: 1.24em; }
 .compact { display: none; }

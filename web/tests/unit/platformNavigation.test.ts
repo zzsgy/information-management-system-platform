@@ -85,10 +85,16 @@ describe("工作台与管理入口按实际职责分区", () => {
     expect(menu("production/history", [upload]).page).toBe("home");
     expect(menu("production/history", [view, upload]).page).toBe("production/history");
   });
-  it("领导大屏只出现在具备领导查看权的生产菜单中", () => {
+  it("生产中心只有一个大屏入口，旧领导收藏按权限进入同一大屏", () => {
     const view = ["PLATFORM.PRODUCTION_VIEW"];
     expect(menu("production/leader", [...view, "PLATFORM.PRODUCTION_SUBMIT"]).page).toBe("home");
-    expect(menu("production/leader", [...view, "PLATFORM.PRODUCTION_LEADER_VIEW"]).page).toBe("production/leader");
+    const leader = menu("production/leader", [...view, "PLATFORM.PRODUCTION_LEADER_VIEW", "PLATFORM.PRODUCTION_IMPORT"]);
+    expect(leader.page).toBe("production/dashboard");
+    expect(leader.active).toBe("production/dashboard");
+    const links = leader.groups.flatMap(group => group.items);
+    expect(links.filter(item => item.name.includes("大屏")).map(item => item.name)).toEqual(["生产经营大屏"]);
+    expect(links.find(item => item.code === "production/history")?.name).toBe("历史导入与补录");
+    expect(menu("production/leader", ["PLATFORM.PRODUCTION_LEADER_VIEW"]).page).toBe("home");
   });
   it("仅有生产查看权进入大屏，保留旧链接和产品登记入口", () => {
     const view = ["PLATFORM.PRODUCTION_VIEW"];

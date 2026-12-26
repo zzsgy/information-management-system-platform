@@ -1,4 +1,4 @@
-.batches { --warm: #ffca80; --coral: #ff9d86; --lower: #0d1e2e; --ok: var(--jade); }
+.batches { --warm: var(--orange); --coral: var(--red); --lower: var(--field); --ok: var(--jade); }
 .batch-toolbar, .headline, .controls, .batches .batch-toolbar label, .step-title, .directory h2 {
   display: flex; flex-wrap: wrap; align-items: center; gap: 9px 14px;
 }
@@ -6,12 +6,12 @@
 .batch-toolbar label { font-weight: 600; }
 .batch-toolbar label select { min-width: 235px; font-weight: 500; }
 .explain { margin-left: auto; color: var(--muted); font-size: .9em; }
-.sample { padding: 4px 10px; border-radius: 6px; color: #ffda9f; background: #463824; font-size: .88em; }
+.sample { padding: 4px 10px; border-radius: 6px; color: var(--orange); background: color-mix(in srgb, var(--orange) 12%, transparent); font-size: .88em; }
 .batch-grid { display: grid; grid-template-columns: minmax(245px, 19%) minmax(0, 1fr); gap: 18px; align-items: start; }
 .batch-body { display: grid; gap: 18px; min-width: 0; grid-template-columns: minmax(0, 1fr); }
 .block { background: var(--surface); border-radius: 14px; border: 1px solid var(--edge); min-width: 0; padding: 18px 22px; }
 .batches h2, .batches p { margin: 0; color: inherit; }
-.batches h2 { font-size: 1.16em; line-height: 1.55; letter-spacing: .02em; }
+.batches h2 { white-space: normal; font-size: 1.16em; line-height: 1.55; letter-spacing: .02em; }
 .batches h2 span { color: var(--muted); font-size: .92em; font-weight: 500; margin-left: 10px; letter-spacing: normal; }
 .batches small, .batches .muted { color: var(--muted); font-size: .9em; }
 .batches .muted { margin: 14px 0; }
@@ -26,11 +26,11 @@
 .directory h2 span { font-size: .88em; }
 .directory input { width: 100%; padding: 7px 10px; font-size: .9em; color: var(--ink); background: var(--lower); margin-bottom: 8px; }
 .batch-scroll { max-height: min(52vh, 38em); overflow: auto; scrollbar-width: thin; }
-.directory .batch-link, .metric-list .metric { display: grid; width: 100%; grid-template-columns: 1fr auto; gap: 3px 6px;
+.directory .batch-link, .metric-list .metric { white-space: normal; display: grid; width: 100%; grid-template-columns: 1fr auto; gap: 3px 6px;
   align-items: baseline; text-align: left; padding: 11px 12px; border: 1px solid transparent; background: none; }
 .directory .batch-link + .batch-link { border-top-color: var(--edge); }
 .directory .batch-link[aria-pressed=true], .metric-list .metric[aria-pressed=true] {
-  background: #183746; border-color: #478d93; box-shadow: inset 3px 0 var(--jade);
+  background: var(--soft); border-color: var(--borderOn); box-shadow: inset 3px 0 var(--jade);
 }
 .batch-link small { grid-column: 1/-1; font-size: .85em; }
 .batch-link span { font-size: .88em; }
@@ -43,8 +43,8 @@
 .metric-list .metric.low { color: var(--warm); }
 .metric-list .metric.unknown { color: var(--muted); }
 .metric-list .metric[aria-pressed=true] { border-color: currentColor; box-shadow: inset 3px 0 currentColor; }
-.metric-list .metric.high[aria-pressed=true] { background: #362b31; }
-.metric-list .metric.low[aria-pressed=true] { background: #363129; }
+.metric-list .metric.high[aria-pressed=true] { background: color-mix(in srgb, var(--coral) 12%, var(--surface)); }
+.metric-list .metric.low[aria-pressed=true] { background: color-mix(in srgb, var(--warm) 12%, var(--surface)); }
 .metric span { color: var(--ink); font-size: .94em; }
 .metric strong { font-size: 1.48em; line-height: 1.35; }
 .metric strong small { color: inherit; font-size: .64em; }
@@ -59,9 +59,9 @@
 .batches table { width: 100%; min-width: 690px; border-collapse: collapse; font-size: .94em; white-space: normal; }
 .batches td, .batches th { text-align: left; padding: 9px 12px; color: var(--ink); background: var(--lower);
   border: 0; border-bottom: 1px solid var(--edge); overflow-wrap: anywhere; }
-.batches th { color: #c2d9e9; background: var(--surface-muted); font-weight: 500; font-size: .94em; }
-.batches .flagged td { background: #172c3e; }
-.batches tbody tr:hover td { background: #1e394c; }
+.batches th { color: var(--sub); background: var(--surface-muted); font-weight: 500; font-size: .94em; }
+.batches .flagged td { background: var(--raised); }
+.batches tbody tr:hover td { background: var(--soft); }
 .batches td small { display: block; font-size: .86em; }
 .batches td:last-child { min-width: 8em; }
 .batches th:nth-last-child(2) { min-width: 12em; }
