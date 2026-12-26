@@ -77,6 +77,32 @@ public class ProductionController {
     /** 单批详情只返回本人或管理员获准查看的单据。 */
     @GetMapping("/batches/{id}")
     public Map<String,Object> detail(@PathVariable String id,HttpServletRequest r) {return ok(service.detail(actor(r),Inputs.uuid(id)),r);}
+    /** 按实际岗位或车间授权查阅生产记录，不返回管理预警。 */
+    @GetMapping("/batches/{id}/record-book")
+    public Map<String,Object> book(@PathVariable UUID id,HttpServletRequest r){
+        return ok(service.recordBook(actor(r),id),r);
+    }
+    /** 完成领料签字后按版本顺序开始工序，越序或重复开始返回冲突。 */
+    @PostMapping("/batches/{id}/runs")
+    public Map<String,Object> start(@PathVariable UUID id,@RequestBody Map<String,Object> body,HttpServletRequest r){
+        return ok(service.execution(actor(r),op(r),ApiController.requestId(r),id,"START",body),r);
+    }
+    /** 本工序有权填报的人员提交一次测量，任一项无效则整表回滚。 */
+    @PostMapping("/runs/{id}/readings")
+    public Map<String,Object> readings(@PathVariable UUID id,@RequestBody Map<String,Object> body,HttpServletRequest r){
+        return ok(service.execution(actor(r),op(r),ApiController.requestId(r),id,"RECORD",body),r);
+    }
+    /** 携带读数版本和原因修改，工序结束后仅接受所属车间的特殊更正权限。 */
+    @PutMapping("/readings/{id}")
+    public Map<String,Object> revise(@PathVariable UUID id,@RequestBody Map<String,Object> body,HttpServletRequest r){
+        return ok(service.execution(actor(r),op(r),ApiController.requestId(r),id,"REVISE",body),r);
+    }
+    /** 当前填报岗位按工序版本结束并锁定，版本过期须重新核对。 */
+    @PostMapping("/runs/{id}/finish")
+    public Map<String,Object> finish(@PathVariable UUID id,@RequestBody Map<String,Object> body,HttpServletRequest r){
+        return ok(service.execution(actor(r),op(r),ApiController.requestId(r),id,"FINISH",body),r);
+    }
+
     /** 管理员创建批次，重复批号返回冲突。 */
     @PostMapping("/batches")
     public Map<String,Object> create(@RequestBody Map<String,Object> body,HttpServletRequest r) {return ok(service.createBatch(actor(r),op(r),ApiController.requestId(r),body),r);}

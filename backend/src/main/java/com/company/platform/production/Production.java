@@ -19,12 +19,14 @@ public class Production {
     private static final String MANAGE="PLATFORM.PRODUCTION_BATCH", EQUIPMENT="PLATFORM.PRODUCTION_EQUIPMENT";
     private final Sql db;
     private final ProductionWork work;
+    private final ProductionRecords records;
     private final IdentityService identity;
     private final Audit audit;
     private final StorageFiles files;
     private final StorageBoundaries protection;
 
-    public Production(Sql db,IdentityService identity,Audit audit,StorageFiles files,StorageBoundaries protection,ProductionWork work) {
+    public Production(Sql db,IdentityService identity,Audit audit,StorageFiles files,StorageBoundaries protection,ProductionWork work,ProductionRecords records) {
+        this.records=records;
         this.work=work;
         this.db=db; this.identity=identity; this.audit=audit; this.files=files; this.protection=protection;
     }
@@ -310,7 +312,23 @@ public class Production {
             default->throw ApiFault.invalid("不支持的岗位操作");
         });
     }
-    /** 新流程和历史记录都不能从旧节点、岗位、单据或文件入口改写。 */
+    /** 读数详情与普通进度分开查询，执行岗位及特殊更正授权在实际车间校验。 */
+    @Transactional(readOnly=true,isolation=org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
+    public Map<String,Object> recordBook(Actor actor,UUID batch){return records.book(actor,batch);}
+
+    /** 复用操作号、会话重验和业务审计。目标分别是批次、工序执行或读数。 */
+    @Transactional
+    public Map<String,Object> execution(Actor actor,UUID op,UUID request,UUID target,String action,Map<String,Object> body){
+        return command(actor,op,request,"REVISE".equals(action)?VIEW:SUBMIT,"PRODUCTION_"+action,target,body,()->switch(action){
+            case "START" -> records.start(actor,target,body);
+            case "RECORD" -> records.record(actor,target,op,body);
+            case "REVISE" -> records.revise(actor,target,body);
+            case "FINISH" -> records.finish(actor,target,body);
+            default -> throw ApiFault.invalid("不支持的工序操作");
+        });
+    }
+
+    /** 新流程和历史记录不能从旧节点、单据或文件入口改写。 */
     static void requireLegacy(Map<String,Object> batch) {
         if(!"LEGACY".equals(batch.get("entry_mode")) || !"ONLINE".equals(batch.get("data_origin")))
             throw ApiFault.conflict("该批次不支持旧流程操作，请使用对应的工序或历史记录入口");

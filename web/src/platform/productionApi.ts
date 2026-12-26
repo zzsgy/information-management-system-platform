@@ -236,3 +236,24 @@ export async function downloadProductionAttachment(
   link.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
+
+/** 工序记录按实测时间倒序显示，修订从最新到最早排列。数值原样按十进制文本传递。 */
+export interface ReadingRevision {
+  rev: number; value: string; unit: string; measuredAt: string; recordedAt: string;
+  recorder: string; pointTag: string | null; reason: string | null;
+}
+export interface StepReading { id: string; occurrence: number; revisions: ReadingRevision[] }
+export interface ExecutionMetric {
+  id: string; name: string; valueType: "NUMBER" | "TEXT"; mode: "ONCE" | "MULTI";
+  unit: string; readings: StepReading[];
+}
+export interface ExecutionStep {
+  key: string; name: string; displayNo: string; stepCode: string; executionSite: string;
+  state: "OPEN" | "CLOSED" | null; ready: boolean; writer: boolean; corrector: boolean;
+  runId?: string; runVersion?: number; startedAt?: string; endedAt?: string;
+  parameters?: string; equipmentSnapshot?: string;
+  equipment?: { id: string; name: string; code: string; enabled: boolean }[];
+  points?: { id: string; tag: string }[];
+  forms?: { id: string; name: string; metrics: ExecutionMetric[] }[];
+}
+export interface RecordBook { batchVersion: number; items: ExecutionStep[] }

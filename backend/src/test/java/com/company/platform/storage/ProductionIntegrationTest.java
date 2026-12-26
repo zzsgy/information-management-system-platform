@@ -182,6 +182,148 @@ class ProductionIntegrationTest {
         assertEquals(false, production.detail(viewer,real).get("isSample"));
         assertEquals("instruction", production.detail(viewer,real).get("nodeKey"));
     }
+    private record RunFixture(UUID batch,UUID machine,UUID point,UUID form,UUID repeat,UUID once,UUID qc) {}
+    /** 走产品登记和建批接口。两道同名工序使用不同编码，检验表不能充当普通生产表。 */
+    private RunFixture createRunFixture(){
+        var manager=user("PRODUCTION_MANAGER");
+        UUID machine=(UUID)production.saveEquipment(manager,key(),key(),null,Sql.map("workshop","B33","code","SIM-"+key(),"name","模拟设备",
+            "nodeName","模拟工序","enabled",true,"status","EXAMPLE","points",List.of(Map.of("tag","SIM-01","confirmed",true),Map.of("tag","SIM-02","confirmed",false)))).get("id");
+        var metrics=List.of(Map.of("code","N","name","示例读数","valueType","NUMBER","unit","kg","mode","MULTI"),
+            Map.of("code","T","name","备注","valueType","TEXT","mode","ONCE"));
+        var forms=List.of(Sql.map("code","F","name","记录表","metrics",metrics),
+            Sql.map("code","Q","name","检验表","metrics",metrics,"testPoints",List.of(Map.of("code","Q1","name","送检"))));
+        var steps=List.of(Sql.map("name","模拟工序","displayNo","05","stepCode","A","equipmentIds",List.of(machine),"forms",forms),
+            Sql.map("name","模拟工序","displayNo","11","stepCode","B","equipmentIds",List.of(),"forms",forms));
+        var product=production.product(user("PRODUCTION_REGISTRAR"),key(),key(),null,Sql.map(
+            "name","阶段三-"+key(),"template","B33_WHITE_V1","ownerId",staff.userId(),"steps",steps)).get("id");
+        UUID batch=(UUID)production.createBatch(manager,key(),key(),Sql.map("productId",product,"productVersion",1,"batchNo","批-"+key(),
+            "quantity","1","unit","kg","procedureNo","GY","procedureVersion","01","recordNo","JL","author","制定","approver","批准","reviewer","审核",
+            "materials",List.of(Map.of("name","物料","quantity","1","unit","kg")))).get("id");
+        var detail=production.detail(staff,batch);
+        assertEquals("STRUCTURED",detail.get("entryMode"));
+        var fields=db.rows("""
+            SELECT f.id AS form,m.id FROM portal.production_form f JOIN portal.production_metric m ON m.form_id=f.id
+            WHERE f.route_code=? AND f.node_key='step_4' ORDER BY f.code,m.sort_order
+            """,detail.get("executionRoute"));
+        UUID point=(UUID)db.required("SELECT id FROM portal.production_equipment_point WHERE equipment_id=? AND confirmed",machine).get("id");
+        return new RunFixture(batch,machine,point,(UUID)fields.getFirst().get("form"),(UUID)fields.getFirst().get("id"),
+            (UUID)fields.get(1).get("id"),(UUID)fields.get(2).get("form"));
+    }
+    private void pickMaterials(UUID batch){
+        var material=db.required("SELECT id FROM portal.production_material WHERE batch_id=?",batch).get("id");
+        for(var kind:List.of("DISPATCH","RECEIVE","READY","HANDOVER","CHECK"))
+            production.job(staff,key(),key(),batch,"MATERIAL",Sql.map("kind",kind,"occurredAt","2026-12-01T01:00:00Z","receivers","隔离员工",
+                "givers","甲","documentNo","凭据01","slipPicker","隔离员工","signed",true,"lines",List.of(Map.of("materialId",material,"lot","L1","quantity",1))));
+    }
+    private UUID execute(Actor actor,UUID target,String action,Map<String,Object> input){
+        return (UUID)production.execution(actor,key(),key(),target,action,input).get("id");
+    }
+    private Map<String,Object> starting(RunFixture f){
+        return Sql.map("nodeKey","step_4","batchVersion",production.detail(staff,f.batch()).get("version"),
+            "startedAt","2026-12-01T02:00:00Z","equipmentId",f.machine());
+    }
+    @Test void executionFollowsPickingAndFixedRoute(){
+        var f=createRunFixture();
+        assertEquals(409,assertThrows(ApiFault.class,()->execute(staff,f.batch(),"START",starting(f))).status);
+        pickMaterials(f.batch());
+        var start=starting(f);
+        assertEquals(403,assertThrows(ApiFault.class,()->execute(other,f.batch(),"START",start)).status);
+        start.put("nodeKey","step_5");
+        assertEquals(409,assertThrows(ApiFault.class,()->execute(staff,f.batch(),"START",start)).status);
+        start.put("nodeKey","step_4");start.put("equipmentId",key());
+        assertEquals(400,assertThrows(ApiFault.class,()->execute(staff,f.batch(),"START",start)).status);
+        var run=execute(staff,f.batch(),"START",starting(f));
+        assertEquals("step_4",production.detail(staff,f.batch()).get("nodeKey"));
+        assertEquals(409,assertThrows(ApiFault.class,()->production.updateNode(staff,key(),key(),f.batch(),node(f.batch(),"step_5"))).status);
+        var next=starting(f);next.put("nodeKey","step_5");next.remove("equipmentId");
+        assertEquals(409,assertThrows(ApiFault.class,()->execute(staff,f.batch(),"START",next)).status);
+        execute(staff,run,"FINISH",Map.of("runVersion",1,"endedAt","2026-12-01T03:00:00Z"));
+        var detail=production.detail(staff,f.batch());
+        assertEquals("step_4",detail.get("nodeKey"));
+        next.put("batchVersion",detail.get("version"));
+        assertEquals(400,assertThrows(ApiFault.class,()->execute(staff,f.batch(),"START",next)).status);
+        next.put("startedAt","2026-12-01T03:00:00Z");
+        execute(staff,f.batch(),"START",next);
+        assertEquals("step_5",production.detail(staff,f.batch()).get("nodeKey"));
+        assertEquals(1,db.count("SELECT count(*) FROM portal.production_step_run WHERE batch_id=? AND state='OPEN'",f.batch()));
+    }
+    @Test void readingsAreVersionedAndClosedChangesRequireWorkshop(){
+        var f=createRunFixture();
+        pickMaterials(f.batch());
+        var run=execute(staff,f.batch(),"START",starting(f));
+        var input=Sql.map("formId",f.form(),"runVersion",1,"measuredAt","2026-12-01T02:01:00Z","values",List.of(
+            Map.of("metricId",f.repeat(),"value","0","pointId",f.point()),Map.of("metricId",f.once(),"value","首次记录")));
+        var op=key();
+        var receipt=production.execution(staff,op,key(),run,"RECORD",input);
+        assertEquals(Map.of("id",op),receipt);
+        assertEquals(receipt,production.execution(staff,op,key(),run,"RECORD",input));
+        assertEquals(409,assertThrows(ApiFault.class,()->execute(staff,run,"RECORD",input)).status);
+        input.put("runVersion",2);input.put("values",List.of(Map.of("metricId",f.once(),"value","重复")));
+        assertEquals(409,assertThrows(ApiFault.class,()->execute(staff,run,"RECORD",input)).status);
+        input.put("values",List.of(Map.of("metricId",f.repeat(),"value","1.20")));input.put("measuredAt","2026-12-01T02:27:00Z");
+        execute(staff,run,"RECORD",input);
+        assertEquals(2,db.count("SELECT count(*) FROM portal.production_current_reading WHERE run_id=? AND metric_id=?",run,f.repeat()));
+        UUID reading=(UUID)db.required("SELECT id FROM portal.production_current_reading WHERE run_id=? AND numeric_value=0",run).get("id");
+        var edit=Sql.map("rev",1,"reason","核对纸单","measuredAt","2026-12-01T02:01:00Z","value","2.45");
+        execute(staff,reading,"REVISE",edit);
+        assertEquals(409,assertThrows(ApiFault.class,()->execute(staff,reading,"REVISE",edit)).status);
+        assertEquals(400,assertThrows(ApiFault.class,()->execute(staff,run,"FINISH",Map.of("runVersion",4,"endedAt","2026-12-01T02:12:00Z"))).status);
+        execute(staff,run,"FINISH",Map.of("runVersion",4,"endedAt","2026-12-01T03:00:00Z"));
+        assertEquals(409,assertThrows(ApiFault.class,()->execute(staff,run,"RECORD",input)).status);
+        edit.put("rev",2);edit.put("value","3.45");
+        assertEquals(403,assertThrows(ApiFault.class,()->execute(staff,reading,"REVISE",edit)).status);
+        var special=user("PRODUCTION_CORRECT");
+        setScope(special,"PRODUCTION_CORRECT",List.of("CORRECT:B15"));
+        var wrong=loginAgain(special);
+        assertEquals(403,assertThrows(ApiFault.class,()->execute(wrong,reading,"REVISE",edit)).status);
+        assertFalse(production.recordBook(wrong,f.batch()).toString().contains("首次记录"));
+        setScope(wrong,"PRODUCTION_CORRECT",List.of("CORRECT:B33"));
+        var right=loginAgain(special);
+        edit.put("reason"," ");
+        assertEquals(400,assertThrows(ApiFault.class,()->execute(right,reading,"REVISE",edit)).status);
+        edit.put("reason","授权核实");
+        execute(right,reading,"REVISE",edit);
+        assertEquals(3,db.count("SELECT count(*) FROM portal.production_reading_revision WHERE reading_id=? AND point_tag='SIM-01'",reading));
+        assertEquals("3.45",db.required("SELECT numeric_value::text AS v FROM portal.production_current_reading WHERE id=?",reading).get("v"));
+        assertEquals("CLOSED",db.required("SELECT state FROM portal.production_step_run WHERE id=?",run).get("state"));
+        String book=production.recordBook(staff,f.batch()).toString();
+        assertTrue(book.contains("授权核实") && book.contains("核对纸单") && book.contains("首次记录"));
+        assertFalse(book.contains("highLimit") || book.contains("alert") || book.contains("检验表"));
+        assertFalse(production.recordBook(other,f.batch()).toString().contains("首次记录"));
+        assertEquals(403,assertThrows(ApiFault.class,()->production.recordBook(viewer,f.batch())).status);
+    }
+    @Test void scopeAndFormBoundariesAreEnforced(){
+        var f=createRunFixture();
+        pickMaterials(f.batch());
+        var recorder=user("PRODUCTION_CREATE");
+        var start=starting(f);
+        setScope(recorder,"PRODUCTION_CREATE",List.of("ENTRY:B33"));
+        var maker=loginAgain(recorder);
+        assertEquals(403,assertThrows(ApiFault.class,()->execute(maker,f.batch(),"START",start)).status);
+        db.update("""
+            INSERT INTO iam.user_role(id,user_id,role_id,valid_from,assigned_by,module,role_code)
+            SELECT ?,?,id,CURRENT_TIMESTAMP,?,module,code FROM iam.role WHERE module='PLATFORM' AND code='PRODUCTION_STAFF'
+            """,key(),maker.userId(),admin.userId());
+        var proxy=loginAgain(recorder);
+        db.update("UPDATE portal.production_recorder_scope SET workshop='B15' WHERE user_id=?",proxy.userId());
+        assertEquals(403,assertThrows(ApiFault.class,()->execute(proxy,f.batch(),"START",start)).status);
+        db.update("UPDATE portal.production_recorder_scope SET workshop='B33' WHERE user_id=?",proxy.userId());
+        UUID run=execute(proxy,f.batch(),"START",start);
+        var input=Sql.map("formId",f.form(),"runVersion",1,"measuredAt","2026-12-01T02:04:00Z");
+        var hidden=db.required("SELECT id FROM portal.production_equipment_point WHERE equipment_id=? AND NOT confirmed",f.machine()).get("id");
+        assertFalse(production.recordBook(proxy,f.batch()).toString().contains("SIM-02"));
+        input.put("values",List.of(Map.of("metricId",f.repeat(),"pointId",hidden,"value",1)));
+        assertEquals(400,assertThrows(ApiFault.class,()->execute(proxy,run,"RECORD",input)).status);
+        input.put("formId",f.qc());
+        input.put("values",List.of(Map.of("metricId",db.required("SELECT id FROM portal.production_metric WHERE form_id=?",f.qc()).get("id"),"value",1)));
+        assertEquals(400,assertThrows(ApiFault.class,()->execute(proxy,run,"RECORD",input)).status);
+        input.put("formId",f.form());
+        input.put("values",List.of(Map.of("metricId",f.repeat(),"value","7.5")));
+        UUID reading=execute(proxy,run,"RECORD",input);
+        assertEquals(proxy.userId(),db.required("SELECT recorded_by FROM portal.production_current_reading WHERE id=?",reading).get("recorded_by"));
+        assertEquals(staff.userId(),db.required("SELECT person_id FROM portal.production_duty WHERE batch_id=? AND node_key='step_4'",f.batch()).get("person_id"));
+    }
+
     @Autowired com.company.platform.production.ProductionTemplates templates;
 
     /** 两张表可以复用指标编码，同名步骤使用现场编号；调整新版本不能影响旧批次。 */

@@ -81,6 +81,9 @@ describe("工作台与管理入口按实际职责分区", () => {
   });
   it("仅有生产查看权进入大屏，保留旧链接和产品登记入口", () => {
     const view = ["PLATFORM.PRODUCTION_VIEW"];
+    const correct = [...view,"PLATFORM.PRODUCTION_CORRECT"];
+    expect(menu("production", correct).page).toBe("production");
+    expect(menu("production/admin", correct).page).toBe("home");
     expect(menu("production-monitor", view).page).toBe("production/dashboard");
     expect(menu("production/admin", view).page).toBe("home");
     expect(menu("production?view=products", [...view,"PLATFORM.PRODUCTION_REGISTER"]).active).toBe("production?view=products");

@@ -35,7 +35,8 @@ export function platformNavigation(
   const equipment = production && can("PLATFORM.PRODUCTION_EQUIPMENT");
   const review = can("PLATFORM.COMMUNITY_REVIEW");
   const suggestions = can("PLATFORM.COMMUNITY_SUGGESTIONS");
-  const jobs = production && can("PLATFORM.PRODUCTION_SUBMIT");
+  const submit = production && can("PLATFORM.PRODUCTION_SUBMIT");
+  const jobs = submit || (production && can("PLATFORM.PRODUCTION_CORRECT"));
   const register = production && (can("PLATFORM.PRODUCTION_REGISTER") || manageProduction);
   const link = (code: string, name: string, visible = true) => visible ? [{ code, name }] : [];
   const group = (name: string, ...lists: Link[][]) => {
@@ -100,7 +101,7 @@ export function platformNavigation(
   ]);
   application("production", "生产中心", "chart", [
     ...group("生产业务",
-      link("production", "岗位办理", jobs),
+      link("production", submit ? "岗位办理" : "记录更正", jobs),
       link(manageProduction ? "production/admin?view=products" : "production?view=products", can("PLATFORM.PRODUCTION_REGISTER") ? "产品登记" : "产品目录", register),
       link("production/admin", manageProduction ? "批次管理" : "生产建批", manageProduction || createProduction),
       link("production/dashboard", "生产经营大屏", production)),

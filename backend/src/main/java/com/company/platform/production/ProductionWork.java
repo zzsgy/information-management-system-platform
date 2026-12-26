@@ -61,11 +61,13 @@ public class ProductionWork {
         UUID id=UUID.randomUUID();
         int count=db.update("""
             INSERT INTO portal.production_batch(id,product_id,product_name,route_code,lead_id,node_key,batch_no,batch_quantity,batch_unit,
-                procedure_no,procedure_version,record_no,author_name,approver_name,reviewer_name,picking_state,created_by)
-            VALUES(?,?,?,?,?,'instruction',?,?,?,?,?,?,?,?,?,'DRAFT',?) ON CONFLICT DO NOTHING
+                procedure_no,procedure_version,record_no,author_name,approver_name,reviewer_name,picking_state,created_by,entry_mode)
+            VALUES(?,?,?,?,?,'instruction',?,?,?,?,?,?,?,?,?,'DRAFT',?,
+                CASE WHEN EXISTS (SELECT 1 FROM portal.production_form WHERE route_code=?) THEN 'STRUCTURED' ELSE 'LEGACY' END)
+            ON CONFLICT DO NOTHING
             """,id,product.get("id"),product.get("name"),product.get("route_code"),product.get("owner_id"),text(body,"batchNo",120),
             quantity(body,"quantity"),text(body,"unit",24),text(body,"procedureNo",120),text(body,"procedureVersion",60),text(body,"recordNo",120),
-            text(body,"author",100),text(body,"approver",100),text(body,"reviewer",100),actor.userId());
+            text(body,"author",100),text(body,"approver",100),text(body,"reviewer",100),actor.userId(),product.get("route_code"));
         if(count==0)throw ApiFault.conflict("该产品已有这个批号");
         int seq=0;
         for(var material:materials){
@@ -184,7 +186,10 @@ public class ProductionWork {
     /** 锁定整批后再核对累计量，避免两次交接同时扣同一份余量。 */
     private Map<String,Object> locked(UUID id){
         var batch=db.required("SELECT * FROM portal.production_batch WHERE id=? AND product_id IS NOT NULL FOR UPDATE",id);
-        Production.requireLegacy(batch);
+        // 新模板仍使用原岗位分工、领料签字和异常处理，不能借此推进生产节点。
+        if(!"ONLINE".equals(batch.get("data_origin")) || ("STRUCTURED".equals(batch.get("entry_mode"))
+            && db.one("SELECT 1 FROM portal.production_form WHERE route_code=?",batch.get("route_code"))==null))
+            throw ApiFault.conflict("此批次不支持在线岗位办理");
         return batch;
     }
     UUID duty(UUID id,String node){

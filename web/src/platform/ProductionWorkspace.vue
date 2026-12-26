@@ -4,6 +4,7 @@ import Icon from "../preview/PlatformIcon.vue";
 import EmptyState from "./EmptyState.vue";
 import { api, dateTime, profile } from "./api";
 import ProductionRegistry from "./ProductionRegistry.vue";
+import ProductionRecordBook from "./ProductionRecordBook.vue";
 import ProductionJobDesk from "./ProductionJobDesk.vue";
 import ProductionBatchForm from "./ProductionBatchForm.vue";
 import ProductionAlarmDesk from "./ProductionAlarmDesk.vue";
@@ -64,6 +65,8 @@ const productsView=params.get("view")==="products";
 const jobsView=!admin.value || params.get("view")==="jobs";
 const manageDesk = computed(() => admin.value && !equipmentView && !productsView && !jobsView && !!overview.value?.canManage);
 const onlineLegacy = computed(() => detail.value?.entryMode === "LEGACY" && detail.value.dataOrigin === "ONLINE");
+const structured = computed(() => detail.value?.entryMode === "STRUCTURED" && detail.value.dataOrigin === "ONLINE");
+const correctionOnly = computed(() => !overview.value?.canSubmit && !!profile.value?.actions.includes("PLATFORM.PRODUCTION_CORRECT"));
 const catalog=ref<ProductionCatalog>({products:[],people:[]});
 const catalogError=ref("");
 async function loadCatalog(){
@@ -289,8 +292,11 @@ onBeforeUnmount(() => {
                 重试
               </button>
             </div>
-            <ProductionJobDesk v-if="detail?.productId && route && onlineLegacy" :key="'job'+detail.id" :batch="detail" :route="route" :catalog="catalog" :can-submit="overview.canSubmit" @saved="load()" @busy="formBusy=$event"/>
-            <p class="muted" v-if="detail && !onlineLegacy">此批次在当前页面只读。</p>
+            <ProductionRecordBook v-if="structured && detail && detail.pickingState === 'CHECKED' && (overview.canSubmit || correctionOnly)"
+              :key="'book'+detail.id" :batch="detail" :correction-only="correctionOnly" @saved="load()" @busy="formBusy=$event" />
+            <ProductionJobDesk v-if="detail?.productId && route && (onlineLegacy || (structured && overview.canSubmit))" :key="'job'+detail.id" :batch="detail" :route="route" :catalog="catalog" :can-submit="overview.canSubmit" @saved="load()" @busy="formBusy=$event"/>
+            <p class="muted" v-if="structured && detail?.pickingState !== 'CHECKED'">领料核对签字后，按工序顺序填写生产记录。</p>
+            <p class="muted" v-else-if="detail && !onlineLegacy && !(structured && (overview.canSubmit || correctionOnly))">此批次在当前页面只读。</p>
             <ProductionBatchForm
               v-if="detail && route"
               :key="detail.id"
