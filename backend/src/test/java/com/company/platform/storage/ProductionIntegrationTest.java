@@ -182,6 +182,94 @@ class ProductionIntegrationTest {
         assertEquals(false, production.detail(viewer,real).get("isSample"));
         assertEquals("instruction", production.detail(viewer,real).get("nodeKey"));
     }
+    @Autowired com.company.platform.production.ProductionTemplates templates;
+
+    /** 两张表可以复用指标编码，同名步骤使用现场编号；调整新版本不能影响旧批次。 */
+    @Test
+    void templateVersionKeepsFormsEquipmentAndTestPoints() {
+        var registrar=user("PRODUCTION_REGISTRAR");
+        var manager=user("PRODUCTION_MANAGER");
+        var ids=db.rows("SELECT id FROM portal.production_equipment WHERE workshop='B33' AND code IN ('TK101','TK102') ORDER BY id")
+            .stream().map(row->row.get("id")).toList();
+        assertEquals(2,ids.size());
+        var measure=Sql.map("code","X","name","示例读数","valueType","NUMBER","unit","kg","mode","MULTI");
+        var result=Sql.map("code","X","name","结论","valueType","TEXT","unit","","mode","ONCE");
+        var forms=List.of(Sql.map("code","A","name","记录一","metrics",List.of(measure),"testPoints",List.of()),
+            Sql.map("code","B","name","记录二","metrics",List.of(result),"testPoints",List.of(
+                Map.of("code","Q1","name","清洗中"),Map.of("code","Q2","name","清洗完成"))));
+        var step=Sql.map("name","清洗 B","parameters","备注","stepCode","W1","displayNo","05","equipmentIds",ids,"forms",forms);
+        var later=Sql.map("name","清洗 B","parameters","","stepCode","W2","displayNo","11","equipmentIds",List.of(),"forms",List.of());
+        var body=Sql.map("name","模板-"+key(),"template","B33_FINISHED_V1","ownerId",staff.userId(),"steps",List.of(step,later));
+        UUID product=(UUID)production.product(registrar,key(),key(),null,body).get("id");
+        UUID batch=(UUID)production.createBatch(manager,key(),key(),Sql.map("productId",product,"productVersion",1,"batchNo","验收-"+key(),"quantity","1","unit","kg",
+            "procedureNo","GY","procedureVersion","A","recordNo","JL","author","制定","approver","批准","reviewer","审核",
+            "materials",List.of(Map.of("name","原料","quantity","1","unit","kg")))).get("id");
+        String original=(String)production.detail(staff,batch).get("executionRoute");
+        var first=templates.steps(staff,original);
+        assertEquals(List.of(step,later),first);
+        assertEquals("B15",db.required("SELECT execution_site FROM portal.production_node WHERE route_code=? AND key='fill'",original).get("execution_site"));
+        assertEquals("B33",db.required("SELECT execution_site FROM portal.production_node WHERE route_code=? AND step_code='W1'",original).get("execution_site"));
+        body.put("version",1);
+        body.put("steps",List.of(later,step));
+        production.product(registrar,key(),key(),product,body);
+        var current=(String)db.required("SELECT route_code FROM portal.production_product WHERE id=?",product).get("route_code");
+        assertNotEquals(original,current);
+        assertEquals(List.of(later,step),templates.steps(staff,current));
+        assertEquals(original,production.detail(staff,batch).get("executionRoute"));
+        assertEquals(first,templates.steps(staff,original));
+        body.put("version",2);
+        body.put("steps",List.of(Map.of("name","旧版覆盖")));
+        assertEquals(409,assertThrows(ApiFault.class,()->production.product(registrar,key(),key(),product,body)).status);
+    }
+
+    /** 使用真实台账检查车间、启停和字段白名单。 */
+    @Test void invalidTemplatesAreRejected() {
+        var registrar=user("PRODUCTION_REGISTRAR");
+        var manager=user("PRODUCTION_MANAGER");
+        var step=Sql.map("name","生产","stepCode","A","displayNo","01","equipmentIds",List.of(),"forms",List.of());
+        var body=Sql.map("name","无效-"+key(),"template","B33_WHITE_V1","ownerId",staff.userId(),"steps",List.of(step));
+        var entry=Sql.map("workshop","B15","code","TEST-15","name","模拟设备","nodeName","工序","status","EXAMPLE","enabled",true);
+        UUID foreign=(UUID)production.saveEquipment(manager,key(),key(),null,entry).get("id");
+        entry.put("enabled",false);entry.put("workshop","B33");
+        UUID disabled=(UUID)production.saveEquipment(manager,key(),key(),null,entry).get("id");
+        for(UUID id:List.of(foreign,disabled)){
+            step.put("equipmentIds",List.of(id));
+            assertEquals(400,assertThrows(ApiFault.class,()->production.product(registrar,key(),key(),null,body)).status);
+        }
+        step.put("equipmentIds",List.of());
+        var metric=Sql.map("code","M","name","读数","mode","ONCE","valueType","NUMBER","highLimit",99);
+        var form=Sql.map("code","F","name","表单","metrics",List.of(metric));
+        step.put("forms",List.of(form));
+        assertEquals(400,assertThrows(ApiFault.class,()->production.product(registrar,key(),key(),null,body)).status);
+        metric.remove("highLimit");metric.put("mode","TIMED");
+        assertEquals(400,assertThrows(ApiFault.class,()->production.product(registrar,key(),key(),null,body)).status);
+        metric.put("mode","MULTI");form.put("metrics",List.of(metric,metric));
+        assertEquals(400,assertThrows(ApiFault.class,()->production.product(registrar,key(),key(),null,body)).status);
+        step.put("forms",List.of());body.put("steps",List.of(step,step));
+        assertEquals(400,assertThrows(ApiFault.class,()->production.product(registrar,key(),key(),null,body)).status);
+    }
+
+    /** 设备确认状态和位号核对状态相互独立，旧客户端修改设备不删除位号。 */
+    @Test void pointChangesPreserveIdentityAndStayInEquipmentDesk(){
+        var manager=user("PRODUCTION_MANAGER");
+        var entry=Sql.map("workshop","B33","code","TEST-33","name","模拟设备","nodeName","工序","status","EXAMPLE","enabled",true,
+            "points",List.of(Map.of("tag","SIM-01","confirmed",false),Map.of("tag","SIM-02","confirmed",true)));
+        UUID id=(UUID)production.saveEquipment(manager,key(),key(),null,entry).get("id");
+        var original=db.required("SELECT id,confirmed FROM portal.production_equipment_point WHERE equipment_id=? AND tag='SIM-01'",id);
+        assertEquals(false,original.get("confirmed"));
+        assertFalse(production.equipment(staff).toString().contains("SIM-01"));
+        assertTrue(production.equipment(manager).toString().contains("SIM-02"));
+        entry.put("version",1);entry.remove("points");
+        production.saveEquipment(manager,key(),key(),id,entry);
+        assertEquals(2,db.count("SELECT count(*) FROM portal.production_equipment_point WHERE equipment_id=?",id));
+        entry.put("version",2);entry.put("points",List.of(Map.of("tag","SIM-01","confirmed",true)));
+        production.saveEquipment(manager,key(),key(),id,entry);
+        assertEquals(true,db.required("SELECT confirmed FROM portal.production_equipment_point WHERE id=?",original.get("id")).get("confirmed"));
+        assertEquals(1,db.count("SELECT count(*) FROM portal.production_equipment_point WHERE equipment_id=?",id));
+        entry.put("version",3);entry.put("points",List.of(Map.of("tag","X","confirmed",false),Map.of("tag","X","confirmed",true)));
+        assertEquals(400,assertThrows(ApiFault.class,()->production.saveEquipment(manager,key(),key(),id,entry)).status);
+    }
+
     /** 设备台账变更只影响后续选择，旧批次和报警继续展示原始编号。 */
     @Test void equipmentCanBeConfiguredWithoutChangingHistory() {
         var manager = user("PRODUCTION_MANAGER");

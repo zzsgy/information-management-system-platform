@@ -39,6 +39,8 @@ export interface ProductionEquipment {
   /** 车间已确认的编号和演示用编号分别显示。 */
   status: "CONFIRMED" | "EXAMPLE";
   enabled: boolean;
+  /** 仅设备管理页可读写。编号已确认不代表其位号已确认。 */
+  points?: { tag: string; confirmed: boolean }[];
   version: number;
 }
 /** 按当前角色读取设备目录，包含启停状态，以便管理员维护和表单筛选。 */

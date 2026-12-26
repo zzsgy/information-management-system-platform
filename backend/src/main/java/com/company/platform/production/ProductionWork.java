@@ -15,7 +15,8 @@ import static com.company.platform.Inputs.*;
 public class ProductionWork {
     static final String REGISTER="PLATFORM.PRODUCTION_REGISTER";
     private final Sql db;
-    ProductionWork(Sql db){this.db=db;}
+    private final ProductionTemplates templates;
+    ProductionWork(Sql db,ProductionTemplates templates){this.db=db;this.templates=templates;}
 
     /** 路线中只有车间生产段可以按具体产品调整，公共交接和质量节点来自原模板。 */
     UUID saveProduct(Actor actor, UUID id, Map<String,Object> body) {
@@ -33,15 +34,11 @@ public class ProductionWork {
         for(var node:db.rows("SELECT * FROM portal.production_node WHERE route_code=? ORDER BY seq",template)){
             if("prod".equals(node.get("stage"))){
                 if(!added){
-                    for(var step:steps){
-                        only(step,"name","parameters");
-                        db.update("INSERT INTO portal.production_node(route_code,key,seq,name,location,stage,parameters) VALUES(?,?,?,?,?,'prod',?)",
-                            revision,"step_"+(seq+1),++seq,text(step,"name",120),node.get("location"),optional(step,"parameters",1500));
-                    }
+                    seq=templates.addSteps(id,steps,revision,seq,node.get("location"),base.get("workshop"));
                     added=true;
                 }
-            }else db.update("INSERT INTO portal.production_node(route_code,key,seq,name,location,stage) VALUES(?,?,?,?,?,?)",
-                revision,node.get("key"),++seq,node.get("name"),node.get("location"),node.get("stage"));
+            }else db.update("INSERT INTO portal.production_node(route_code,key,seq,name,location,stage,execution_site) VALUES(?,?,?,?,?,?,?)",
+                revision,node.get("key"),++seq,node.get("name"),node.get("location"),node.get("stage"),"pack".equals(node.get("stage"))?"B15":node.get("execution_site"));
         }
         if(db.one("SELECT id FROM portal.production_product WHERE name=? AND id<>?",name,product)!=null)
             throw ApiFault.conflict("已有同名产品");

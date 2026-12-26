@@ -338,3 +338,95 @@
   min-height: 26px;
   font-size: 12px;
 }
+
+.production-work .pr-registry { scroll-margin-top: 84px; }
+
+/* 工序多时只滚动左侧目录，右侧始终编辑选中的同一条工序。 */
+.production-work .pr-template {
+  container-type: inline-size;
+  min-width: 0;
+}
+.production-work .pr-template-layout {
+  display: grid;
+  grid-template-columns: minmax(205px, 23%) minmax(0, 1fr);
+  gap: 16px;
+  margin-top: 12px;
+  align-items: start;
+}
+.production-work .pr-step-list {
+  max-height: 62vh;
+  overflow-y: auto;
+  display: grid;
+  gap: 3px;
+  padding: 4px;
+  background: var(--surface-muted);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.production-work .pr-step-list button {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 9px;
+  text-align: left;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  padding: 9px;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+.production-work .pr-step-list button:hover { background: var(--surface); }
+.production-work .pr-step-list [aria-current="step"] {
+  color: var(--brand);
+  border-color: var(--brand);
+  background: var(--surface);
+}
+.production-work .pr-step-list span { font-variant-numeric: tabular-nums; max-width: 62px; }
+.production-work .pr-step-list strong { font-weight: 500; }
+.production-work .pr-step-fields, .production-work .pr-step-form {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.production-work .pr-step-fields > p { margin: 0; }
+.production-work .pr-step-form {
+  background: var(--surface-muted);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 14px;
+}
+.production-work .pr-template-head {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.production-work .pr-step-grid, .production-work .pr-metric-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) minmax(0, 3fr);
+  gap: 9px;
+  align-items: end;
+}
+.production-work .pr-code-name { grid-template-columns: minmax(0, 1fr) minmax(0, 3fr) auto; }
+.production-work .pr-metric-grid {
+  grid-template-columns: 1fr 1.6fr 1fr .9fr 1.45fr auto;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+.production-work .pr-template label { min-width: 0; }
+.production-work .pr-template .text-button { min-height: 32px; }
+@container (max-width: 990px) {
+  .production-work .pr-metric-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@container (max-width: 740px) {
+  .production-work .pr-template-layout { grid-template-columns: minmax(0, 1fr); }
+  .production-work .pr-step-list { max-height: 175px; }
+}
+@container (max-width: 490px) {
+  .production-work .pr-step-grid, .production-work .pr-metric-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .production-work .pr-step-grid > :last-child { grid-column: 1/-1; }
+}

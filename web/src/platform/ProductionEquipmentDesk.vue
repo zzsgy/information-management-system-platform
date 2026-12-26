@@ -6,13 +6,13 @@ import { nodeWorkshop, productionWriter, type ProductionEquipment, type Producti
 
 const props = defineProps<{ items: ProductionEquipment[]; routes: ProductionRoute[]; loading: boolean; loadFailed: boolean }>();
 const emit = defineEmits<{ reload: [] }>();
-type EquipmentForm = Omit<ProductionEquipment, "id" | "version">;
+type EquipmentForm = Required<Omit<ProductionEquipment, "id" | "version">>;
 const workshops = computed(() => [...new Set(props.routes.map(route => route.workshop))].sort());
 const filterShop = ref(""), search = ref("");
 const rows = computed(() => {
   const needle = search.value.trim().toLowerCase();
   return props.items.filter(row => (!filterShop.value || row.workshop === filterShop.value) &&
-    [row.code, row.name, row.nodeName].some(value => value.toLowerCase().includes(needle)));
+    [row.code, row.name, row.nodeName, ...(row.points || []).map(p => p.tag)].some(value => value.toLowerCase().includes(needle)));
 });
 const form = ref<EquipmentForm | null>(null), original = ref<ProductionEquipment | null>(null);
 const codeInput = ref<HTMLInputElement>();
@@ -26,8 +26,8 @@ async function edit(item: ProductionEquipment | null) {
   original.value = item;
   form.value = item ? {
     workshop: item.workshop, code: item.code, name: item.name, nodeName: item.nodeName,
-    status: item.status, enabled: item.enabled,
-  } : { workshop: filterShop.value || "B33", code: "", name: "", nodeName: "", status: "CONFIRMED", enabled: true };
+    status: item.status, enabled: item.enabled, points: (item.points || []).map(p => ({ ...p })),
+  } : { workshop: filterShop.value || "B33", code: "", name: "", nodeName: "", status: "CONFIRMED", enabled: true, points: [] };
   error.value = ""; notice.value = "";
   await nextTick();
   codeInput.value?.focus();
@@ -79,6 +79,20 @@ async function save() {
         <label>使用状态<select v-model="form.enabled">
           <option :value="true">启用</option><option :value="false">停用</option>
         </select></label>
+        <div class="pr-span">
+          <div class="pr-actions">
+            <strong>中控位号</strong>
+            <button type="button" class="secondary" @click="form.points.push({tag: '', confirmed: false})">添加位号</button>
+            <small class="muted">每个位号单独核对，修改位号后需重新确认。</small>
+          </div>
+          <div v-for="(point, i) in form.points" :key="i" class="pr-entry-row">
+            <label>位号 {{ i + 1 }}<input v-model.trim="point.tag" required maxlength="80" @input="point.confirmed = false" /></label>
+            <label>核对状态<select v-model="point.confirmed">
+              <option :value="false">待核对</option><option :value="true">已核对</option>
+            </select></label>
+            <button type="button" class="text-button" @click="form.points.splice(i, 1)">移除位号</button>
+          </div>
+        </div>
         <p class="pr-span muted">启用后，该车间和工序的批次、报警填报会显示此编号。既往登记保留原编号。</p>
         <div class="pr-span pr-actions">
           <button class="primary" type="submit">{{ busy ? '保存中…' : '保存设备' }}</button>
@@ -92,18 +106,22 @@ async function save() {
       <label>筛选车间<select v-model="filterShop"><option value="">全部车间</option>
         <option v-for="shop in workshops" :key="shop">{{ shop }}</option>
       </select></label>
-      <label>查找设备<input v-model="search" type="search" placeholder="输入编号、名称或工序" /></label>
+      <label>查找设备<input v-model="search" type="search" placeholder="输入编号、名称、工序或位号" /></label>
       <button class="secondary" type="button" :disabled="loading || busy" @click="emit('reload')">刷新</button>
     </div>
     <p v-if="loading && !items.length" role="status">正在读取设备台账…</p>
     <div v-else-if="rows.length" class="table-scroll">
       <table aria-label="生产设备台账">
         <thead><tr><th scope="col">设备编号</th><th scope="col">设备名称</th><th scope="col">车间</th>
-          <th scope="col">适用工序</th><th scope="col">编号性质</th><th scope="col">使用状态</th><th scope="col">操作</th></tr></thead>
+          <th scope="col">适用工序</th><th scope="col">编号性质</th><th scope="col">中控位号</th><th scope="col">使用状态</th><th scope="col">操作</th></tr></thead>
         <tbody>
           <tr v-for="item in rows" :key="item.id">
             <th scope="row">{{ item.code }}</th><td>{{ item.name }}</td><td>{{ item.workshop }}</td>
             <td>{{ item.nodeName }}</td><td>{{ item.status === 'CONFIRMED' ? '已确认' : '示例' }}</td>
+            <td>
+              <span v-if="!item.points?.length" class="muted">未登记</span>
+              <div v-for="p in item.points" :key="p.tag">{{ p.tag }} · {{ p.confirmed ? "已核对" : "待核对" }}</div>
+            </td>
             <td><span :class="item.enabled ? 'pr-pill' : 'muted'">{{ item.enabled ? '启用' : '停用' }}</span></td>
             <td><button type="button" class="text-button" :aria-label="'编辑 ' + item.code" :disabled="busy || !!form" @click="edit(item)">编辑</button></td>
           </tr>

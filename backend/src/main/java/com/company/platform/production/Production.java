@@ -52,8 +52,17 @@ public class Production {
             FROM portal.production_equipment WHERE enabled OR ?
             ORDER BY workshop,lower(code)
             """, actor.actions().contains(EQUIPMENT));
-        return Sql.map("items", items.stream()
-                .map(row -> Sql.view(row, "id,workshop,code,name,node_name,status,enabled,version")).toList());
+        var points=new HashMap<Object,List<Map<String,Object>>>();
+        boolean manage=actor.actions().contains(EQUIPMENT);
+        if(manage){
+            for(var row:db.rows("SELECT equipment_id,tag,confirmed FROM portal.production_equipment_point ORDER BY tag"))
+                points.computeIfAbsent(row.get("equipment_id"),k->new ArrayList<>()).add(Sql.view(row,"tag,confirmed"));
+        }
+        return Sql.map("items",items.stream().map(row->{
+            var item=Sql.view(row,"id,workshop,code,name,node_name,status,enabled,version");
+            if(manage)item.put("points",points.getOrDefault(row.get("id"),List.of()));
+            return item;
+        }).toList());
     }
 
     /** 管理员新增或修改目录项；编号在设备所在车间唯一，修改必须携带列表中的版本。 */
@@ -61,8 +70,8 @@ public class Production {
     public Map<String,Object> saveEquipment(Actor actor, UUID operation, UUID request, UUID id, Map<String,Object> body) {
         boolean create = id == null;
         return command(actor, operation, request, EQUIPMENT, create ? "PRODUCTION_EQUIPMENT_CREATE" : "PRODUCTION_EQUIPMENT_UPDATE", id, body, () -> {
-            if (create) Inputs.only(body, "workshop","code","name","nodeName","status","enabled");
-            else Inputs.only(body, "workshop","code","name","nodeName","status","enabled","version");
+            if (create) Inputs.only(body, "workshop","code","name","nodeName","status","enabled","points");
+            else Inputs.only(body, "workshop","code","name","nodeName","status","enabled","points","version");
             String workshop = Inputs.choice(body.get("workshop"), "B33","B15");
             String code = Inputs.text(body, "code", 64);
             String name = Inputs.text(body, "name", 80);
@@ -91,8 +100,36 @@ public class Production {
             } catch (DuplicateKeyException duplicate) {
                 throw ApiFault.conflict("本车间已使用这个设备编号");
             }
+            if (!create && db.one("""
+                SELECT 1 FROM portal.production_node_equipment ne
+                JOIN portal.production_route r ON r.code=ne.route_code WHERE ne.equipment_id=? AND r.workshop<>?
+                """,equipmentId,workshop)!=null) throw ApiFault.conflict("该设备已用于其他车间的工艺版本，请保留原设备并另行登记");
+            if(body.containsKey("points"))savePoints(equipmentId,Inputs.objects(body.get("points"),200));
             return equipmentId;
         });
+    }
+
+    /** 位号按设备和现场标签核对。保留既有主键，旧客户端省略清单时不改变对应关系。 */
+    private void savePoints(UUID equipment,List<Map<String,Object>> points){
+        var tags=new HashSet<String>();
+        for(var point:points){
+            Inputs.only(point,"tag","confirmed");
+            String tag=Inputs.text(point,"tag",80);
+            if(!tags.add(tag))throw ApiFault.invalid("同一设备的中控位号重复");
+            if(!(point.get("confirmed") instanceof Boolean confirmed))throw ApiFault.invalid("请选择位号核对状态");
+            db.update("""
+                INSERT INTO portal.production_equipment_point(id,equipment_id,tag,confirmed) VALUES(?,?,?,?)
+                ON CONFLICT(equipment_id,tag) DO UPDATE SET confirmed=EXCLUDED.confirmed
+                """,UUID.randomUUID(),equipment,tag,confirmed);
+        }
+        for(var old:db.rows("SELECT id,tag FROM portal.production_equipment_point WHERE equipment_id=?",equipment)){
+            if(tags.contains(old.get("tag")))continue;
+            try{
+                db.update("DELETE FROM portal.production_equipment_point WHERE id=?",old.get("id"));
+            }catch(org.springframework.dao.DataIntegrityViolationException inUse){
+                throw ApiFault.conflict("位号已被引用，不能删除或更名，可将其改为待核对");
+            }
+        }
     }
 
     /** 通用看板只读取在线生产摘要。旧设备台账和领导预警均有独立授权入口。 */

@@ -1,9 +1,12 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, nextTick, ref, watch } from "vue";
+import ProductionTemplateEditor from "./ProductionTemplateEditor.vue";
+import { loadTemplate, newStep, samples, sampleSteps, type TemplateStep } from "./productionTemplates";
 import { profile } from "./api";
 import {
   productionWriter,
   type ProductionCatalog,
+  type ProductionEquipment,
   type ProductionOverview,
   type ProductionProduct,
 } from "./productionApi";
@@ -12,6 +15,7 @@ const props = defineProps<{
   view: "products" | "batches";
   data: ProductionOverview;
   catalog: ProductionCatalog;
+  equipment: ProductionEquipment[];
 }>();
 const emit = defineEmits<{ saved: [batch?: string] }>();
 const productId = ref(""),
@@ -19,7 +23,10 @@ const productId = ref(""),
   owner = ref(""),
   template = ref(""),
   editVersion = ref(0);
-const steps = ref<{ name: string; parameters: string }[]>([]);
+const steps = ref<TemplateStep[]>([]);
+const sample = ref(false), preview = ref(false);
+const route = computed(() => props.data.routes.find(r => r.code === template.value));
+const panel = ref<HTMLElement>();
 const batchProduct = ref(""),
   batchNo = ref(""),
   quantity = ref(""),
@@ -41,24 +48,38 @@ const open = ref(false),
   error = ref(""),
   message = ref("");
 const write = productionWriter();
-function loadSteps(code: string) {
-  const route = [...props.data.routes, ...(props.data.versions || [])].find(
-    (r) => r.code === code,
-  );
-  steps.value = (route?.nodes || [])
-    .filter((n) => n.stage === "prod")
-    .map((n) => ({ name: n.name, parameters: n.parameters || "" }));
+function loadSteps() {
+  const list: TemplateStep[] = [];
+  for (const node of route.value?.nodes || []) {
+    if (node.stage === "prod") list.push({ ...newStep(list, node.name), parameters: node.parameters || "" });
+  }
+  steps.value = list;
+  sample.value = false;
 }
-function edit(product?: ProductionProduct) {
-  productId.value = product?.id || "";
-  editVersion.value = product?.version || 0;
-  name.value = product?.name || "";
-  owner.value = product?.ownerId || profile.value?.user.id || "";
-  template.value = product?.templateCode || props.data.routes[0]?.code || "";
-  loadSteps(product?.routeCode || template.value);
-  open.value = true;
+async function edit(product?: ProductionProduct, readOnly = false, example?: typeof samples[number]) {
   error.value = "";
   message.value = "";
+  busy.value = true;
+  try {
+    const saved = product && await loadTemplate(product.routeCode, readOnly);
+    productId.value = product?.id || "";
+    editVersion.value = product?.version || 0;
+    name.value = product?.name || (example ? example.name + "（模拟）" : "");
+    owner.value = product?.ownerId || profile.value?.user.id || "";
+    template.value = product?.templateCode || example?.template || props.data.routes[0]?.code || "";
+    sample.value = !!example;
+    preview.value = readOnly;
+    if (saved) steps.value = saved;
+    else if (example) steps.value = sampleSteps(example.template);
+    else loadSteps();
+    open.value = true;
+    await nextTick();
+    panel.value?.scrollIntoView({ block: "start" });
+  } catch (failure) {
+    error.value = (failure as Error).message;
+  } finally {
+    busy.value = false;
+  }
 }
 watch(
   () => props.view,
@@ -118,21 +139,31 @@ async function save() {
 }
 </script>
 <template>
-  <section class="pr-card pr-form">
+  <section ref="panel" class="pr-card pr-form pr-registry">
     <header>
-      <h2>{{ view === "products" ? "产品登记" : "批次管理" }}</h2>
+      <h2>{{ view === "products" ? (data.canRegister ? "产品登记" : "产品目录") : "批次管理" }}</h2>
       <button
-        v-if="view === 'products' ? data.canRegister : data.canManage || data.createWorkshops?.length"
-        class="primary"
+        v-if="view === 'products' ? data.canRegister || open : data.canManage || data.createWorkshops?.length"
+        class="primary" :disabled="busy"
         @click="
           open ? (open = false) : view === 'products' ? edit() : (open = true)
         "
       >
-        {{ open ? "收起" : view === "products" ? "新建产品" : "新建批次" }}
+        {{ open ? (preview ? "返回产品列表" : "收起") : view === "products" ? "新建产品" : "新建批次" }}
       </button>
     </header>
     <p v-if="message" role="status">{{ message }}</p>
-    <form v-if="open" @submit.prevent="save">
+    <div v-if="view === 'products' && data.canRegister && !open" class="pr-actions">
+      <small class="muted">从 B33 样单新建</small>
+      <button v-for="item in samples" :key="item.template" type="button" class="secondary" :disabled="busy"
+        @click="edit(undefined, false, item)">{{ item.name }} · 模拟</button>
+    </div>
+    <p v-if="!open && error" class="pr-error" role="alert">{{ error }}</p>
+    <template v-if="open && preview">
+      <strong>{{ name }} · 工艺版本 {{ editVersion }}</strong>
+      <ProductionTemplateEditor :steps="steps" :workshop="route?.workshop || ''" :equipment="equipment" preview />
+    </template>
+    <form v-else-if="open" @submit.prevent="save">
       <fieldset class="pr-fieldset" :disabled="busy">
         <template v-if="view === 'products'">
           <label
@@ -141,10 +172,10 @@ async function save() {
           <label
             >车间及工艺方向<select
               v-model="template"
-              @change="loadSteps(template)"
+              @change="loadSteps"
             >
               <option v-for="r in data.routes" :key="r.code" :value="r.code">
-                {{ r.workshop }} · {{ r.name }}
+                {{ r.name.startsWith(r.workshop) ? r.name : r.workshop + " · " + r.name }}
               </option>
             </select></label
           >
@@ -156,42 +187,10 @@ async function save() {
               </option>
             </select></label
           >
-          <div class="pr-span">
-            <h3>车间生产工序</h3>
-            <div v-for="(s, i) in steps" :key="i" class="pr-entry-row">
-              <label
-                >第 {{ i + 1 }} 道工序<input
-                  required
-                  v-model.trim="s.name"
-                  maxlength="120"
-              /></label>
-              <label
-                >参数及单位<input v-model.trim="s.parameters" maxlength="1500"
-              /></label>
-              <button
-                type="button"
-                class="secondary"
-                @click="steps.splice(i + 1, 0, { name: '', parameters: '' })"
-              >
-                下方插入
-              </button>
-              <button
-                type="button"
-                class="text-button"
-                @click="steps.splice(i, 1)"
-              >
-                移除
-              </button>
-            </div>
-            <button
-              v-if="!steps.length"
-              type="button"
-              class="secondary"
-              @click="steps.push({ name: '', parameters: '' })"
-            >
-              添加工序
-            </button>
-          </div>
+          <p v-if="sample" class="muted pr-span">模拟草稿仅供核对。指标、单位和频次为示例，设备待选。
+            <span v-if="template === samples[0].template">样单未明确溶糖、乳化的步骤号，已标为待核，未补造第 03 步。</span>
+          </p>
+          <ProductionTemplateEditor :key="template" :steps="steps" :equipment="equipment" :workshop="route?.workshop || ''" />
         </template>
         <template v-else>
           <label
@@ -274,12 +273,12 @@ async function save() {
         </div>
       </fieldset>
     </form>
-    <template v-if="view === 'products'"
+    <template v-if="view === 'products' && !open"
       ><p v-if="!catalog.products.length">尚无已登记产品。</p>
       <article v-for="p in catalog.products" :key="p.id" class="pr-record">
         <div>
           <strong>{{ p.name }}</strong
-          ><button v-if="data.canRegister" class="text-button" @click="edit(p)">
+          ><button v-if="data.canRegister" class="text-button" :disabled="busy" @click="edit(p)">
             编辑产品
           </button>
         </div>
@@ -288,19 +287,7 @@ async function save() {
           {{ data.routes.find((r) => r.code === p.templateCode)?.name }} ·
           负责人 {{ p.owner }} · 工艺版本 {{ p.version }}</small
         >
-        <details>
-          <summary>查看产品工序和参数</summary>
-          <ol>
-            <li
-              v-for="s in data.versions
-                ?.find((r) => r.code === p.routeCode)
-                ?.nodes.filter((n) => n.stage === 'prod')"
-              :key="s.key"
-            >
-              {{ s.name }} {{ s.parameters }}
-            </li>
-          </ol>
-        </details>
+        <button type="button" class="text-button" :disabled="busy" @click="edit(p, true)">查看产品工序和参数</button>
       </article>
     </template>
   </section>

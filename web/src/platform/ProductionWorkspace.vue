@@ -177,7 +177,7 @@ onMounted(() => {
     if (!equipmentView && (overview.value?.canSubmit || overview.value?.createWorkshops?.length || overview.value?.canManage || overview.value?.canRegister))
       void loadCatalog();
   });
-  if (!productsView) void loadEquipment();
+  void loadEquipment();
   if (productsView || equipmentView) return;
   poll=setInterval(()=>{if(!document.hidden && !formBusy.value && !document.activeElement?.matches("input,textarea,select"))void load(undefined,false)},15000);
 });
@@ -220,7 +220,7 @@ onBeforeUnmount(() => {
         <ProductionEquipmentDesk v-if="equipmentView" :items="equipmentItems" :routes="overview.routes"
           :loading="equipmentLoading" :load-failed="!!equipmentError" @reload="loadEquipment" />
         <template v-else>
-        <ProductionRegistry v-if="productsView || (admin && !jobsView)" :view="productsView?'products':'batches'" :data="overview" :catalog="catalog" @saved="registrySaved"/>
+        <ProductionRegistry v-if="productsView || (admin && !jobsView)" :view="productsView?'products':'batches'" :data="overview" :catalog="catalog" :equipment="equipmentItems" @saved="registrySaved"/>
         <div v-if="!productsView" class="pr-body" id="production-batch-area">
           <section class="pr-card pr-picker">
             <header>

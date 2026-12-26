@@ -13,7 +13,13 @@ import org.springframework.web.bind.annotation.*;
 @RequestMapping("/api/v1/production")
 public class ProductionController {
     private final Production service;
-    public ProductionController(Production service) { this.service=service; }
+    private final ProductionTemplates templates;
+    public ProductionController(Production service,ProductionTemplates templates) { this.service=service; this.templates=templates; }
+    /** 按不可变路线版本读取生产表单。须有生产查看权，未知版本返回 404。 */
+    @GetMapping("/routes/{code}/steps")
+    public Map<String,Object> steps(@PathVariable String code,HttpServletRequest r){
+        return ok(Sql.map("items",templates.steps(actor(r),code)),r);
+    }
     /** 旧设备报警只对批次管理岗开放，传入批次标识可取该批完整历史。 */
     @GetMapping("/alarms")
     public Map<String,Object> alarms(@RequestParam(required=false) UUID batchId,HttpServletRequest r){
