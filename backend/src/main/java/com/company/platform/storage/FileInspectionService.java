@@ -37,6 +37,8 @@ public class FileInspectionService {
             String media=!work.scanRequired()||verdict==ClamFileScanner.Verdict.CLEAN
                 ?FileMediaCheck.detect(source,work.name(),work.media()):null;
             // 台账导入仍执行专门的受限工作簿规则，不能因公盘允许普通Office而放宽导入解析。
+            if(media!=null&&"PRODUCTION_HISTORY".equals(work.purpose())&&
+                    !com.company.platform.intake.ImportWorkbook.validContainer(source,com.company.platform.production.ProductionWorkbook.SHEETS))media=null;
             if(media!=null&&Set.of("IMPORT_XLSX","ARCHIVE_CHECKLIST","ARCHIVE_REGISTRATION_CHECKLIST").contains(work.purpose())&&!com.company.platform.intake.ImportWorkbook.validContainer(source))media=null;
             if(!store.verified(work.key(),work.size(),work.sha())) throw SystemFailure.FILE_CHECK_FAILED.fault();
             String checkedMedia=media;
@@ -76,7 +78,7 @@ public class FileInspectionService {
         UUID service; try { service=Inputs.uuid(services.configured(module.equals("ARCHIVE")?"platform.scanner.archive-service-id":module.equals("PLATFORM")?"platform.scanner.platform-service-id":"platform.scanner.service-id")); } catch(RuntimeException e) { throw new ApiFault(503,"SERVICE_IDENTITY_UNAVAILABLE","文件检测服务身份尚未配置，请联系管理员"); }
         if(!Set.of("DRIVE","ARCHIVE","PLATFORM").contains(module)) throw SystemFailure.FILE_CHECK_FAILED.fault();
         // 生产批次会跨车间流转，各岗位原件按本次上传员工的当前部门核验扫描身份。
-        if(purpose.equals("PRODUCTION_RECORD"))return services.require(service,"FILE_CHECK",module,Inputs.uuid(actor.user().get("departmentId")),"FILE_CHECK");
+        if(Set.of("PRODUCTION_RECORD","PRODUCTION_HISTORY").contains(purpose))return services.require(service,"FILE_CHECK",module,Inputs.uuid(actor.user().get("departmentId")),"FILE_CHECK");
         // 凭据上下文是固定审批节点；总经理节点没有所属部门，沿用申请人所属部门限制检测身份。
         String scope=Set.of("IMPORT_XLSX","ARCHIVE_REGISTRATION_CHECKLIST").contains(purpose)?"SELECT id AS department_id FROM iam.department WHERE id=? AND status='ACTIVE'":purpose.equals("EVIDENCE")?"SELECT COALESCE(s.department_id,u.department_id) AS department_id FROM workflow.step s JOIN workflow.instance w ON w.id=s.instance_id JOIN iam.user_account u ON u.id=w.applicant_id WHERE s.id=?":module.equals("ARCHIVE")?"SELECT department_id FROM archive.record WHERE id=?":"SELECT department_id FROM drive.folder WHERE id=?";
         if(purpose.equals("DRIVE_VERSION"))scope="SELECT publishing_department_id AS department_id FROM drive.document WHERE id=? AND status='ACTIVE'";

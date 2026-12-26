@@ -14,7 +14,55 @@ import org.springframework.web.bind.annotation.*;
 public class ProductionController {
     private final Production service;
     private final ProductionTemplates templates;
-    public ProductionController(Production service,ProductionTemplates templates) { this.service=service; this.templates=templates; }
+    private final ProductionHistory history;
+    public ProductionController(Production service,ProductionTemplates templates,ProductionHistory history) {
+        this.service=service; this.templates=templates; this.history=history;
+    }
+
+    /** 仅历史导入岗返回已授权车间的结构化版本，未分配车间返回空列表。 */
+    @GetMapping("/history")
+    public Map<String,Object> versions(HttpServletRequest r){
+        return ok(Sql.map("items",history.versions(actor(r))),r);
+    }
+    /** 按产品与不可变路线取补录列及可选项。无对应关系或车间范围时返回 404。 */
+    @GetMapping("/history/fields")
+    public Map<String,Object> fields(@RequestParam UUID productId,@RequestParam String routeCode,HttpServletRequest r){
+        return ok(history.fields(actor(r),productId,routeCode),r);
+    }
+    /** 与补录共用版本和车间范围。模板首行绑定产品和路线，下载内容不含预警规则。 */
+    @GetMapping("/history/template")
+    public ResponseEntity<byte[]> template(@RequestParam UUID productId,@RequestParam String routeCode,HttpServletRequest r){
+        return ResponseEntity.ok().header("Cache-Control","no-store").header("Content-Disposition","attachment; filename=production-history.xlsx")
+            .contentType(MediaType.parseMediaType(com.company.platform.intake.ImportWorkbook.MEDIA))
+            .body(history.template(actor(r),productId,routeCode));
+    }
+    /** 预检本人上传且已检测的工作簿。版本不符拒绝整份文件，业务错误按总批号返回。 */
+    @PostMapping("/history/preview")
+    public Map<String,Object> preview(@RequestBody Map<String,Object> body,HttpServletRequest r){
+        return ok(service.importHistory(actor(r),op(r),ApiController.requestId(r),"PREVIEW",null,body),r);
+    }
+    /** 仅导入岗可一次提交一个批号。材料有误时返回未写入的回执。 */
+    @PostMapping("/history/manual")
+    public Map<String,Object> manual(@RequestBody Map<String,Object> body,HttpServletRequest r){
+        return ok(service.importHistory(actor(r),op(r),ApiController.requestId(r),"MANUAL",null,body),r);
+    }
+    /** 按本人任务号确认，重试返回原结果。预检失败的批次须修正后重传。 */
+    @PostMapping("/history/{id}/commit")
+    public Map<String,Object> commit(@PathVariable UUID id,HttpServletRequest r){
+        return ok(service.importHistory(actor(r),op(r),ApiController.requestId(r),"COMMIT",id,Map.of()),r);
+    }
+    /** 任务回执含原始错误值，仅本人在原授权范围内可查。 */
+    @GetMapping("/history/{id}")
+    public Map<String,Object> report(@PathVariable UUID id,HttpServletRequest r){return ok(history.report(actor(r),id),r);}
+    /** 导入岗按版本和总批号片段查同车间历史记录，最多 100 批。 */
+    @GetMapping("/history/batches")
+    public Map<String,Object> ledger(@RequestParam UUID productId,@RequestParam String routeCode,@RequestParam(defaultValue="") String search,HttpServletRequest r){
+        return ok(Sql.map("items",history.ledger(actor(r),productId,routeCode,search)),r);
+    }
+    /** 返回授权批次的只读测量与检验轮次，在线批次与范围外批次均返回 404。 */
+    @GetMapping("/history/batches/{id}")
+    public Map<String,Object> historyBatch(@PathVariable UUID id,HttpServletRequest r){return ok(history.detail(actor(r),id),r);}
+
     /** 按不可变路线版本读取生产表单。须有生产查看权，未知版本返回 404。 */
     @GetMapping("/routes/{code}/steps")
     public Map<String,Object> steps(@PathVariable String code,HttpServletRequest r){

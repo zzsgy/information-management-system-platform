@@ -229,14 +229,18 @@ class ProductionRecords {
         return reading;
     }
 
+    static BigDecimal number(String raw){
+        if(!raw.matches("-?[0-9]{1,16}(\\.[0-9]{1,8})?"))throw ApiFault.invalid("请填写数值，最多 16 位整数和 8 位小数");
+        return new BigDecimal(raw);
+    }
+
     void append(Actor actor,UUID reading,int revision,Map<String,Object> metric,Map<String,Object> input,
                         Timestamp at,UUID point,String tag,String reason){
         BigDecimal number=null;
         String value=null;
         if("NUMBER".equals(metric.get("value_type"))){
             String raw=Objects.toString(input.get("value"),"").trim();
-            if(!raw.matches("-?[0-9]{1,16}(\\.[0-9]{1,8})?"))throw ApiFault.invalid("请填写数值，最多 16 位整数和 8 位小数");
-            number=new BigDecimal(raw);
+            number=number(raw);
         }else value=text(input,"value",1500);
         db.update("""
             INSERT INTO portal.production_reading_revision(reading_id,rev,numeric_value,text_value,unit,point_id,point_tag,measured_at,recorded_by,reason)

@@ -47,6 +47,7 @@ public class ProductionWork {
             else if(db.update("UPDATE portal.production_product SET name=?,route_code=?,owner_id=?,version=version+1 WHERE id=? AND version=?",
                 name,revision,owner,id,integer(body.get("version"),0,1,Integer.MAX_VALUE))!=1)throw ApiFault.conflict("产品已更新，请刷新后重试");
         }catch(org.springframework.dao.DuplicateKeyException duplicate){throw ApiFault.conflict("已有同名产品");}
+        db.update("INSERT INTO portal.production_product_route(product_id,route_code) VALUES(?,?)",product,revision);
         return product;
     }
 

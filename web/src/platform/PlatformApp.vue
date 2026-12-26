@@ -42,6 +42,7 @@ import WorkspaceSidebar from "./WorkspaceSidebar.vue";
 import ServiceHealthNotice from "./ServiceHealthNotice.vue";
 /** 生产岗位与经营大屏按需加载，共用当前登录会话。 */
 const ProductionWorkspace = defineAsyncComponent(() => import("./ProductionWorkspace.vue"));
+const ProductionHistory = defineAsyncComponent(() => import("./ProductionHistory.vue"));
 const ProductionLeader = defineAsyncComponent(() => import("./ProductionLeader.vue"));
 const ProductionDashboard = defineAsyncComponent(() => import("./ProductionDashboard.vue"));
 /** 首页扩展页面仅在访问时加载，员工不下载全部内容管理表单。 */
@@ -546,6 +547,7 @@ const productionDisplay = computed(() => ['production/dashboard', 'production/le
         <DriveDiagnosis v-else-if="allowedRoute === 'diagnosis'" />
         <PendingHandover v-else-if="allowedRoute === 'approval-handover' || allowedRoute === 'draft-handover'"
           :archive="allowedRoute === 'draft-handover'" />
+        <ProductionHistory v-else-if="allowedRoute === 'production/history'" />
         <ProductionLeader v-else-if="allowedRoute === 'production/leader'" />
         <ProductionDashboard v-else-if="allowedRoute === 'production/dashboard'" />
         <ProductionWorkspace v-else-if="allowedRoute === 'production' || allowedRoute === 'production/admin'"

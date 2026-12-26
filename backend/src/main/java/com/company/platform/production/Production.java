@@ -24,13 +24,15 @@ public class Production {
     private final ProductionPapers papers;
     private final ProductionQuality quality;
     private final ProductionDelivery delivery;
+    private final ProductionHistory history;
     private final IdentityService identity;
     private final Audit audit;
     private final StorageFiles files;
     private final StorageBoundaries protection;
 
     public Production(Sql db,IdentityService identity,Audit audit,StorageFiles files,StorageBoundaries protection,ProductionWork work,ProductionRecords records,ProductionMonitoring monitoring,
-                      ProductionPapers papers,ProductionQuality quality,ProductionDelivery delivery) {
+                      ProductionPapers papers,ProductionQuality quality,ProductionDelivery delivery,ProductionHistory history) {
+        this.history=history;
         this.papers=papers; this.quality=quality; this.delivery=delivery;
         this.monitoring=monitoring;
         this.records=records;
@@ -365,6 +367,16 @@ public class Production {
         audit.event(actor.userId(),"PLATFORM","PRODUCTION",id,action,"SUCCEEDED",request);
         return Sql.map("id",id);
     }
+    @Transactional
+    public Map<String,Object> importHistory(Actor actor,UUID op,UUID request,String action,UUID id,Map<String,Object> body){
+        var receipt=command(actor,op,request,ProductionHistory.IMPORT,"PRODUCTION_HISTORY_"+action,id,body,()->switch(action){
+            case "PREVIEW","MANUAL" -> history.preview(actor,body,action.equals("MANUAL"));
+            case "COMMIT" -> history.commit(actor,id);
+            default -> throw ApiFault.invalid("不支持的历史资料操作");
+        });
+        return history.report(actor,(UUID)receipt.get("id"));
+    }
+
     /** 原批次管理岗保留建批权。中控独立建批按产品的实际车间核对授权，同一产品的总批号不可重复。 */
     @Transactional
     public Map<String,Object> createBatch(Actor actor,UUID operation,UUID request,Map<String,Object> body) {

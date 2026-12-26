@@ -85,6 +85,7 @@ export async function uploadArchivePdf(
     | "ARCHIVE_CHECKLIST"
     | "ARCHIVE_REGISTRATION_CHECKLIST"
     | "PRODUCTION_RECORD"
+    | "PRODUCTION_HISTORY"
     | "ARCHIVE_ATTACHMENT" = "ARCHIVE_PDF",
   /** 导入所属模块；普通档案和凭据仍固定为 ARCHIVE。 */ module:
     | "ARCHIVE"
@@ -92,6 +93,7 @@ export async function uploadArchivePdf(
 ) {
   const workbook = [
     "IMPORT_XLSX",
+    "PRODUCTION_HISTORY",
     "ARCHIVE_CHECKLIST",
     "ARCHIVE_REGISTRATION_CHECKLIST",
   ].includes(purpose);

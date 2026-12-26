@@ -30,6 +30,9 @@ public final class ImportWorkbook {
     /** 原表行号及固定列值，用于精确错误定位。 */
     public record Row(/** Excel 原行号。 */ int number,/** 列名到文本。 */ Map<String,Object> values) { }
     /** 类型检测只读取有界包结构，业务字段交由预检校验。 */
+    public static boolean validContainer(Path path,List<String> sheets){
+        try {parts(path,Set.of(sheets));return true;} catch(Exception failure){return false;}
+    }
     public static boolean validContainer(Path path){try{parts(path);return true;}catch(Exception failure){return false;}}
     /** 单机员工表只进入临时文件供受限解析，解析完成后立即删除。 */
     static List<Row> readEmployeeWorkbook(byte[] bytes){

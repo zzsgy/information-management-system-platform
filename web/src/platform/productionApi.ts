@@ -216,8 +216,11 @@ export async function downloadProductionAttachment(
   batchId: string,
   attachment: NonNullable<ProductionSubmission["attachment"]>,
 ) {
+  return downloadProductionFile(`/api/v1/production/batches/${encodeURIComponent(batchId)}/attachments/${encodeURIComponent(attachment.id)}`, attachment.name);
+}
+export async function downloadProductionFile(path: string, name: string) {
   const response = await requestFetch(
-    `/api/v1/production/batches/${encodeURIComponent(batchId)}/attachments/${encodeURIComponent(attachment.id)}`,
+    path,
     {
       credentials: "same-origin",
       cache: "no-store",
@@ -228,11 +231,11 @@ export async function downloadProductionAttachment(
       },
     },
   );
-  if (!response.ok) throw await responseError(response, "附件下载失败");
+  if (!response.ok) throw await responseError(response, "文件下载失败");
   const url = URL.createObjectURL(await response.blob());
   const link = document.createElement("a");
   link.href = url;
-  link.download = attachment.name;
+  link.download = name;
   link.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }

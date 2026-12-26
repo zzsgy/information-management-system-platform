@@ -10,12 +10,27 @@ import org.springframework.stereotype.Component;
 public class ProductionFiles implements StorageDomainPolicy {
     private final Sql db;
     public ProductionFiles(Sql db){this.db=db;}
-    public boolean supports(String module,String purpose){return module.equals("PLATFORM")&&purpose.equals("PRODUCTION_RECORD");}
-    public void require(Actor actor,String module,String purpose,UUID batch,String action){
-        actor.require(Production.VIEW);actor.require(Production.SUBMIT);
-        Production.requireLegacy(db.required("""
-            SELECT entry_mode,data_origin FROM portal.production_batch b WHERE b.id=? AND (b.product_id IS NULL OR EXISTS
-              (SELECT 1 FROM portal.production_duty d WHERE d.batch_id=b.id AND d.person_id=?))
-            """,batch,actor.userId()));
+    public boolean supports(String module,String purpose){
+        return module.equals("PLATFORM")&&(purpose.equals("PRODUCTION_RECORD")||purpose.equals("PRODUCTION_HISTORY"));
+    }
+    public void require(Actor actor,String module,String purpose,UUID context,String action){
+        actor.require(Production.VIEW);
+        if(purpose.equals("PRODUCTION_HISTORY")){
+            actor.require(ProductionHistory.IMPORT);
+            db.required("""
+                SELECT p.product_id FROM portal.production_product_route p JOIN portal.production_route r ON r.code=p.route_code
+                JOIN portal.production_recorder_scope s ON s.workshop=r.workshop AND s.purpose='IMPORT' AND s.enabled
+                WHERE p.product_id=? AND s.user_id=?
+                """,context,actor.userId());
+            return;
+        }
+        actor.require(Production.SUBMIT);
+        db.required("""
+            SELECT b.id FROM portal.production_batch b WHERE b.id=? AND b.data_origin='ONLINE' AND (
+              b.product_id IS NULL OR EXISTS (SELECT 1 FROM portal.production_duty d WHERE d.batch_id=b.id AND d.person_id=?)
+              OR (b.entry_mode='STRUCTURED' AND ? AND EXISTS (
+                SELECT 1 FROM portal.production_node n JOIN portal.production_recorder_scope s ON s.workshop=n.execution_site
+                WHERE n.route_code=b.route_code AND (n.stage='prod' OR n.key='qc') AND s.user_id=? AND s.purpose='ENTRY' AND s.enabled)))
+            """,context,actor.userId(),actor.actions().contains(Production.CREATE),actor.userId());
     }
 }

@@ -886,4 +886,122 @@ class ProductionIntegrationTest {
         assertArrayEquals(pdf,Files.readAllBytes(production.download(staff,a,object,key()).path()));
         assertArrayEquals(pdf,Files.readAllBytes(production.download(admin,a,object,key()).path()));
     }
+    @Autowired com.company.platform.production.ProductionHistory history;
+
+    private Actor importer(String site){
+        var u=user("PRODUCTION_IMPORT");
+        setScope(u,"PRODUCTION_IMPORT",List.of("IMPORT:"+site));
+        return loginAgain(u);
+    }
+
+    private UUID checkedUpload(Actor actor,UUID context,byte[] bytes,boolean workbook) throws Exception {
+        db.update("INSERT INTO iam.service_identity(id,service_type,name,allowed_module,department_scope,allowed_actions,credential_ref,valid_until) VALUES(?,'FILE_CHECK','生产测试扫描','PLATFORM',?::uuid[],'{FILE_CHECK}','isolated',CURRENT_TIMESTAMP+interval '1 day')",SCANNER,"{"+department+"}");
+        String sha=digest(bytes,"SHA-256");
+        var body=Sql.map("module","PLATFORM","businessContextId",context,"originalName",workbook?"纸单.xlsx":"检验单.pdf",
+            "expectedSize",bytes.length,"expectedSha256",sha,"expectedMediaType",workbook?com.company.platform.intake.ImportWorkbook.MEDIA:"application/pdf",
+            "purpose",workbook?"PRODUCTION_HISTORY":"PRODUCTION_RECORD");
+        UUID upload=(UUID)uploads.create(actor,body,key(),key()).get("uploadId");
+        uploads.part(actor,upload,1,"bytes 0-"+(bytes.length-1)+"/"+bytes.length,bytes.length,sha,new ByteArrayInputStream(bytes),key());
+        var task=uploads.complete(actor,upload,Map.of("partCount",1,"finalSha256",sha),key(),key());
+        UUID job=(UUID)task.get("jobId");
+        assembly.assemble(actor,job,key());
+        inspection.inspect(actor,job,key());
+        return upload;
+    }
+
+    @Test void structuredQualityAcceptsInspectedOriginal() throws Exception {
+        var f=createRunFixture();
+        pickMaterials(f.batch());
+        var run=execute(staff,f.batch(),"START",starting(f));
+        var point=db.required("SELECT id FROM portal.production_test_point WHERE form_id=?",f.qc()).get("id");
+        var request=execute(staff,run,"REQUEST",Sql.map("pointId",point,"runVersion",1,"senderName","员工A","sentAt","2026-12-01T02:03:00Z"));
+        var upload=checkedUpload(staff,f.batch(),"%PDF-1.4\nQC original".getBytes(StandardCharsets.UTF_8),false);
+        var round=execute(staff,request,"ROUND",Sql.map("runVersion",2,"reportNo","质检01","conclusion","完成","finishedAt","2026-12-01T02:10:00Z",
+            "values",List.of(),"uploadId",upload));
+        assertEquals(1,db.count("""
+            SELECT count(*) FROM portal.production_test_round r JOIN portal.production_submission s ON s.id=r.submission_id
+            WHERE r.id=? AND s.object_id IS NOT NULL
+            """,round));
+    }
+
+    private void fill(org.apache.poi.ss.usermodel.Sheet sheet,String... values){
+        var row=sheet.createRow(sheet.getLastRowNum()+1);
+        for(int i=0;i<values.length;i++)row.createCell(i).setCellValue(values[i]);
+    }
+
+    @Test void historyRoundTripIsScopedAndCommitsOnlyEligibleBatches() throws Exception {
+        var f=createRunFixture();
+        var author=importer("B33");
+        var route=history.versions(author).getFirst();
+        var product=(UUID)route.get("productId");
+        var code=(String)route.get("routeCode");
+        assertTrue(history.versions(importer("B15")).isEmpty());
+        assertEquals(403,assertThrows(ApiFault.class,()->history.template(staff,product,code)).status);
+        String equipment=(String)db.required("SELECT code FROM portal.production_equipment WHERE id=?",f.machine()).get("code");
+        var owner=leader("PRODUCTION_RULE","B33");
+        production.saveRule(owner,key(),key(),Sql.map("metricId",f.repeat(),"version",0,"enabled",true,"lowLimit","0","highLimit","10"));
+        var out=new java.io.ByteArrayOutputStream();
+        try(var book=new org.apache.poi.xssf.usermodel.XSSFWorkbook(new ByteArrayInputStream(history.template(author,product,code)))){
+            assertEquals("@",book.getSheetAt(0).getColumnStyle(0).getDataFormatString());
+            fill(book.getSheetAt(0),"0001","JL01","QC01","合格");
+            fill(book.getSheetAt(0),"0002");
+            fill(book.getSheetAt(0),"0003");
+            fill(book.getSheetAt(0),"0004");
+            fill(book.getSheetAt(1),"0004","A","","","F","N","1","3","kg");
+            book.getSheetAt(1).getRow(2).getCell(2).setCellValue(101d);
+            fill(book.getSheetAt(1),"0001","A",equipment,"SIM-01","F","N","1","29.5","kg","2021-03-04 14:10:06");
+            fill(book.getSheetAt(1),"0001","A","","","F","N","2","0","kg");
+            fill(book.getSheetAt(1),"0002","A","","","F","T","","完整");
+            fill(book.getSheetAt(1),"0002","A","","","F","N","1","1","g");
+            fill(book.getSheetAt(2),"0001","A","Q","Q1","1","1","R1","待复核","","N","1","4","kg");
+            fill(book.getSheetAt(2),"0001","A","Q","Q1","1","2","R2","复检完成");
+            book.write(out);
+        }
+        UUID upload=checkedUpload(author,product,out.toByteArray(),true);
+        var preview=production.importHistory(author,key(),key(),"PREVIEW",null,Sql.map("productId",product,"routeCode",code,"uploadId",upload));
+        assertEquals("PREVIEW",preview.get("state"));
+        assertTrue(preview.get("errors").toString().contains("单位"));
+        assertTrue(history.ledger(author,product,code,"").isEmpty());
+        var id=(UUID)preview.get("id");
+        var another=importer("B33");
+        assertEquals(404,assertThrows(ApiFault.class,()->history.report(another,id)).status);
+        var source=Sql.map("productId",product,"routeCode",code,"rows",List.of(Map.of("sheet",0,"cells",List.of("0003","JL","",""))));
+        assertEquals("FINISHED",production.importHistory(author,key(),key(),"MANUAL",null,source).get("state"));
+        var result=production.importHistory(author,key(),key(),"COMMIT",id,Map.of());
+        assertEquals(result,production.importHistory(author,key(),key(),"COMMIT",id,Map.of()));
+        assertEquals(3,((List<?>)result.get("errors")).size());
+        assertTrue(result.get("errors").toString().contains("original=101"));
+        var ledger=history.ledger(another,product,code,"000");
+        assertEquals(2,ledger.size());
+        assertTrue(history.ledger(author,product,code,"0002").isEmpty());
+        var row=history.ledger(author,product,code,"0001").getFirst();
+        assertEquals("EXCEL",row.get("dataOrigin"));
+        assertEquals("QC01",row.get("qcDocumentNo"));
+        UUID batch=(UUID)row.get("id");
+        var detail=history.detail(author,batch);
+        assertEquals(3,((List<?>)detail.get("readings")).size());
+        assertEquals(2,((List<?>)detail.get("rounds")).size());
+        assertEquals(404,assertThrows(ApiFault.class,()->production.detail(admin,batch)).status);
+        assertEquals(0,db.count("SELECT count(*) FROM portal.production_alert"));
+        var trend=production.trends(owner,f.repeat(),batch);
+        assertEquals("2021-03-04T06:10:06Z",trend.getFirst().get("measuredAt"));
+        assertNull(trend.getLast().get("measuredAt"));
+        assertEquals("0",trend.getLast().get("value"));
+        assertEquals("FAILED",production.importHistory(author,key(),key(),"MANUAL",null,source).get("state"));
+    }
+
+    @Test void invalidManualRecordsCannotWritePartialBatch(){
+        createRunFixture();
+        var author=importer("B33");
+        var route=history.versions(author).getFirst();
+        var body=Sql.map("productId",route.get("productId"),"routeCode",route.get("routeCode"),"rows",List.of(
+            Map.of("sheet",0,"cells",List.of("0004","","","")),
+            Map.of("sheet",1,"cells",List.of("0004","A","","","F","T","","已记录","","")),
+            Map.of("sheet",1,"cells",List.of("0004","A","","","F","T","","重复","","")),
+            Map.of("sheet",1,"cells",List.of("0004","B","无效设备","","F","T","","备注","","")),
+            Map.of("sheet",1,"cells",List.of("0004","A","","","F","N","3","2","kg","2022-02-30 11:30:00"))));
+        var failed=production.importHistory(author,key(),key(),"MANUAL",null,body);
+        assertEquals(3,((List<?>)failed.get("errors")).size());
+        assertEquals(0,db.count("SELECT count(*) FROM portal.production_batch WHERE batch_no='0004'"));
+    }
 }
