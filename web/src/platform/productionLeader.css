@@ -47,6 +47,7 @@
 .leader nav { margin: 24px 0; border-bottom: 1px solid var(--edge); gap: 0 15px; }
 .leader nav button { padding: 12px 14px; background: none; border: none; border-bottom: 3px solid transparent; border-radius: 0; color: var(--muted); }
 .leader nav button[aria-pressed=true] { color: var(--jade); border-color: currentColor; font-weight: 650; }
+.leader nav .demo-toggle { margin-left: auto; color: #ffd390; border: 1px solid #776044; border-radius: 8px; font-size: .93em; padding: 6px 12px; }
 nav b { font-size: .86em; margin-left: 5px; background: #254251; color: #f2f7ff; padding: 1px 9px; border-radius: 16px; }
 .inbox { display: grid; grid-template-columns: 1.55fr 1fr; gap: 20px; align-items: start; }
 .panel { min-width: 0; border: 1px solid var(--edge); border-radius: 16px; padding: 22px; background: #102233; }

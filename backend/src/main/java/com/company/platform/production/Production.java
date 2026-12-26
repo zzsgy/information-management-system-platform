@@ -184,6 +184,10 @@ public class Production {
     @Transactional(readOnly=true)
     public List<Map<String,Object>> leaderAlerts(Actor actor){return monitoring.alerts(actor,false);}
     @Transactional(readOnly=true)
+    public List<Map<String,Object>> leaderBatches(Actor actor){return monitoring.batches(actor);}
+    @Transactional(readOnly=true)
+    public List<Map<String,Object>> leaderRecords(Actor actor,List<UUID> ids){return monitoring.records(actor,ids);}
+    @Transactional(readOnly=true)
     public List<Map<String,Object>> handledAlerts(Actor actor){return monitoring.alerts(actor,true);}
     @Transactional(readOnly=true)
     public Map<String,Object> leaderAlert(Actor actor,UUID id){return monitoring.alert(actor,id);}

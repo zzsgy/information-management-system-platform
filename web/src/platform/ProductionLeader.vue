@@ -3,6 +3,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { api, ApiError } from "./api";
 import { productionWriter, productionTime } from "./productionApi";
 import ProductionTrend from "./ProductionTrend.vue";
+import ProductionBatches from "./ProductionBatches.vue";
 
 /** 指标归属确定的路线版本，同名工序按显示序号和表单区分。 */
 interface Metric {
@@ -28,7 +29,7 @@ interface Alert extends Limits {
 interface Detail extends Alert {
   actions: { seq: number; action: Action; note: string; actedAt: string; operator: string }[];
 }
-const tabs = ["待处理", "来源已更正", "已处理", "阈值规则", "历史趋势"] as const;
+const tabs = ["待处理", "来源已更正", "已处理", "阈值规则", "历史趋势", "历史批次"] as const;
 type Tab = typeof tabs[number];
 const tab = ref<Tab>("待处理");
 const directory = ref<Directory>(), pending = ref<Alert[]>([]), handled = ref<Alert[]>([]);
@@ -36,7 +37,8 @@ const detail = ref<Detail>(), note = ref(""), selected = ref("");
 const live = computed(() => pending.value.filter(item => !item.corrected));
 const corrected = computed(() => pending.value.filter(item => item.corrected));
 const list = computed(() => tab.value === "待处理" ? live.value : tab.value === "来源已更正" ? corrected.value : handled.value);
-const monitor = computed(() => tab.value !== "历史趋势" && tab.value !== "阈值规则");
+const monitor = computed(() => ["待处理", "来源已更正", "已处理"].includes(tab.value));
+const demo = ref(false);
 const error = ref(""), success = ref(""), denied = ref(false), busy = ref(false);
 const last = ref(""), offline = ref(false);
 const write = productionWriter();
@@ -79,7 +81,7 @@ async function loadDirectory() {
   if (!metrics.value.some(m => m.id === metricId.value)) metricId.value = metrics.value[0]?.id || "";
   resetLimits();
 }
-// 轮询只刷新预警，避免覆盖领导正在输入的规则和处理备注，也不延长登录时间。
+// 预警更新成功后，批次页按同一节奏刷新。不覆盖正在输入的规则和处理备注，也不延长登录时间。
 async function refresh() {
   if (loading || denied.value || busy.value) return;
   loading = true;
@@ -133,10 +135,12 @@ watch(metricId, () => { point.value = ""; resetLimits(); success.value = error.v
 watch(point, () => { resetLimits(); success.value = error.value = ""; });
 async function changeTab(t: Tab, target?: string) {
   tab.value = t;
+  demo.value = false;
   await selectAlert("");
   success.value = error.value = "";
   try {
     if (monitor.value) { await refresh(); return; }
+    if (t === "历史批次") return;
     await loadDirectory();
     if (target) {
       const found = directory.value?.metrics.find(m => m.id === target);
@@ -179,7 +183,7 @@ async function handle(action: Action) {
         <path d="M6 22H14L18 11L24 31L28 19L31 22H36" stroke="#75e6cc" stroke-width="2.5" stroke-linejoin="round" fill="none"/>
       </svg><div><h1>生产预警中心</h1><small>领导办公室 · 独立监测</small></div></div>
       <div class="sync" v-if="!denied">
-        <span :class="{lost: offline}">{{ offline ? '刷新中断 · 正在重试' : last ? '每 5 秒刷新' : '正在连接' }}</span>
+        <span :class="{lost: offline}">{{ offline ? '刷新中断 · 正在重试' : last ? '预警每 5 秒刷新' : '正在连接' }}</span>
         {{ last ? '最近更新 ' + last : '' }}
         <button type="button" :disabled="busy" @click="refresh">立即刷新</button>
       </div>
@@ -191,6 +195,9 @@ async function handle(action: Action) {
       <nav aria-label="监测视图">
         <button v-for="t in tabs" :key="t" :aria-pressed="t === tab" :disabled="busy" @click="changeTab(t)">
           {{ t }} <b v-if="t === '待处理'">{{ live.length }}</b><b v-if="t === '来源已更正'">{{ corrected.length }}</b>
+        </button>
+        <button v-if="tab === '历史批次'" class="demo-toggle" @click="demo = !demo">
+          {{ demo ? "退出模拟演示" : "查看模拟数据" }}
         </button>
       </nav>
       <p v-if="error" role="alert">{{ error }}</p>
@@ -248,6 +255,7 @@ async function handle(action: Action) {
           <p v-else class="empty">{{ selected ? '正在读取详情…' : '选择一条预警查看详情' }}</p>
         </aside>
       </div>
+      <ProductionBatches v-else-if="tab === '历史批次'" :key="String(demo)" :demo="demo" :refresh-key="last" @denied="expire" />
       <section v-else class="panel settings">
         <div class="section-title"><h2>{{ tab }}</h2><span>同一产品的各工艺版本分别展示</span></div>
         <p v-if="!products.size" class="empty">当前可见范围没有可用的数值指标。</p>

@@ -195,6 +195,57 @@ class ProductionMonitoring {
         return id;
     }
 
+    /** 领导查询独立于员工填报权限。保留未开工的工序，以及只有纸单记录的旧版本。 */
+    private static final String BATCH_SCOPE="""
+         FROM portal.production_batch b
+         JOIN portal.production_node n ON n.route_code=b.route_code AND n.stage='prod'
+         LEFT JOIN portal.production_step_run s ON s.batch_id=b.id AND s.node_key=n.key
+         JOIN portal.production_recorder_scope sc ON sc.workshop=coalesce(s.execution_site,n.execution_site)
+              AND sc.purpose='LEADER' AND sc.enabled AND sc.user_id=?
+        """;
+
+    /** 仅用实测时间确定先后，避免把刚导入的旧纸单当成最新生产批次。 */
+    List<Map<String,Object>> batches(Actor actor){
+        requireLeader(actor);
+        return db.rows("""
+            SELECT b.id,b.batch_no,b.product_name,b.route_code,p.version AS product_version,sc.workshop AS execution_site,
+                   b.data_origin,b.node_key='stored' AS stored,b.created_at,
+                   min(r.measured_at) AS first_at,max(r.measured_at) AS last_at
+            """+BATCH_SCOPE+"""
+            LEFT JOIN portal.production_product p ON p.id=b.product_id AND p.route_code=b.route_code
+            LEFT JOIN portal.production_current_reading r ON r.run_id=s.id AND r.round_id IS NULL
+            WHERE b.entry_mode='STRUCTURED' AND NOT b.is_sample
+            GROUP BY b.id,p.version,sc.workshop
+            ORDER BY b.created_at DESC,b.id
+            """,actor.userId()).stream().map(row->Sql.view(row,
+            "id,batch_no,product_name,route_code,product_version,execution_site,data_origin,stored,created_at,first_at,last_at")).toList();
+    }
+
+    /** 按实际执行车间再限定所选批号。单次、多次及请验分轮展开，只取每条读数的有效版本。 */
+    List<Map<String,Object>> records(Actor actor,List<UUID> ids){
+        requireLeader(actor);
+        if(ids.isEmpty()||ids.size()>7)throw ApiFault.invalid("每次可查看 1 至 7 个批次");
+        return db.rows("""
+            SELECT b.id AS batch_id,n.key AS node_key,n.display_no,n.name AS node_name,
+                   s.state,s.equipment_snapshot,f.name AS form_name,m.id AS metric_id,m.name AS metric_name,
+                   m.value_type,m.unit,m.mode,r.occurrence,r.measured_at,r.point_tag,r.rev,
+                   coalesce(r.numeric_value::text,r.text_value) AS value,
+                   t.name AS test_name,q.seq AS request_no,a.round_no,a.conclusion,a.report_no
+            """+BATCH_SCOPE+"""
+            LEFT JOIN portal.production_form f ON f.route_code=n.route_code AND f.node_key=n.key
+            LEFT JOIN portal.production_metric m ON m.form_id=f.id
+            LEFT JOIN portal.production_test_point t ON t.form_id=f.id
+            LEFT JOIN portal.production_test_request q ON q.run_id=s.id AND q.point_id=t.id
+            LEFT JOIN portal.production_test_round a ON a.request_id=q.id
+            LEFT JOIN portal.production_current_reading r ON r.run_id=s.id AND r.metric_id=m.id
+                AND r.round_id IS NOT DISTINCT FROM a.id
+            WHERE b.entry_mode='STRUCTURED' AND NOT b.is_sample AND b.id=ANY(?)
+            ORDER BY b.id,n.seq,f.sort_order,q.seq,a.round_no,m.sort_order,r.measured_at,r.occurrence
+            """,actor.userId(),ids.toArray(UUID[]::new)).stream().map(row->Sql.view(row,
+            "batch_id,node_key,display_no,node_name,state,equipment_snapshot,form_name,metric_id,metric_name,value_type,unit,mode,"
+            +"occurrence,measured_at,point_tag,rev,value,test_name,request_no,round_no,conclusion,report_no")).toList();
+    }
+
     /** 只比较同一工艺版指标。普通岗位按职责或代录范围查阅，所有来源只投影有效读数，不附带规则。 */
     List<Map<String,Object>> trends(Actor actor,UUID metric,UUID batch){
         actor.require(Production.VIEW);

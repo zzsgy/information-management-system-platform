@@ -73,6 +73,16 @@ public class ProductionController {
     public Map<String,Object> alarms(@RequestParam(required=false) UUID batchId,HttpServletRequest r){
         return ok(Sql.map("items",service.equipmentAlarms(actor(r),batchId)),r);
     }
+    /** 领导可查看本人获授权车间的结构化批次，撤权时拒绝读取。 */
+    @GetMapping("/leader/batches")
+    public Map<String,Object> leaderBatches(HttpServletRequest r){
+        return ok(Sql.map("items",service.leaderBatches(actor(r))),r);
+    }
+    /** 一次读取当前批、五个对照批和一个点选批。越权批号不返回记录。 */
+    @GetMapping("/leader/batches/records")
+    public Map<String,Object> leaderRecords(@RequestParam List<UUID> ids,HttpServletRequest r){
+        return ok(Sql.map("items",service.leaderRecords(actor(r),ids)),r);
+    }
     /** 按实际车间列出待处理预警，done=true 单独查历史，无查看权或车间范围返回 403。 */
     @GetMapping("/leader/alerts")
     public Map<String,Object> leaderAlerts(@RequestParam(defaultValue="false") boolean done,HttpServletRequest r){

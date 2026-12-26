@@ -439,6 +439,15 @@ class ProductionIntegrationTest {
             assertEquals(receipt,production.execution(staff,operation,key(),run,"RECORD",input));
         }
         assertEquals(values,production.trends(staff,f.repeat(),f.batch()).stream().map(r->r.get("value")).toList());
+        var rows=production.leaderRecords(owner,List.of(f.batch()));
+        assertEquals(values,rows.stream().filter(r->f.repeat().equals(r.get("metricId"))).map(r->r.get("value")).toList());
+        assertTrue(rows.stream().anyMatch(r->"11".equals(r.get("displayNo"))&&r.get("state")==null));
+        assertEquals(403,assertThrows(ApiFault.class,()->production.leaderBatches(staff)).status);
+        assertEquals(403,assertThrows(ApiFault.class,()->production.leaderRecords(staff,List.of(f.batch()))).status);
+        assertEquals(400,assertThrows(ApiFault.class,()->production.leaderRecords(owner,Collections.nCopies(8,f.batch()))).status);
+        var remote=leader("PRODUCTION_LEADER_VIEW","B15");
+        assertTrue(production.leaderBatches(remote).isEmpty());
+        assertTrue(production.leaderRecords(remote,List.of(f.batch())).isEmpty());
         var alerts=production.leaderAlerts(owner);
         assertEquals(2,alerts.size());
         assertEquals(Set.of("55","82"),alerts.stream().map(a->a.get("triggerValue").toString()).collect(java.util.stream.Collectors.toSet()));
@@ -1084,6 +1093,15 @@ class ProductionIntegrationTest {
         assertEquals("2021-03-04T06:10:06Z",trend.getFirst().get("measuredAt"));
         assertNull(trend.getLast().get("measuredAt"));
         assertEquals("0",trend.getLast().get("value"));
+        var batches=production.leaderBatches(owner);
+        assertEquals(List.of("EXCEL","MANUAL","ONLINE"),batches.stream().map(b->b.get("dataOrigin").toString()).sorted().toList());
+        assertNull(batches.stream().filter(b->"0003".equals(b.get("batchNo"))).findFirst().orElseThrow().get("lastAt"));
+        var paper=batches.stream().filter(b->batch.equals(b.get("id"))).findFirst().orElseThrow();
+        assertEquals("EXCEL",paper.get("dataOrigin"));
+        assertEquals("2021-03-04T06:10:06Z",paper.get("lastAt"));
+        var records=production.leaderRecords(owner,List.of(f.batch(),batch));
+        assertTrue(records.stream().anyMatch(r->"0".equals(r.get("value"))&&r.get("measuredAt")==null));
+        assertTrue(records.stream().anyMatch(r->"复检完成".equals(r.get("conclusion"))&&Integer.valueOf(2).equals(r.get("roundNo"))));
         assertEquals("FAILED",production.importHistory(author,key(),key(),"MANUAL",null,source).get("state"));
     }
 
