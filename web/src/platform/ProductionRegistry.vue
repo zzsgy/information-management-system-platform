@@ -31,8 +31,10 @@ const author = ref(""),
   approver = ref(""),
   reviewer = ref("");
 const materials = ref([{ name: "", quantity: "", unit: "" }]);
+const batchProducts = computed(() => props.data.canManage ? props.catalog.products :
+  props.catalog.products.filter(p => props.data.createWorkshops?.includes(p.workshop)));
 const selected = computed(() =>
-  props.catalog.products.find((p) => p.id === batchProduct.value),
+  batchProducts.value.find((p) => p.id === batchProduct.value),
 );
 const open = ref(false),
   busy = ref(false),
@@ -120,7 +122,7 @@ async function save() {
     <header>
       <h2>{{ view === "products" ? "产品登记" : "批次管理" }}</h2>
       <button
-        v-if="view === 'products' ? data.canRegister : data.canManage"
+        v-if="view === 'products' ? data.canRegister : data.canManage || data.createWorkshops?.length"
         class="primary"
         @click="
           open ? (open = false) : view === 'products' ? edit() : (open = true)
@@ -195,7 +197,7 @@ async function save() {
           <label
             >已登记产品<select v-model="batchProduct" required>
               <option value="">选择产品</option>
-              <option v-for="p in catalog.products" :key="p.id" :value="p.id">
+              <option v-for="p in batchProducts" :key="p.id" :value="p.id">
                 {{ p.name }} · {{ p.workshop }}
               </option>
             </select></label

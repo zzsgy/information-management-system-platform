@@ -23,6 +23,10 @@ public class DirectoryService {
             Map.entry("APPROVAL_DELETER", List.of("PLATFORM.APPROVAL_DELETE")),
             Map.entry("APPROVAL_REASSIGN", List.of("PLATFORM.APPROVAL_REASSIGN")),
             Map.entry("TRANSFER_MANAGER", List.of("PLATFORM.PERSONNEL_TRANSFER")));
+    /** 车间范围与业务任职同时保存。不可用的用途随最后一个相应角色一起撤销。 */
+    private static final Map<String,String> PRODUCTION_SCOPES = Map.of(
+        "PRODUCTION_CREATE","ENTRY", "PRODUCTION_CORRECT","CORRECT", "PRODUCTION_IMPORT","IMPORT",
+        "PRODUCTION_LEADER_VIEW","LEADER", "PRODUCTION_RULE","LEADER", "PRODUCTION_HANDLE","LEADER");
     /** 对外部门和权限字段白名单。 */
     public static final String DEPARTMENT_FIELDS = "id,code,name,parent_id,status,sort_order,row_version";
     /** 名片资料仅通过人员管理投影返回。 */
@@ -363,8 +367,38 @@ public class DirectoryService {
                 "SELECT r.* FROM iam.user_role ur JOIN iam.role r ON r.id=ur.role_id WHERE ur.user_id=? AND ur.state='ACTIVE' ORDER BY r.module,r.code",
                 id).stream().filter(r -> modules.contains(r.get("module")))
                 .map(r -> Sql.view(r, IdentityService.ROLE_FIELDS)).toList();
-        return Sql.map("userId", id, "roles", roles, "authVersion", user.get("auth_version"),
+        var result=Sql.map("userId", id, "roles", roles, "authVersion", user.get("auth_version"),
                 "itSharedAccount", user.get("it_shared_account"));
+        if(modules.contains("PLATFORM"))result.put("productionScopes",productionScopes(id));
+        return result;
+    }
+
+    /** 返回已启用的用途和车间组合，仅限有平台任职管理权的调用方。 */
+    private Set<String> productionScopes(UUID user) {
+        Set<String> scopes=new TreeSet<>();
+        for(var row:db.rows("SELECT purpose,workshop FROM portal.production_recorder_scope WHERE user_id=? AND enabled",user))
+            scopes.add(row.get("purpose")+":"+row.get("workshop"));
+        return scopes;
+    }
+
+    /** 旧客户端不传范围时保留仍适用的授权，新任职不默认取得任一车间。 */
+    private Set<String> requestedScopes(List<Map<String,Object>> roles,Set<String> current,Map<String,Object> body) {
+        Set<String> allowed=new HashSet<>();
+        for(var role:roles){
+            String purpose=PRODUCTION_SCOPES.get(role.get("code"));
+            if(purpose!=null) for(String workshop:List.of("B33","B15"))allowed.add(purpose+":"+workshop);
+        }
+        if(!body.containsKey("productionScopes")){
+            allowed.retainAll(current);
+            return allowed;
+        }
+        if(!(body.get("productionScopes") instanceof List<?> inputs) || inputs.size()>8)
+            throw ApiFault.invalid("请按用途选择生产车间");
+        Set<String> selected=new TreeSet<>();
+        for(Object value:inputs)
+            if(!(value instanceof String scope) || !allowed.contains(scope) || !selected.add(scope))
+                throw ApiFault.invalid("生产车间范围与所选岗位不匹配或重复");
+        return selected;
     }
 
     /** 初始密码使用工号，24小时内完成强制改密后才可进入业务。 */
@@ -552,7 +586,9 @@ public class DirectoryService {
     public Map<String, Object> assignRoles(Commands.Context ctx, UUID id, Map<String, Object> body) {
         if (!canManageRoles(ctx.actor()))
             throw ApiFault.denied();
-        Inputs.only(body, "roles", "reason", "approvalRef");
+        Inputs.only(body, "roles", "reason", "approvalRef", "productionScopes");
+        boolean manageProduction=ctx.actor().actions().contains("PLATFORM.ROLES_MANAGE");
+        if(body.containsKey("productionScopes") && !manageProduction)throw ApiFault.denied();
         var user = db.required("SELECT * FROM iam.user_account WHERE id=? FOR UPDATE", id);
         // 任职配置使用 UserRoles.authVersion；最小人员选择视图不必泄露 UserView 管理字段。
         if (ctx.version() == null || ctx.version() != ((Number) user.get("auth_version")).intValue())
@@ -560,7 +596,7 @@ public class DirectoryService {
         if (!user.get("status").equals("ACTIVE"))
             throw ApiFault.conflict("请先启用账号再配置角色");
         // 保留原 20 个任职的容量，另允许行政党建子项各选一档。
-        List<Map<String, Object>> inputs = Inputs.objects(body.get("roles"), 13 + BUSINESS_DUTIES.size() + OfficeArea.values().length);
+        List<Map<String, Object>> inputs = Inputs.objects(body.get("roles"), 13 + BUSINESS_DUTIES.size() + OfficeArea.values().length + PRODUCTION_SCOPES.size());
         Map<String, List<Map<String, Object>>> grouped = new LinkedHashMap<>();
         Set<UUID> seen = new HashSet<>();
         // PUT 替换操作者真正获准管理模块的任职；其他模块保留，空集合可撤销本域全部角色。
@@ -614,6 +650,12 @@ public class DirectoryService {
                 additions.put(entry.getKey(), added);
             }
         }
+        Set<String> oldScopes=manageProduction ? productionScopes(id) : Set.of();
+        Set<String> newScopes=manageProduction ? requestedScopes(platform,oldScopes,body) : Set.of();
+        if(!oldScopes.equals(newScopes)){
+            removals.putIfAbsent("PLATFORM",List.of());
+            additions.putIfAbsent("PLATFORM",List.of());
+        }
         // 历史单独持有删除职责的账号仍可修改其他任职。新授删除或撤掉最后一个管理范围时必须配套调整。
         var approvalScopes = Set.of("APPROVAL_OWN_MANAGER", "APPROVAL_ALL_MANAGER");
         if (platform.stream().anyMatch(role -> "APPROVAL_DELETER".equals(role.get("code")))
@@ -644,6 +686,18 @@ public class DirectoryService {
                 changes.add(Sql.map("name",old.get("name"),"code",old.get("role_code"),"before","在任","after","已收回"));
             for (var added : additions.get(module))
                 changes.add(Sql.map("name",added.get("name"),"code",added.get("code"),"before","未分配","after","在任"));
+            if(module.equals("PLATFORM") && !oldScopes.equals(newScopes)){
+                db.update("UPDATE portal.production_recorder_scope SET enabled=false WHERE user_id=? AND enabled",id);
+                for(String scope:newScopes){
+                    var pair=scope.split(":");
+                    db.update("""
+                        INSERT INTO portal.production_recorder_scope(user_id,purpose,workshop)
+                        VALUES(?,?,?) ON CONFLICT(user_id,workshop,purpose) DO UPDATE SET enabled=true
+                        """,id,pair[0],pair[1]);
+                }
+                changes.add(Sql.map("name","生产车间授权","code","PRODUCTION_SCOPES","before",String.join("、",oldScopes),
+                    "after",String.join("、",newScopes)));
+            }
             saveChange(event, user.get("name")+"（"+user.get("employee_no")+"）", changes, reason);
         }
         db.update("UPDATE iam.user_account SET row_version=row_version+1,updated_at=CURRENT_TIMESTAMP WHERE id=?", id);
@@ -680,6 +734,8 @@ public class DirectoryService {
             throw ApiFault.invalid("IT 管理员具有固定的系统管理权限，请通过人员角色分配授予或撤销该资格");
         if ("BUSINESS_ADMIN".equals(role.get("code")) && "PLATFORM".equals(role.get("module")))
             throw ApiFault.invalid("业务管理员通过具体管理职责获得权限");
+        if ("PLATFORM".equals(role.get("module")) && PRODUCTION_SCOPES.containsKey(role.get("code")))
+            throw ApiFault.invalid("生产监控职责请按人员和车间分配");
         if ("PLATFORM".equals(role.get("module")) && OfficeArea.fixedRole((String) role.get("code")))
             throw ApiFault.invalid("行政与党建权限请通过分配人员角色按子项调整");
         var duty = "PLATFORM".equals(role.get("module")) ? BUSINESS_DUTIES.get(role.get("code")) : null;
@@ -694,6 +750,8 @@ public class DirectoryService {
             var p = db.required("SELECT * FROM iam.permission WHERE id=?", permission);
             if (Set.of("PLATFORM.ROLES_MANAGE","PLATFORM.SECURITY_MANAGE").contains(p.get("code")) && "ALLOW".equals(input.get("effect")))
                 throw ApiFault.invalid("平台角色与安全管理由平台 IT 任职授予");
+            if ("PLATFORM".equals(p.get("module")) && PRODUCTION_SCOPES.containsKey(p.get("action")))
+                throw ApiFault.invalid("生产监控职责不能附加到其他角色");
             if (OfficeArea.fixedRole(((String) p.get("code")).replaceFirst("^PLATFORM\\.", "")))
                 throw ApiFault.invalid("行政与党建权限不能附加到其他角色");
             if (duty != null && !duty.contains(p.get("code"))) throw ApiFault.invalid("该权限超出这项业务职责");

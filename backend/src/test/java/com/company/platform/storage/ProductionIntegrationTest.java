@@ -52,6 +52,7 @@ class ProductionIntegrationTest {
             return new ClamFileScanner(exe,sig,tmp,digest(Files.readAllBytes(exe),"SHA-256"),Duration.ofSeconds(30),false)::scan;
         }
     }
+    @Autowired DirectoryService directory;
     @Autowired Production production;
     @Autowired Sql db;
     @Autowired IdentityService identity;
@@ -65,10 +66,16 @@ class ProductionIntegrationTest {
     private Actor login(String no,String password){
         return identity.authenticate((String)identity.login(Map.of("employeeNo",no,"password",password),key(),"production-test-"+key()).get("token"));
     }
+    private final Map<UUID,String> testPasswords=new HashMap<>();
+    private Actor loginAgain(Actor actor){
+        return login((String)db.required("SELECT employee_no FROM iam.user_account WHERE id=?",actor.userId()).get("employee_no"),
+            testPasswords.get(actor.userId()));
+    }
     private Actor user(String role){
         UUID id=key();String no="PROD-"+id,password=Crypto.token();
         db.update("INSERT INTO iam.user_account(id,employee_no,name,department_id,company_email,password_hash,password_setup_required) VALUES(?,?,?,?,?,?,false)",id,no,"隔离员工",department,no+"@biolink.com",Crypto.password(password));
         db.update("INSERT INTO iam.user_role(id,user_id,role_id,valid_from,assigned_by,module,role_code) SELECT ?,?,id,CURRENT_TIMESTAMP,?,module,code FROM iam.role WHERE module='PLATFORM' AND code=?",key(),id,admin.userId(),role);
+        testPasswords.put(id,password);
         return login(no,password);
     }
     @BeforeEach void arrange(){
@@ -158,7 +165,7 @@ class ProductionIntegrationTest {
         var crossShop = batches.stream().filter(row -> "试用-成品-007".equals(row.get("batchNo"))).findFirst().orElseThrow();
         assertEquals("B33", crossShop.get("workshop"));
         assertEquals("B15 分装间", crossShop.get("location"));
-        var alarms = ((List<Map<String,Object>>)overview.get("alarms")).stream()
+        var alarms = production.equipmentAlarms(admin,null).stream()
                 .filter(row -> Boolean.TRUE.equals(row.get("sampleAlarm"))).toList();
         assertEquals(5, alarms.size());
         assertEquals(4, alarms.stream().filter(row -> Boolean.TRUE.equals(row.get("active"))).count());
@@ -204,7 +211,7 @@ class ProductionIntegrationTest {
         assertEquals("B15-DF-02", saved.get("code")); assertEquals(2,saved.get("version")); assertEquals(false,saved.get("enabled"));
         var historical = production.detail(viewer,batchId);
         assertEquals("Sample-01",historical.get("equipment"));
-        @SuppressWarnings("unchecked") var alarms = (List<Map<String,Object>>)historical.get("alarms");
+        var alarms = production.equipmentAlarms(manager,batchId);
         assertEquals("Sample-01",alarms.getFirst().get("equipment"));
     }
 
@@ -276,22 +283,124 @@ class ProductionIntegrationTest {
         UUID id=batch(admin);
         var input=Sql.map("batchId",id,"workshop","B15","nodeName","浆料分装","equipment","分装罐 A","instrument","重量","value",52,"limitValue",50,"unit","kg","direction","HIGH");
         UUID alarm=(UUID)production.recordAlarm(admin,key(),key(),input).get("id");
-        @SuppressWarnings("unchecked") var active=(List<Map<String,Object>>)production.detail(viewer,id).get("alarms");
+        var active=production.equipmentAlarms(admin,id);
         assertEquals(1,active.size());assertEquals("B15",active.getFirst().get("workshop"));assertEquals("B33",production.detail(viewer,id).get("workshop"));
         assertEquals(true,active.getFirst().get("active"));
         input.put("batchId",null);
         UUID shared=(UUID)production.recordAlarm(admin,key(),key(),input).get("id");
-        assertEquals(1,((List<?>)production.detail(viewer,id).get("alarms")).size());
+        assertEquals(1,production.equipmentAlarms(admin,id).size());
         assertEquals(403,assertThrows(ApiFault.class,()->production.resolve(viewer,key(),key(),alarm,Map.of())).status);
         production.resolve(admin,key(),key(),alarm,Map.of());
-        @SuppressWarnings("unchecked") var history=(List<Map<String,Object>>)production.detail(viewer,id).get("alarms");
+        var history=production.equipmentAlarms(admin,id);
         assertNotNull(history.getFirst().get("resolvedAt"));assertEquals(false,history.getFirst().get("active"));
-        @SuppressWarnings("unchecked") var events=(List<Map<String,Object>>)production.boardInsights(viewer).get("events");
-        assertTrue(events.stream().anyMatch(e->("alarm:"+shared).equals(e.get("id")) && e.get("batchId")==null));
-        assertTrue(events.stream().anyMatch(e->("alarm:"+alarm).equals(e.get("id")) && id.equals(e.get("batchId"))));
-        assertTrue(events.stream().anyMatch(e->("recovery:"+alarm).equals(e.get("id")) && id.equals(e.get("batchId"))));
+        assertTrue(production.equipmentAlarms(admin,null).stream().anyMatch(a -> shared.equals(a.get("id")) && a.get("batchId")==null));
+        for(var actor:List.of(viewer,staff,admin)){
+            assertFalse(production.overview(actor).containsKey("alarms"));
+            assertFalse(production.detail(actor,id).containsKey("alarms"));
+            var events=production.boardInsights(actor).get("events").toString();
+            assertFalse(events.contains("alarm:") || events.contains("recovery:") || events.contains("limitValue"));
+            assertEquals(403,assertThrows(ApiFault.class,()->production.leaderAlerts(actor)).status);
+        }
+        for(var actor:List.of(viewer,staff)){
+            assertEquals(403,assertThrows(ApiFault.class,()->production.equipmentAlarms(actor,id)).status);
+            assertEquals(403,assertThrows(ApiFault.class,()->production.equipmentAlarms(actor,null)).status);
+        }
         assertEquals(409,assertThrows(ApiFault.class,()->production.resolve(admin,key(),key(),alarm,Map.of())).status);
     }
+    /** 升级和新装均不把独立职责带给已有岗位或固定 IT 账号。 */
+    @Test void reviewNewActionsAreOptIn() {
+        var names = List.of("CREATE","CORRECT","IMPORT","LEADER_VIEW","RULE","HANDLE")
+            .stream().map(s -> "PLATFORM.PRODUCTION_" + s).toList();
+        assertTrue(admin.actions().contains("PLATFORM.ROLES_MANAGE"));
+        for (var actor : List.of(admin,staff,user("PRODUCTION_VIEWER"),user("PRODUCTION_MANAGER"))) {
+            assertFalse(actor.actions().isEmpty());
+            for (var action : names) assertFalse(actor.actions().contains(action), action);
+        }
+    }
+    private void setScope(Actor person,String role,List<String> scopes){
+        var roleId=db.required("SELECT id FROM iam.role WHERE module='PLATFORM' AND code=?",role).get("id");
+        int version=((Number)directory.userRoles(admin,person.userId()).get("authVersion")).intValue();
+        directory.assignRoles(new Commands.Context(admin,key(),key(),"PUT /admin/users/roles",null,version),person.userId(),
+            Sql.map("roles",List.of(Map.of("roleId",roleId)),"productionScopes",scopes,"reason","隔离验证"));
+    }
+
+    /** 真实角色与车间范围取交集。独立建批不授予查看台账、管理附件或办理其他车间的权限。 */
+    @Test void createOnlyIsScopedAndLegacyCommandsCannotWriteNewBatches(){
+        Actor maker=user("PRODUCTION_CREATE");
+        var product=production.product(user("PRODUCTION_REGISTRAR"),key(),key(),null,Sql.map(
+            "name","模拟产品-"+key(),"template","B33_WHITE_V1","ownerId",staff.userId(),
+            "steps",List.of(Map.of("name","模拟步骤","parameters","测试")))).get("id");
+        var input=Sql.map("productId",product,"productVersion",1,"batchNo","隔离-"+key(),"quantity","1","unit","kg",
+            "procedureNo","GY","procedureVersion","A","recordNo","JL","author","制定","approver","批准","reviewer","审核",
+            "materials",List.of(Map.of("name","原料","quantity","1","unit","kg")));
+        assertEquals(403,assertThrows(ApiFault.class,()->production.createBatch(maker,key(),key(),input)).status);
+        assertEquals(403,assertThrows(ApiFault.class,()->production.recordAlarm(maker,key(),key(),Map.of())).status);
+        assertEquals(403,assertThrows(ApiFault.class,()->production.equipmentAlarms(maker,null)).status);
+        assertEquals(400,assertThrows(ApiFault.class,()->setScope(maker,"PRODUCTION_CREATE",List.of("LEADER:B33"))).status);
+        assertEquals(403,assertThrows(ApiFault.class,()->directory.assignRoles(
+            new Commands.Context(staff,key(),key(),"PUT /admin/users/roles",null,1),maker.userId(),Map.of())).status);
+        setScope(maker,"PRODUCTION_CREATE",List.of("ENTRY:B15"));
+        assertEquals(Set.of("ENTRY:B15"),directory.userRoles(admin,maker.userId()).get("productionScopes"));
+        assertEquals(401,assertThrows(ApiFault.class,()->production.createBatch(maker,key(),key(),input)).status);
+        var refreshed=loginAgain(maker);
+        assertEquals(403,assertThrows(ApiFault.class,()->production.createBatch(refreshed,key(),key(),input)).status);
+        assertEquals(List.of(),production.catalog(refreshed).get("products"));
+        setScope(refreshed,"PRODUCTION_CREATE",List.of("ENTRY:B33"));
+        var allowed=loginAgain(maker);
+        assertEquals(List.of("B33"),production.overview(allowed).get("createWorkshops"));
+        UUID op=key();
+        var result=production.createBatch(allowed,op,key(),input);
+        assertEquals(result,production.createBatch(allowed,op,key(),input));
+        UUID id=(UUID)result.get("id");
+        assertEquals("LEGACY",production.detail(allowed,id).get("entryMode"));
+        db.update("UPDATE portal.production_batch SET entry_mode='STRUCTURED' WHERE id=?",id);
+        assertEquals(409,assertThrows(ApiFault.class,()->production.updateNode(staff,key(),key(),id,node(id,"instruction"))).status);
+        assertEquals(409,assertThrows(ApiFault.class,()->production.job(staff,key(),key(),id,"MATERIAL",Map.of("kind","DISPATCH"))).status);
+        assertEquals(409,assertThrows(ApiFault.class,()->evidence(staff,id,"instruction","01","模拟",null)).status);
+        assertEquals(409,assertThrows(ApiFault.class,()->production.confirmQc(staff,key(),key(),id,Map.of())).status);
+        assertEquals(0,db.count("SELECT count(*) FROM portal.production_submission WHERE batch_id=?",id));
+        assertEquals("DRAFT",production.detail(staff,id).get("pickingState"));
+        db.update("UPDATE portal.production_batch SET data_origin='MANUAL' WHERE id=?",id);
+        assertFalse(production.overview(staff).get("batches").toString().contains(id.toString()));
+        assertFalse(production.boardInsights(staff).toString().contains(id.toString()));
+        setScope(allowed,"PRODUCTION_VIEWER",List.of());
+        assertEquals(Set.of(),directory.userRoles(admin,maker.userId()).get("productionScopes"));
+        assertFalse(loginAgain(maker).actions().contains("PLATFORM.PRODUCTION_CREATE"));
+    }
+
+    /** 只构造一条已判定事件，用真实登录账号核验按分装地点查看、处理完成移出和撤权。 */
+    @Test void leaderAlertsFollowExecutionSiteAndWithdrawnAccess(){
+        var reader=user("PRODUCTION_LEADER_VIEW");
+        assertFalse(reader.actions().contains("PLATFORM.PRODUCTION_RULE"));
+        assertFalse(reader.actions().contains("PLATFORM.PRODUCTION_HANDLE"));
+        assertEquals(403,assertThrows(ApiFault.class,()->production.leaderAlerts(reader)).status);
+        UUID id=batch(admin),run=key(),form=key(),metric=key(),reading=key(),rule=key(),alert=key();
+        db.update("UPDATE portal.production_batch SET entry_mode='STRUCTURED',node_key='work_01' WHERE id=?",id);
+        db.update("INSERT INTO portal.production_step_run(id,batch_id,route_code,node_key,execution_site,state,started_at) VALUES(?,?,'B33_WHITE_V1','work_01','B15','OPEN',now())",run,id);
+        db.update("INSERT INTO portal.production_form(id,route_code,node_key,code,name,sort_order) VALUES(?,'B33_WHITE_V1','work_01','Q','测试表',1)",form);
+        db.update("INSERT INTO portal.production_metric(id,form_id,code,name,value_type,mode,sort_order) VALUES(?,?,'M','测试指标','NUMBER','ONCE',1)",metric,form);
+        db.update("INSERT INTO portal.production_reading(id,run_id,metric_id,mode,occurrence) VALUES(?,?,?,'ONCE',1)",reading,run,metric);
+        db.update("INSERT INTO portal.production_reading_revision(reading_id,rev,numeric_value,recorded_by) VALUES(?,1,82,?)",reading,staff.userId());
+        db.update("INSERT INTO portal.production_rule(id,metric_id,version,high_limit,enabled,created_by,valid_from) VALUES(?,?,1,80,true,?,now())",rule,metric,reader.userId());
+        db.update("INSERT INTO portal.production_evaluation(reading_id,rev,rule_id,outcome) VALUES(?,1,?,'HIGH')",reading,rule);
+        db.update("INSERT INTO portal.production_alert(id,reading_id,rev,direction,trigger_value,high_limit) VALUES(?,?,1,'HIGH',82,80)",alert,reading);
+        setScope(reader,"PRODUCTION_LEADER_VIEW",List.of("LEADER:B33"));
+        assertTrue(production.leaderAlerts(loginAgain(reader)).isEmpty());
+        setScope(reader,"PRODUCTION_LEADER_VIEW",List.of("LEADER:B15"));
+        var active=loginAgain(reader);
+        assertEquals(alert,production.leaderAlerts(active).getFirst().get("id"));
+        assertFalse(production.overview(viewer).toString().contains("highLimit"));
+        assertFalse(production.detail(staff,id).toString().contains("triggerValue"));
+        assertEquals(403,assertThrows(ApiFault.class,()->production.equipmentAlarms(active,null)).status);
+        db.update("UPDATE portal.production_batch SET is_sample=true WHERE id=?",id);
+        assertTrue(production.leaderAlerts(active).isEmpty());
+        db.update("UPDATE portal.production_batch SET is_sample=false WHERE id=?",id);
+        db.update("UPDATE portal.production_alert SET status='DONE' WHERE id=?",alert);
+        assertTrue(production.leaderAlerts(active).isEmpty());
+        setScope(active,"PRODUCTION_LEADER_VIEW",List.of());
+        assertEquals(403,assertThrows(ApiFault.class,()->production.leaderAlerts(loginAgain(reader))).status);
+    }
+
     /** 报告、QA放行凭证和入库凭证互相独立；管理员明确选中的结论即时进入看板。 */
     @Test void qcReleaseAndStockReceiptAreIndependent(){
         UUID id=batch(admin),otherBatch=batch(admin);

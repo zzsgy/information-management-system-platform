@@ -21,6 +21,10 @@ describe("工作台与管理入口按实际职责分区", () => {
     const equipment = ["PLATFORM.PRODUCTION_VIEW", "PLATFORM.PRODUCTION_EQUIPMENT"];
     const batches = ["PLATFORM.PRODUCTION_VIEW", "PLATFORM.PRODUCTION_BATCH"];
     expect(menu(route, equipment).active).toBe(route);
+    const create = ["PLATFORM.PRODUCTION_VIEW", "PLATFORM.PRODUCTION_CREATE"];
+    expect(menu("production/admin", create).active).toBe("production/admin");
+    expect(menu(route, create).page).toBe("home");
+    expect(menu("production/admin?view=products", create).page).toBe("home");
     expect(menu("production/admin", equipment).page).toBe("home");
     expect(menu(route, batches).page).toBe("home");
     expect(menu("production/admin", batches).active).toBe("production/admin");

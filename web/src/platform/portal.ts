@@ -55,7 +55,7 @@ export const siteCategories = {
 export type SiteCategory = keyof typeof siteCategories;
 
 /** 两种工作台布局共用的一期生产监控入口说明。 */
-export const productionMonitorSummary = "查看生产批次进度、检验结果与设备报警";
+export const productionMonitorSummary = "查看生产批次进度、工序记录与检验结果";
 
 /** 顶栏和结果页共用模块标识、中文名称和入口权限。 */
 export const searchSources = [

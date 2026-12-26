@@ -227,7 +227,7 @@ async function download(item: ProductionSubmission) {
         </li>
       </ol>
     </details>
-    <section v-if="batch.alarms.length" aria-label="本批次报警">
+    <section v-if="batch.alarms?.length" aria-label="本批次报警">
       <h3>本批次报警</h3>
       <article v-for="alarm in batch.alarms" :key="alarm.id" class="pr-record">
         <div>

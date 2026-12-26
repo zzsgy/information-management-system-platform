@@ -14,6 +14,16 @@ import org.springframework.web.bind.annotation.*;
 public class ProductionController {
     private final Production service;
     public ProductionController(Production service) { this.service=service; }
+    /** 旧设备报警只对批次管理岗开放，传入批次标识可取该批完整历史。 */
+    @GetMapping("/alarms")
+    public Map<String,Object> alarms(@RequestParam(required=false) UUID batchId,HttpServletRequest r){
+        return ok(Sql.map("items",service.equipmentAlarms(actor(r),batchId)),r);
+    }
+    /** 仅获授权领导车间的待处理预警，缺少动作或范围时返回无权访问。 */
+    @GetMapping("/leader/alerts")
+    public Map<String,Object> leaderAlerts(HttpServletRequest r){
+        return ok(Sql.map("items",service.leaderAlerts(actor(r))),r);
+    }
     /** 生产岗位选择产品及人员。 */
     @GetMapping("/catalog")
     public Map<String,Object> catalog(HttpServletRequest r){return ok(service.catalog(actor(r)),r);}

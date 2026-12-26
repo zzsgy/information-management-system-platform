@@ -1,6 +1,11 @@
 import { api, profile, requestFetch, responseError } from "./api";
 import { interactionRequest } from "./interaction";
 
+/** 生产监控固定任职与车间用途配套，多个领导角色共用同一查看范围。 */
+export const productionRoleScopes: Record<string,string> = {
+  PRODUCTION_CREATE: "ENTRY", PRODUCTION_CORRECT: "CORRECT", PRODUCTION_IMPORT: "IMPORT",
+  PRODUCTION_LEADER_VIEW: "LEADER", PRODUCTION_RULE: "LEADER", PRODUCTION_HANDLE: "LEADER",
+};
 /** 大屏和操作台统一使用的流程分组。 */
 export type ProductionStage =
   | "prep"
@@ -59,6 +64,9 @@ export function materialStage(batch:ProductionBatch){
   return pickLabels[batch.pickingState]||"";
 }
 export interface ProductionBatch {
+  /** 旧入口只允许办理在线旧批次。 */
+  entryMode?: "LEGACY" | "STRUCTURED";
+  dataOrigin?: "ONLINE" | "EXCEL" | "MANUAL";
   currentOwner?:string; myDuty?:boolean;
   productId?:string; executionRoute?:string; leadId?:string; pickingState?:string;
   materials?:MaterialBalance[]; openIssues?:ProductionIssue[];
@@ -130,7 +138,7 @@ export interface ProductionDetail extends ProductionBatch {
     changedAt: string;
   }[];
   /** 已提交记录。 */ submissions: ProductionSubmission[];
-  /** 此批报警。 */ alarms: ProductionAlarm[];
+  /** 仅旧台账管理页另行加载。 */ alarms?: ProductionAlarm[];
 }
 /** 员工、管理台和经营大屏共用同一次业务查询。 */
 export interface ProductionOverview {
@@ -140,7 +148,15 @@ export interface ProductionOverview {
   /** 可提交节点单据。 */ canSubmit: boolean;
   /** 可用生产路线。 */ routes: ProductionRoute[];
   /** 可查看的批次。 */ batches: ProductionBatch[];
-  /** 可查看的设备报警。 */ alarms: ProductionAlarm[];
+  /** 独立建批岗获准建批的车间。 */ createWorkshops?: string[];
+  /** 仅离线预览和旧台账管理页提供。 */ alarms?: ProductionAlarm[];
+}
+/** 管理页独立读取旧台账。普通生产页面不请求此接口。 */
+export function getEquipmentAlarms(signal: AbortSignal, activity: boolean, batchId?: string) {
+  return api<{ items: ProductionAlarm[] }>(
+    "/production/alarms" + (batchId ? "?batchId=" + encodeURIComponent(batchId) : ""),
+    { signal }, activity,
+  );
 }
 /** 按登录用户鉴权读取概览；大屏后台轮询时不延长登录。 */
 export function getProductionOverview(signal?: AbortSignal, activity = true) {

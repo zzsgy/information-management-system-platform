@@ -32,7 +32,7 @@ const availableWorkshops = computed(() => [
   ...new Set(props.data.routes.map((route) => route.workshop)),
 ]);
 const alarms = computed(() =>
-  props.data.alarms.filter((row) => row.active || showResolved.value),
+  (props.data.alarms ?? []).filter((row) => row.active || showResolved.value),
 );
 const equipmentNodes = computed(() => [...new Set(props.equipmentItems
   .filter(item => item.enabled && item.workshop === workshop.value).map(item => item.nodeName))]);
@@ -111,7 +111,7 @@ async function resolveAlarm(item: ProductionAlarm) {
         <label
           >关联批号<select v-model="batchId">
             <option value="">批次待核实</option>
-            <option v-for="r in data.batches" :key="r.id" :value="r.id">
+            <option v-for="r in data.batches.filter(b => b.entryMode === 'LEGACY')" :key="r.id" :value="r.id">
               {{ r.workshop }} · {{ r.batchNo }} · {{ r.productName }}
             </option>
           </select></label

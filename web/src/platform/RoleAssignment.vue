@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { productionRoleScopes } from "./productionApi";
 import { computed, inject, onMounted, ref } from "vue";
 import { ElOption, ElSelect } from "element-plus";
 import "element-plus/es/components/select/style/css";
@@ -98,6 +99,17 @@ const approvalScope = computed(() => {
   if (!assigned(selectedRoles.value, "APPROVAL_DELETER") || hasScope(selectedRoles.value)) return "valid";
   return assigned(originalRoles.value, "APPROVAL_DELETER") && !hasScope(originalRoles.value) ? "legacy" : "missing";
 });
+const initialScopes = ref<string[]>([]);
+const selectedScopes = ref<string[]>([]);
+const scopeNames: Record<string,string> = {
+  ENTRY: "中控建批", CORRECT: "锁定更正", IMPORT: "历史导入", LEADER: "领导预警",
+};
+const scopeOptions = computed(() => {
+  const purposes = new Set(allRoles.value.filter(role => role.module === "PLATFORM" && selectedRoles.value.includes(role.id))
+    .map(role => productionRoleScopes[role.code]));
+  return Object.keys(scopeNames).filter(purpose => purposes.has(purpose));
+});
+const scopesToSave = computed(() => selectedScopes.value.filter(item => scopeOptions.value.includes(item.split(":")[0]!)));
 const changes = computed(() => {
   const added: string[] = [], removed: string[] = [];
   for (const role of allRoles.value) {
@@ -106,6 +118,12 @@ const changes = computed(() => {
     if (before === after) continue;
     const domain = availableModules.value.find(item => item.code === role.module)!.name;
     (after ? added : removed).push(domain + " · " + role.name);
+  }
+  for (const item of new Set([...initialScopes.value, ...scopesToSave.value])) {
+    const active = scopesToSave.value.includes(item);
+    if (active === initialScopes.value.includes(item)) continue;
+    const [purpose, workshop] = item.split(":");
+    (active ? added : removed).push(scopeNames[purpose!] + " · " + workshop);
   }
   return { added, removed, changed: !!(added.length || removed.length) };
 });
@@ -171,16 +189,20 @@ async function chooseUser() {
   target.value = null;
   selectedRoles.value = [];
   originalRoles.value = [];
+  selectedScopes.value = [];
+  initialScopes.value = [];
   sharedAccount.value = false;
   formError.value = "";
   if (!user) return;
   try {
-    const result = await api<{ roles: Role[]; authVersion: number; itSharedAccount: boolean }>(
+    const result = await api<{ roles: Role[]; authVersion: number; itSharedAccount: boolean; productionScopes?: string[] }>(
       `/admin/users/${user.id}/roles`,
     );
     if (selectedUserId.value !== user.id) return;
     target.value = user;
     sharedAccount.value = result.itSharedAccount;
+    initialScopes.value = result.productionScopes ?? [];
+    selectedScopes.value = [...initialScopes.value];
     originalRoles.value = result.roles.map((role) => role.id);
     selectedRoles.value = [...originalRoles.value];
     authVersion.value = result.authVersion;
@@ -204,6 +226,7 @@ async function save() {
     if (password === null) return;
     const body = {
       reason: reason.value.trim(),
+      ...(can("PLATFORM.ROLES_MANAGE") ? { productionScopes: scopesToSave.value } : {}),
       roles: selectedRoles.value.map((id) => {
         const role = allRoles.value.find((item) => item.id === id)!;
         return {
@@ -364,6 +387,17 @@ async function save() {
                 :value="role.id"
               />{{ role.name }}</label
             >
+            <fieldset v-if="module.code === 'PLATFORM' && scopeOptions.length" class="role-options duty-options">
+              <legend>生产车间范围</legend>
+              <p class="muted">各项单独授权。未选择车间时，该项职责没有可办理的车间。</p>
+              <template v-for="purpose in scopeOptions" :key="purpose">
+                <strong>{{ scopeNames[purpose] }}</strong>
+                <label v-for="shop in ['B33', 'B15']" :key="shop" class="checkbox-label">
+                  <input type="checkbox" v-model="selectedScopes" :value="purpose + ':' + shop"
+                    :aria-label="scopeNames[purpose] + ' ' + shop" />{{ shop }}
+                </label>
+              </template>
+            </fieldset>
             <template v-if="module.code === 'PLATFORM' && businessRole">
               <label class="checkbox-label"><input type="checkbox" v-model="businessSelected" :disabled="sharedAccount" />业务管理员</label>
               <fieldset v-if="businessSelected" class="role-options duty-options" :disabled="sharedAccount">

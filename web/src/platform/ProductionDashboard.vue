@@ -41,7 +41,6 @@ const error = ref(""),
   actionMessage = ref(""),
   lastRead = ref<Date | null>(null);
 const dark = ref(true),
-  sound = ref(false),
   busy = ref(false);
 const screen = ref<HTMLElement>(),
   modal = ref<HTMLDialogElement>();
@@ -81,7 +80,7 @@ const routes = computed(() => [
   ...(data.value?.routes || []),
 ]);
 const alarms = computed(() =>
-  (data.value?.alarms || []).filter((a) => a.active),
+  (props.previewData?.alarms || []).filter((a) => a.active),
 );
 /** 公用设备未关联批号时仅列在全厂报警中。每批保留全部未恢复记录。 */
 const byBatch = computed(() => {
@@ -121,7 +120,18 @@ const todayStored = computed(() =>
     now.value,
   ),
 );
-/** 指标和报警始终按全厂统计，节点和关键字仅改变下方明细。 */
+/** 交接后继续按原批次归属统计，避免同一批产品在两个车间重复计数。 */
+const workshopSummary = computed(() => workshops.value.map(name => {
+  const rows = batches.value.filter(b => b.workshop === name && b.stage !== "stored");
+  return {
+    name, total: rows.length,
+    preparation: rows.filter(b => b.stage === "prep").length,
+    production: rows.filter(b => b.stage === "prod").length,
+    packing: rows.filter(b => b.stage === "pack").length,
+    quality: rows.filter(b => b.stage === "inspect" || b.stage === "qa").length,
+  };
+}));
+/** 指标始终按全厂统计，节点和关键字仅改变下方明细。 */
 const kpis = computed(() => [
   {
     key: "active",
@@ -136,10 +146,7 @@ const kpis = computed(() => [
     title: "车间生产",
     unit: "批",
     n: batches.value.filter((b) => b.stage === "prod").length,
-    hint:
-      "另有 " +
-      batches.value.filter((b) => b.stage === "pack").length +
-      " 批分装中",
+    hint: "按当前生产工序统计",
     color: "",
   },
   {
@@ -171,7 +178,7 @@ const kpis = computed(() => [
       : "暂无待办",
     color: "orange",
   },
-  {
+  props.previewData ? {
     key: "attention",
     title: "未恢复报警",
     unit: "条",
@@ -183,6 +190,13 @@ const kpis = computed(() => [
       alarms.value.filter((a) => !a.batchId).length +
       " 条待关联",
     color: "red",
+  } : {
+    key: "chart-pack",
+    title: "分装中",
+    unit: "批",
+    n: batches.value.filter((b) => b.stage === "pack").length,
+    hint: "按当前工序统计",
+    color: "",
   },
 ]);
 /** 先列待处理批次，同组按服务端的更新时间排序。 */
@@ -239,7 +253,7 @@ const route = computed(() =>
 );
 const feed = computed(() => {
   const today = stamp(new Date(now.value)).slice(0, 5);
-  const alarmById = new Map(data.value?.alarms.map((a) => [a.id, a]));
+  const alarmById = new Map(props.previewData?.alarms?.map((a) => [a.id, a]));
   return insights.value?.events.map((e) => {
     const alarmId = eventAlarm(e.id);
     const record = alarmById.get(alarmId);
@@ -273,7 +287,7 @@ const recent = computed(
   () => feed.value?.filter((e) => e.batchId === selected.value) || [],
 );
 const records = computed(() =>
-  (data.value?.alarms || []).filter((a) =>
+  (props.previewData?.alarms || []).filter((a) =>
     selected.value
       ? a.batchId === selected.value
       : a.id === equipmentAlarm.value,
@@ -284,7 +298,6 @@ let tourTimer: ReturnType<typeof setTimeout> | undefined;
 let clock: ReturnType<typeof setInterval>;
 let timer: ReturnType<typeof setInterval>;
 let pending: AbortController | undefined;
-let audio: AudioContext | undefined;
 
 function stopTour() {
   clearTimeout(tourTimer);
@@ -365,18 +378,6 @@ async function refresh(manual = false) {
       stopTour();
       focusId.value = arrived.id;
     }
-    if (arrived && sound.value && audio) {
-      const oscillator = audio.createOscillator(),
-        gain = audio.createGain(),
-        start = audio.currentTime;
-      oscillator.frequency.value = 740;
-      gain.gain.setValueAtTime(0.06, start);
-      gain.gain.exponentialRampToValueAtTime(0.001, start + 0.25);
-      oscillator.connect(gain);
-      gain.connect(audio.destination);
-      oscillator.start(start);
-      oscillator.stop(start + 0.25);
-    }
   } catch (failure) {
     if (!request.signal.aborted) {
       stopTour();
@@ -397,20 +398,6 @@ function toggleTheme() {
     );
   } catch {
     /* 私密模式仅在本页生效。 */
-  }
-}
-async function toggleSound() {
-  actionMessage.value = "";
-  if (sound.value) {
-    sound.value = false;
-    return;
-  }
-  try {
-    audio ??= new AudioContext();
-    await audio.resume();
-    sound.value = true;
-  } catch {
-    actionMessage.value = "浏览器未允许播放提示音";
   }
 }
 async function fullScreen() {
@@ -503,7 +490,6 @@ onUnmounted(() => {
   clearInterval(timer);
   pending?.abort();
   document.removeEventListener("visibilitychange", resume);
-  if (audio) void audio.close();
 });
 </script>
 
@@ -519,8 +505,7 @@ onUnmounted(() => {
         <img :src="dark ? brandWhite : brand" alt="BIO-LINK 百林科" />
         <h1>生产经营总览</h1>
         <span class="demo" v-if="samples || simulated || previewData"
-          >{{ previewData ? "离线演示" : "含试用" }} {{ samples }} 批 ·
-          {{ simulated }} 条模拟报警</span
+          >{{ previewData ? "离线演示" : "含试用" }} {{ samples }} 批<template v-if="previewData"> · {{ simulated }} 条模拟报警</template></span
         >
       </div>
       <nav class="views segments">
@@ -567,16 +552,6 @@ onUnmounted(() => {
           <Icon :name="touring ? 'pause' : 'flow'" />{{
             touring ? "暂停巡览" : "自动巡览"
           }}
-        </button>
-        <button
-          v-if="!previewData"
-          class="single"
-          :title="sound ? '关闭提示音' : '开启提示音'"
-          :aria-label="sound ? '关闭提示音' : '开启提示音'"
-          :aria-pressed="sound"
-          @click="toggleSound"
-        >
-          <Icon :name="sound ? 'sound' : 'mute'" />
         </button>
         <button
           class="single"
@@ -668,12 +643,28 @@ onUnmounted(() => {
           @open="show"
           @route="showLine"
         />
-        <ProductionAlarmFocus
+        <ProductionAlarmFocus v-if="previewData"
           :alarms="alarms"
           :focus-id="focusId"
           :stamp="stamp"
           @open="show"
         />
+        <section v-else class="alarms panel" aria-label="车间跟踪">
+          <header class="bar"><h2>车间跟踪</h2><span class="quiet">按生产归属</span></header>
+          <div class="workshop-summary scroll">
+            <button v-for="row in workshopSummary" :key="row.name" :aria-pressed="filterKey === row.name"
+              @click="pick(row.name, row.name + ' 跟踪中')">
+              <span class="shop-title"><strong>{{ row.name }}</strong>跟踪中 <b>{{ row.total }}</b> 批</span>
+              <span class="shop-counts">
+                <span>投产前<strong>{{ row.preparation }}</strong></span>
+                <span>生产<strong>{{ row.production }}</strong></span>
+                <span>分装<strong>{{ row.packing }}</strong></span>
+                <span>待检至放行<strong>{{ row.quality }}</strong></span>
+              </span>
+            </button>
+            <p class="quiet" v-if="!workshopSummary.length">暂无生产车间</p>
+          </div>
+        </section>
         <section class="progress panel">
           <header class="bar">
             <h2>现场批次进度</h2>
@@ -913,7 +904,7 @@ onUnmounted(() => {
                 ? line.name
                 : current
                   ? current.productName + " · " + current.batchNo
-                  : "设备报警详情"
+                  : previewData && equipmentAlarm ? "设备报警详情" : "批次详情"
             }}
           </h2>
           <button @click="modal?.close()" aria-label="关闭">
@@ -1044,7 +1035,7 @@ onUnmounted(() => {
             </ol>
           </details>
         </template>
-        <section v-if="!line">
+        <section v-if="previewData && !line">
           <h3>{{ current ? "关联报警" : "报警记录" }}</h3>
           <div
             class="log"

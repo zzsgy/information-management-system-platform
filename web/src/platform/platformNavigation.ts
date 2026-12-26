@@ -31,6 +31,7 @@ export function platformNavigation(
   const feedback = can("PLATFORM.FEEDBACK_MANAGE");
   const production = can("PLATFORM.PRODUCTION_VIEW");
   const manageProduction = production && can("PLATFORM.PRODUCTION_BATCH");
+  const createProduction = production && can("PLATFORM.PRODUCTION_CREATE");
   const equipment = production && can("PLATFORM.PRODUCTION_EQUIPMENT");
   const review = can("PLATFORM.COMMUNITY_REVIEW");
   const suggestions = can("PLATFORM.COMMUNITY_SUGGESTIONS");
@@ -101,7 +102,7 @@ export function platformNavigation(
     ...group("生产业务",
       link("production", "岗位办理", jobs),
       link(manageProduction ? "production/admin?view=products" : "production?view=products", can("PLATFORM.PRODUCTION_REGISTER") ? "产品登记" : "产品目录", register),
-      link("production/admin", "批次管理", manageProduction),
+      link("production/admin", manageProduction ? "批次管理" : "生产建批", manageProduction || createProduction),
       link("production/dashboard", "生产经营大屏", production)),
     ...group("生产配置", link("production/admin?view=equipment", "设备配置", equipment)),
   ]);
@@ -148,6 +149,7 @@ export function platformNavigation(
   if (target === "production" && manageProduction && params.get("view") === "products") target = "production/admin";
   if (target === "production/admin" && params.get("view") === "jobs" && jobs) target = "production";
   // 两个配置页与办理页使用同一路径，不能将无配置权限的直达地址回退为办理页。
+  if (target === "production/admin" && params.get("view") === "products" && !manageProduction) target = "home";
   if (target === "production/admin" && params.get("view") === "equipment" && !equipment) target = "home";
   if (target === "community-admin" && params.get("view") === "settings" && !can("PLATFORM.COMMUNITY_CONFIG")) target = "home";
 

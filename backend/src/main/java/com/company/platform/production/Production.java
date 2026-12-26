@@ -14,7 +14,8 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class Production {
     public static final String VIEW="PLATFORM.PRODUCTION_VIEW", SUBMIT="PLATFORM.PRODUCTION_SUBMIT";
-    /** 批次、报警和原单查阅由批次管理人员负责，单独的设备管理员只维护目录。 */
+    /** 独立建批不授予人工设备报警和其他岗位原单查阅能力。 */
+    static final String CREATE="PLATFORM.PRODUCTION_CREATE";
     private static final String MANAGE="PLATFORM.PRODUCTION_BATCH", EQUIPMENT="PLATFORM.PRODUCTION_EQUIPMENT";
     private final Sql db;
     private final ProductionWork work;
@@ -34,7 +35,7 @@ public class Production {
         LEFT JOIN portal.production_duty duty ON duty.batch_id=b.id AND duty.node_key=b.node_key
         LEFT JOIN iam.user_account u ON u.id=duty.person_id
         """;
-    private static final String BATCH_FIELDS="id,workshop,route_code,product_name,batch_no,node_key,node_name,location,stage,equipment,version,created_at,updated_at,product_id,execution_route,picking_state,lead_id,current_owner,qc_result,qc_document_no,qc_submission_id,is_sample";
+    private static final String BATCH_FIELDS="id,workshop,route_code,product_name,batch_no,node_key,node_name,location,stage,equipment,version,created_at,updated_at,product_id,execution_route,picking_state,lead_id,current_owner,qc_result,qc_document_no,qc_submission_id,is_sample,entry_mode,data_origin";
     private static final String ALARM_SQL="""
         SELECT a.*,b.batch_no,b.product_name,(a.resolved_at IS NULL) AS active,
                (a.is_sample OR coalesce(b.is_sample,false)) AS sample_alarm FROM portal.production_alarm a
@@ -94,7 +95,7 @@ public class Production {
         });
     }
 
-    /** 公司级看板读取路线、批次摘要、全部未恢复报警及最近恢复记录，不包含原件或员工备注。 */
+    /** 通用看板只读取在线生产摘要。旧设备台账和领导预警均有独立授权入口。 */
     @Transactional(readOnly=true)
     public Map<String,Object> overview(Actor actor) {
         actor.require(VIEW);
@@ -103,14 +104,56 @@ public class Production {
         var byRoute=new HashMap<Object,List<Map<String,Object>>>();
         for(var node:nodes)byRoute.computeIfAbsent(node.get("route_code"),k->new ArrayList<>()).add(Sql.view(node,"key,name,location,stage,parameters"));
         for(var route:routes)route.put("nodes",byRoute.getOrDefault(route.get("code"),List.of()));
-        var batches=db.rows(BATCH_SQL+" ORDER BY b.updated_at DESC,b.id").stream().map(b->Sql.view(b,BATCH_FIELDS)).toList();
+        var batches=db.rows(BATCH_SQL+" WHERE b.data_origin='ONLINE' ORDER BY b.updated_at DESC,b.id").stream().map(b->Sql.view(b,BATCH_FIELDS)).toList();
         work.enrich(batches,null);
         var mine=new HashSet<>(db.rows("SELECT DISTINCT batch_id FROM portal.production_duty WHERE person_id=?",actor.userId()).stream().map(d->d.get("batch_id")).toList());
         for(var batch:batches)batch.put("myDuty",mine.contains(batch.get("id")));
-        var alerts=db.rows(ALARM_SQL+" WHERE a.resolved_at IS NULL OR a.resolved_at >= now()-interval '7 days' ORDER BY active DESC,a.occurred_at DESC,a.id").stream().map(a->Sql.view(a,ALARM_FIELDS)).toList();
+        var createShops=actor.actions().contains(CREATE) ? workshops(actor,"ENTRY") : List.of();
         return Sql.map("canManage",actor.actions().contains(MANAGE),"canManageEquipment",actor.actions().contains(EQUIPMENT),
                 "canRegister",actor.actions().contains(ProductionWork.REGISTER),"canSubmit",actor.actions().contains(SUBMIT),
-            "routes",routes.stream().filter(r->r.get("template")==null).toList(),"versions",routes.stream().filter(r->r.get("template")!=null).toList(),"batches",batches,"alarms",alerts);
+            "routes",routes.stream().filter(r->r.get("template")==null).toList(),"versions",routes.stream().filter(r->r.get("template")!=null).toList(),"batches",batches,
+            "createWorkshops",createShops);
+    }
+
+    /** 独立建批、领导查看等职责还需匹配本人启用的车间范围。 */
+    private List<String> workshops(Actor actor,String purpose) {
+        return db.rows("SELECT workshop FROM portal.production_recorder_scope WHERE user_id=? AND purpose=? AND enabled ORDER BY workshop",
+            actor.userId(),purpose).stream().map(row -> (String)row.get("workshop")).toList();
+    }
+
+    /** 旧人工报警只对原批次管理岗位开放。批次查询保留全部历史，台账仅返回未恢复及最近七天恢复记录。 */
+    @Transactional(readOnly=true)
+    public List<Map<String,Object>> equipmentAlarms(Actor actor,UUID batchId) {
+        actor.require(VIEW);
+        actor.require(MANAGE);
+        var alarms=batchId==null
+            ? db.rows(ALARM_SQL+" WHERE a.resolved_at IS NULL OR a.resolved_at >= now()-interval '7 days' ORDER BY active DESC,a.occurred_at DESC,a.id")
+            : db.rows(ALARM_SQL+" WHERE a.batch_id=? ORDER BY a.occurred_at DESC,a.id",batchId);
+        return alarms.stream().map(row->Sql.view(row,ALARM_FIELDS)).toList();
+    }
+
+    /** 领导待处理列表按实际执行地点过滤，B33 转 B15 分装时不沿用原归属车间。空范围拒绝读取。 */
+    @Transactional(readOnly=true)
+    public List<Map<String,Object>> leaderAlerts(Actor actor) {
+        actor.require(VIEW);
+        actor.require("PLATFORM.PRODUCTION_LEADER_VIEW");
+        if(workshops(actor,"LEADER").isEmpty())throw ApiFault.denied();
+        return db.rows("""
+            SELECT a.id,a.direction,a.trigger_value,a.low_limit,a.high_limit,a.unit,a.triggered_at,a.status,a.version,
+                   b.id AS batch_id,b.batch_no,b.product_name,s.execution_site,n.name AS node_name,m.name AS metric_name,
+                   v.point_tag,r.current_rev<>a.rev AS corrected
+            FROM portal.production_alert a
+            JOIN portal.production_reading r ON r.id=a.reading_id
+            JOIN portal.production_reading_revision v ON v.reading_id=a.reading_id AND v.rev=a.rev
+            JOIN portal.production_metric m ON m.id=r.metric_id
+            JOIN portal.production_step_run s ON s.id=r.run_id
+            JOIN portal.production_node n ON n.route_code=s.route_code AND n.key=s.node_key
+            JOIN portal.production_batch b ON b.id=s.batch_id
+            JOIN portal.production_recorder_scope sc ON sc.workshop=s.execution_site AND sc.user_id=? AND sc.purpose='LEADER' AND sc.enabled
+            WHERE a.status<>'DONE' AND b.data_origin='ONLINE' AND b.entry_mode='STRUCTURED' AND NOT b.is_sample AND s.state<>'HISTORY'
+            ORDER BY a.triggered_at DESC,a.id
+            """,actor.userId()).stream().map(row -> Sql.view(row,
+            "id,direction,trigger_value,low_limit,high_limit,unit,triggered_at,status,version,batch_id,batch_no,product_name,execution_site,node_name,metric_name,point_tag,corrected")).toList();
     }
     /** 经营大屏按批次标识联动当前筛选。仅限查看生产监控的账号，不返回单据、人员或异常原文。 */
     @Transactional(readOnly=true)
@@ -123,7 +166,7 @@ public class Production {
                 FROM portal.production_node_event e
                 JOIN portal.production_batch b ON b.id=e.batch_id
                 JOIN portal.production_node n ON n.route_code=b.route_code AND n.key=e.node_key
-                WHERE n.stage IN ('prod','stored')
+                WHERE b.data_origin='ONLINE' AND n.stage IN ('prod','stored')
                 GROUP BY e.batch_id,n.stage
             )
             SELECT day,batch_id,bool_or(stage='prod') AS started,bool_or(stage='stored') AS stored
@@ -136,12 +179,12 @@ public class Production {
             SELECT e.batch_id,min(e.changed_at) AS at
             FROM portal.production_batch b
             JOIN portal.production_node_event e ON e.batch_id=b.id AND e.node_key=b.node_key
-            WHERE b.node_key<>'stored' GROUP BY e.batch_id
+            WHERE b.data_origin='ONLINE' AND b.node_key<>'stored' GROUP BY e.batch_id
             """).stream().map(r->Sql.view(r,"batch_id,at")).toList();
         return Sql.map("days",days,"events",boardEvents(),"entered",entered);
     }
 
-    /** 全厂最近 30 条业务动态按发生时间倒序。触发和恢复各有稳定标识，未关联批号的公用设备同样保留。 */
+    /** 通用动态仅统计在线批次的流程、物料和岗位异常，避免通过事件条数推断报警。 */
     private List<Map<String,Object>> boardEvents() {
         return db.rows("""
             WITH recent_nodes AS (
@@ -150,10 +193,10 @@ public class Production {
                 JOIN portal.production_batch b ON b.id=e.batch_id
                 JOIN portal.production_node n ON n.route_code=b.route_code AND n.key=e.node_key
                 -- 新批次的仓库签收和物料交接已有岗位事件，避免同一动作显示两次。
-                WHERE b.product_id IS NULL OR e.node_key NOT IN ('prepare','pick')
+                WHERE b.data_origin='ONLINE' AND (b.product_id IS NULL OR e.node_key NOT IN ('prepare','pick'))
                 ORDER BY e.changed_at DESC,e.id DESC LIMIT 30
             )
-            SELECT 'node:'||e.id AS id,e.batch_id,e.changed_at AS at,'node' AS kind,
+            SELECT * FROM (SELECT 'node:'||e.id AS id,e.batch_id,e.changed_at AS at,'node' AS kind,
                    CASE WHEN e.node_key=(SELECT prev.node_key FROM portal.production_node_event prev
                                          WHERE prev.batch_id=e.batch_id AND prev.batch_version<e.batch_version
                                          ORDER BY prev.batch_version DESC LIMIT 1)
@@ -170,12 +213,7 @@ public class Production {
             UNION ALL
             SELECT 'decision:'||d.id,i.batch_id,d.decided_at,'issue','异常处理 · '||d.decision
             FROM portal.production_issue_decision d JOIN portal.production_issue i ON i.id=d.issue_id
-            UNION ALL
-            SELECT 'alarm:'||id,batch_id,occurred_at,'alarm',workshop||' · '||equipment||' · '||instrument||'报警'
-            FROM portal.production_alarm
-            UNION ALL
-            SELECT 'recovery:'||id,batch_id,resolved_at,'recovery',workshop||' · '||equipment||' · '||instrument||'恢复'
-            FROM portal.production_alarm WHERE resolved_at IS NOT NULL
+            ) events WHERE EXISTS (SELECT 1 FROM portal.production_batch b WHERE b.id=events.batch_id AND b.data_origin='ONLINE')
             ORDER BY at DESC,id DESC LIMIT 30
             """).stream().map(r->Sql.view(r,"id,batch_id,at,kind,label")).toList();
     }
@@ -184,7 +222,7 @@ public class Production {
     @Transactional(readOnly=true)
     public Map<String,Object> detail(Actor actor,UUID id) {
         actor.require(VIEW);
-        var batch=Sql.view(db.required(BATCH_SQL+" WHERE b.id=?",id),BATCH_FIELDS+",batch_quantity,batch_unit,procedure_no,procedure_version,record_no,author_name,approver_name,reviewer_name");
+        var batch=Sql.view(db.required(BATCH_SQL+" WHERE b.id=? AND b.data_origin='ONLINE'",id),BATCH_FIELDS+",batch_quantity,batch_unit,procedure_no,procedure_version,record_no,author_name,approver_name,reviewer_name");
         if(actor.actions().contains(SUBMIT)||actor.actions().contains(MANAGE))work.detail(batch,id);
         else work.enrich(List.of(batch),id);
         batch.put("history",db.rows("""
@@ -205,18 +243,22 @@ public class Production {
             view.put("attachment",s.get("object_id")==null?null:Sql.map("id",s.get("object_id"),"name",s.get("original_name")));
             return view;
         }).toList());
-        batch.put("alarms",db.rows(ALARM_SQL+" WHERE a.batch_id=? ORDER BY a.occurred_at DESC,a.id",id).stream().map(a->Sql.view(a,ALARM_FIELDS)).toList());
         return batch;
     }
     /** 岗位办理选择人员仅返回工号和姓名。登记员和批次管理员复用同一产品目录。 */
     @Transactional(readOnly=true)
     public Map<String,Object> catalog(Actor actor){
         actor.require(VIEW);
-        if(!actor.actions().contains(MANAGE)&&!actor.actions().contains(ProductionWork.REGISTER))actor.require(SUBMIT);
+        boolean fullCatalog=actor.actions().contains(MANAGE)||actor.actions().contains(ProductionWork.REGISTER)||actor.actions().contains(SUBMIT);
+        if(!fullCatalog)actor.require(CREATE);
         var products=db.rows("""
             SELECT p.id,p.name,p.route_code,p.owner_id,p.version,u.name AS owner,r.workshop,r.template_code
             FROM portal.production_product p JOIN portal.production_route r ON r.code=p.route_code JOIN iam.user_account u ON u.id=p.owner_id ORDER BY p.name
             """).stream().map(p->Sql.view(p,"id,name,route_code,owner_id,version,owner,workshop,template_code")).toList();
+        if(!fullCatalog){
+            var shops=workshops(actor,"ENTRY");
+            return Sql.map("products",products.stream().filter(p->shops.contains(p.get("workshop"))).toList(),"people",List.of());
+        }
         return Sql.map("products",products,"people",db.rows("SELECT id,name,employee_no FROM iam.user_account WHERE status='ACTIVE' ORDER BY name,employee_no").stream().map(p->Sql.view(p,"id,name,employee_no")).toList());
     }
     @Transactional
@@ -231,6 +273,12 @@ public class Production {
             default->throw ApiFault.invalid("不支持的岗位操作");
         });
     }
+    /** 新流程和历史记录都不能从旧节点、岗位、单据或文件入口改写。 */
+    static void requireLegacy(Map<String,Object> batch) {
+        if(!"LEGACY".equals(batch.get("entry_mode")) || !"ONLINE".equals(batch.get("data_origin")))
+            throw ApiFault.conflict("该批次不支持旧流程操作，请使用对应的工序或历史记录入口");
+    }
+
     /** 当前账号写入时重验授权；同一操作号的重试复用首个成功回执，失败回滚单据和审计。 */
     private Map<String,Object> command(Actor actor,UUID op,UUID request,String permission,String action,UUID target,Map<String,Object> body,Supplier<UUID> write) {
         identity.lockActor(actor); actor.require(VIEW); actor.require(permission);
@@ -245,11 +293,12 @@ public class Production {
         audit.event(actor.userId(),"PLATFORM","PRODUCTION",id,action,"SUCCEEDED",request);
         return Sql.map("id",id);
     }
-    /** 管理员依据生产指令建批，同一路线、产品及批号不能重复。 */
+    /** 原批次管理岗保留建批权。中控独立建批按产品的实际车间核对授权，同一产品的总批号不可重复。 */
     @Transactional
     public Map<String,Object> createBatch(Actor actor,UUID operation,UUID request,Map<String,Object> body) {
-        return command(actor,operation,request,MANAGE,"PRODUCTION_BATCH_CREATE",null,body,()->{
-            UUID id=work.createBatch(actor,body);
+        boolean manager=actor.actions().contains(MANAGE);
+        return command(actor,operation,request,manager ? MANAGE : CREATE,"PRODUCTION_BATCH_CREATE",null,body,()->{
+            UUID id=work.createBatch(actor,body,manager ? null : workshops(actor,"ENTRY"));
             recordNodeEvent(db,actor,id);
             return id;
         });
@@ -260,7 +309,8 @@ public class Production {
         return command(actor,operation,request,VIEW,"PRODUCTION_NODE_UPDATE",id,body,()->{
             Inputs.only(body,"nodeKey","equipment","version");
             String key=Inputs.text(body,"nodeKey",40),equipment=optional(body,"equipment",160);
-            var batch=db.required("SELECT b.product_id,b.picking_state,b.version,b.node_key,b.route_code,b.qc_submission_id,n.seq FROM portal.production_batch b JOIN portal.production_node n ON n.route_code=b.route_code AND n.key=b.node_key WHERE b.id=? FOR UPDATE OF b",id);
+            var batch=db.required("SELECT b.entry_mode,b.data_origin,b.product_id,b.picking_state,b.version,b.node_key,b.route_code,b.qc_submission_id,n.seq FROM portal.production_batch b JOIN portal.production_node n ON n.route_code=b.route_code AND n.key=b.node_key WHERE b.id=? FOR UPDATE OF b",id);
+            requireLegacy(batch);
             if(batch.get("product_id")==null)actor.require(MANAGE);
             else {
                 actor.require(SUBMIT);
@@ -287,7 +337,8 @@ public class Production {
     public Map<String,Object> confirmQc(Actor actor,UUID operation,UUID request,UUID id,Map<String,Object> body) {
         return command(actor,operation,request,VIEW,"PRODUCTION_QC_CONFIRM",id,body,()->{
             Inputs.only(body,"submissionId","version");
-            var batch=db.required("SELECT version,node_key,product_id FROM portal.production_batch WHERE id=? FOR UPDATE",id);
+            var batch=db.required("SELECT entry_mode,data_origin,version,node_key,product_id FROM portal.production_batch WHERE id=? FOR UPDATE",id);
+            requireLegacy(batch);
             if(batch.get("product_id")==null)actor.require(MANAGE);
             else {actor.require(SUBMIT);if(!actor.userId().equals(work.duty(id,"qc")))throw ApiFault.denied();}
             if(!"qc".equals(batch.get("node_key")))throw ApiFault.conflict("只能在成品全检节点确认全检结论");
@@ -304,7 +355,8 @@ public class Production {
     public Map<String,Object> submit(Actor actor,UUID operation,UUID request,UUID id,Map<String,Object> body) {
         return command(actor,operation,request,SUBMIT,"PRODUCTION_RECORD_SUBMIT",id,body,()->{
             Inputs.only(body,"nodeKey","documentType","documentNo","result","note","uploadId");
-            var batch=db.required("SELECT route_code,product_id FROM portal.production_batch WHERE id=?",id);
+            var batch=db.required("SELECT entry_mode,data_origin,route_code,product_id FROM portal.production_batch WHERE id=? FOR SHARE",id);
+            requireLegacy(batch);
             String node=Inputs.text(body,"nodeKey",40),type=Inputs.text(body,"documentType",100),number=optional(body,"documentNo",120);
             String result=optional(body,"result",500),note=optional(body,"note",2000);
             if(batch.get("product_id")!=null && !actor.userId().equals(work.duty(id,node)))throw ApiFault.denied();
@@ -333,7 +385,7 @@ public class Production {
             Inputs.only(body,"batchId","workshop","nodeName","equipment","instrument","value","limitValue","unit","direction");
             UUID batch=Inputs.nullableUuid(body.get("batchId")),id=UUID.randomUUID();
             String shop=Inputs.choice(body.get("workshop"),"B33","B15");
-            if(batch!=null)db.required("SELECT id FROM portal.production_batch WHERE id=?",batch);
+            if(batch!=null)requireLegacy(db.required("SELECT entry_mode,data_origin FROM portal.production_batch WHERE id=?",batch));
             String node=Inputs.text(body,"nodeName",120),equipment=Inputs.text(body,"equipment",160),instrument=Inputs.text(body,"instrument",80);
             BigDecimal value=decimal(body,"value"),limit=decimal(body,"limitValue");
             String unit=Inputs.text(body,"unit",40),direction=Inputs.choice(body.get("direction"),"HIGH","LOW");

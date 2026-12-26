@@ -56,6 +56,7 @@ public class PlatformSetup {
             db.rows("SELECT iam.install_business_roles(?)",user);
             db.rows("SELECT iam.install_approval_roles(?)",user);
             db.rows("SELECT iam.install_specialist_roles(?)",user);
+            db.rows("SELECT iam.install_production_monitor_roles(?)",user);
             // 业务任职在系统角色初始化后创建，不随平台管理员默认授予。
             db.rows("SELECT iam.install_office_roles(?)",user);
             db.rows("SELECT iam.install_party_roles(?)",user);
@@ -79,7 +80,7 @@ public class PlatformSetup {
         for (String[] r:roles) {
             UUID id=UUID.randomUUID(); db.update("INSERT INTO iam.role(id,module,code,name) VALUES(?,?,?,?)",id,r[0],r[1],r[2]);
             boolean admin=r[1].equals("IT_ADMIN") || r[1].equals("SUPER_ADMIN");
-            for (var p:db.rows("SELECT id,action FROM iam.permission WHERE module=?",r[0])) if ((p.get("action").equals("AUDIT_READ") && (r[1].equals("DEPARTMENT_ARCHIVIST") || r[1].equals("DEPARTMENT_MANAGER"))) || (r[1].equals("CONTENT_EDITOR") && p.get("action").equals("ANNOUNCEMENTS_MANAGE")) || (r[1].equals("MEETING_ORGANIZER") && p.get("action").equals("MEETING_WEEKLY")) || (r[1].equals("MEETING_URGENT") && p.get("action").equals("MEETING_URGENT")) || (admin && !Set.of("MEETING_WEEKLY","MEETING_URGENT").contains(p.get("action"))) || (r[0].equals("ARCHIVE") && p.get("action").equals("PHYSICAL_BORROW")) || (r[0].equals("ARCHIVE") && r[1].equals("DEPARTMENT_ARCHIVIST") && p.get("action").equals("PHYSICAL_MANAGE")) || p.get("action").equals("ACCESS") || (r[0].equals("ARCHIVE") && r[1].equals("DEPARTMENT_ARCHIVIST") && p.get("action").equals("CATALOG_MANAGE"))) {
+            for (var p:db.rows("SELECT id,action FROM iam.permission WHERE module=? AND action NOT IN ('PRODUCTION_CREATE','PRODUCTION_CORRECT','PRODUCTION_IMPORT','PRODUCTION_LEADER_VIEW','PRODUCTION_RULE','PRODUCTION_HANDLE')",r[0])) if ((p.get("action").equals("AUDIT_READ") && (r[1].equals("DEPARTMENT_ARCHIVIST") || r[1].equals("DEPARTMENT_MANAGER"))) || (r[1].equals("CONTENT_EDITOR") && p.get("action").equals("ANNOUNCEMENTS_MANAGE")) || (r[1].equals("MEETING_ORGANIZER") && p.get("action").equals("MEETING_WEEKLY")) || (r[1].equals("MEETING_URGENT") && p.get("action").equals("MEETING_URGENT")) || (admin && !Set.of("MEETING_WEEKLY","MEETING_URGENT").contains(p.get("action"))) || (r[0].equals("ARCHIVE") && p.get("action").equals("PHYSICAL_BORROW")) || (r[0].equals("ARCHIVE") && r[1].equals("DEPARTMENT_ARCHIVIST") && p.get("action").equals("PHYSICAL_MANAGE")) || p.get("action").equals("ACCESS") || (r[0].equals("ARCHIVE") && r[1].equals("DEPARTMENT_ARCHIVIST") && p.get("action").equals("CATALOG_MANAGE"))) {
                 db.update("INSERT INTO iam.role_permission(role_id,permission_id,scope_policy,effect,changed_by) VALUES(?,?,'COMPANY','ALLOW',?)",id,p.get("id"),creator);
             }
         }

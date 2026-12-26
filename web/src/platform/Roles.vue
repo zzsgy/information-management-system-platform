@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { productionRoleScopes } from "./productionApi";
 import { officeRoles } from "./office";
 import Icon from "../preview/PlatformIcon.vue";
 import { computed, inject, onMounted, ref } from "vue";
@@ -136,7 +137,7 @@ const canEditRole = computed(
     editingRole.value &&
     !(
       editingRole.value.module === "PLATFORM" &&
-      (["BUSINESS_ADMIN","IT_ADMIN"].includes(editingRole.value.code) || officeRoles.has(editingRole.value.code))
+      (["BUSINESS_ADMIN","IT_ADMIN"].includes(editingRole.value.code) || officeRoles.has(editingRole.value.code) || productionRoleScopes[editingRole.value.code])
     ) &&
     can(`${editingRole.value.module}.ROLES_MANAGE`) &&
     (systemAdministrator.value ||
@@ -157,7 +158,7 @@ async function inspectRole(role: Role) {
     holderCount.value = detail.holderCount;
     permissions.value =
       can(`${role.module}.ROLES_MANAGE`) &&
-      !(role.module === "PLATFORM" && (["IT_ADMIN","BUSINESS_ADMIN"].includes(role.code) || officeRoles.has(role.code)))
+      !(role.module === "PLATFORM" && (["IT_ADMIN","BUSINESS_ADMIN"].includes(role.code) || officeRoles.has(role.code) || productionRoleScopes[role.code]))
         ? (
             await api<Page<Permission>>(
               `/admin/permissions?${query({ module: role.module, pageSize: 100 })}`,
@@ -165,7 +166,7 @@ async function inspectRole(role: Role) {
           ).items
         : detail.permissions;
     if (canEditRole.value) permissions.value = permissions.value.filter(item =>
-      !["PLATFORM.ROLES_MANAGE","PLATFORM.SECURITY_MANAGE"].includes(item.code) && !officeRoles.has(item.code.replace(/^PLATFORM\./, "")));
+      !["PLATFORM.ROLES_MANAGE","PLATFORM.SECURITY_MANAGE"].includes(item.code) && !productionRoleScopes[item.code.replace(/^PLATFORM\./, "")] && !officeRoles.has(item.code.replace(/^PLATFORM\./, "")));
     const domain = role.dutyPermissions;
     inheritedActions.value = domain ? detail.permissions.filter(item => !domain.includes(item.code)) : [];
     if (domain) permissions.value = permissions.value.filter(item => domain.includes(item.code));

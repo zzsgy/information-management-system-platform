@@ -10,6 +10,7 @@ import ProductionAlarmDesk from "./ProductionAlarmDesk.vue";
 import ProductionEquipmentDesk from "./ProductionEquipmentDesk.vue";
 import {
   getProductionEquipment,
+  getEquipmentAlarms,
   getProductionOverview,
   getProductionDetail,
   materialStage,
@@ -61,6 +62,8 @@ const route = computed(() =>
 const params=new URLSearchParams(location.hash.split("?")[1]);
 const productsView=params.get("view")==="products";
 const jobsView=!admin.value || params.get("view")==="jobs";
+const manageDesk = computed(() => admin.value && !equipmentView && !productsView && !jobsView && !!overview.value?.canManage);
+const onlineLegacy = computed(() => detail.value?.entryMode === "LEGACY" && detail.value.dataOrigin === "ONLINE");
 const catalog=ref<ProductionCatalog>({products:[],people:[]});
 const catalogError=ref("");
 async function loadCatalog(){
@@ -113,10 +116,14 @@ watch([selectedId, refreshDetail], async ([id], _, onCleanup) => {
   detailLoading.value = true;
   try {
     const value = await getProductionDetail(id, controller.signal,!backgroundDetail);
+    if (manageDesk.value)
+      value.alarms = (await getEquipmentAlarms(controller.signal,!backgroundDetail,id)).items;
     if (!controller.signal.aborted) detail.value = value;
   } catch (failure) {
-    if (!controller.signal.aborted)
+    if (!controller.signal.aborted) {
+      detail.value = null;
       detailError.value = (failure as Error).message;
+    }
   } finally {
     if (!controller.signal.aborted) detailLoading.value = false;
   }
@@ -131,6 +138,10 @@ async function load(pickId?: string, activity=true) {
   try {
     const data = await getProductionOverview(request.signal, activity);
     if (request.signal.aborted) return;
+    if (admin.value && !productsView && !jobsView && !equipmentView && data.canManage) {
+      data.alarms = (await getEquipmentAlarms(request.signal,activity)).items;
+      if(request.signal.aborted)return;
+    }
     const oldId = selectedId.value;
     if (pickId) {
       scope.value="all";
@@ -142,7 +153,10 @@ async function load(pickId?: string, activity=true) {
     if (oldId && oldId === selectedId.value){backgroundDetail=!activity;refreshDetail.value++}
 
   } catch (failure) {
-    if (!request.signal.aborted) error.value = (failure as Error).message;
+    if (!request.signal.aborted) {
+      if(manageDesk.value){overview.value=null; detail.value=null;}
+      error.value = (failure as Error).message;
+    }
   } finally {
     if (!request.signal.aborted) loading.value = false;
   }
@@ -160,7 +174,7 @@ function focusBatch(id: string) {
 onMounted(() => {
   // 配置和登记页不预取批次详情，也不轮询办理进度。
   void load(productsView || equipmentView ? undefined : params.get("batch") || undefined).then(() => {
-    if (!equipmentView && (overview.value?.canSubmit || overview.value?.canManage || overview.value?.canRegister))
+    if (!equipmentView && (overview.value?.canSubmit || overview.value?.createWorkshops?.length || overview.value?.canManage || overview.value?.canRegister))
       void loadCatalog();
   });
   if (!productsView) void loadEquipment();
@@ -179,7 +193,7 @@ onBeforeUnmount(() => {
       <div>
         <h1>生产中心</h1>
         <p>{{ equipmentView ? "维护生产设备和关联工序。" : productsView ? (overview?.canRegister ? "登记产品和生产路线。" : "查看产品和生产路线。") :
-          admin ? "建立生产批次，跟踪生产进度和报警。" : "选择生产批号，查看当前进度并提交节点单据。" }}</p>
+          admin ? "建立生产批次，跟踪生产进度。" : "选择生产批号，查看当前进度并提交节点单据。" }}</p>
       </div>
       <a v-if="overview" class="secondary" href="#/production/dashboard"><Icon name="chart" :size="16" />经营大屏</a>
     </div>
@@ -193,8 +207,9 @@ onBeforeUnmount(() => {
       正在读取生产批次…
     </div>
     <template v-if="overview">
-      <div v-if="admin && !(equipmentView ? overview.canManageEquipment : overview.canManage)" class="pr-card" role="alert">
-        当前账号没有生产管理权限。
+      <div v-if="admin && !(equipmentView ? overview.canManageEquipment : overview.canManage || (!productsView && overview.createWorkshops?.length))" class="pr-card" role="alert">
+        {{ !equipmentView && !productsView && profile?.actions.includes("PLATFORM.PRODUCTION_CREATE")
+          ? "尚未授权建批车间，请在人员授权中设置中控建批范围。" : "当前账号没有生产管理权限。" }}
       </div>
       <template v-else>
         <div class="pr-error" role="alert" v-if="catalogError">{{catalogError}} <button @click="loadCatalog">重新读取产品及人员</button></div>
@@ -274,14 +289,15 @@ onBeforeUnmount(() => {
                 重试
               </button>
             </div>
-            <ProductionJobDesk v-if="detail?.productId && route" :key="'job'+detail.id" :batch="detail" :route="route" :catalog="catalog" :can-submit="overview.canSubmit" @saved="load()" @busy="formBusy=$event"/>
+            <ProductionJobDesk v-if="detail?.productId && route && onlineLegacy" :key="'job'+detail.id" :batch="detail" :route="route" :catalog="catalog" :can-submit="overview.canSubmit" @saved="load()" @busy="formBusy=$event"/>
+            <p class="muted" v-if="detail && !onlineLegacy">此批次在当前页面只读。</p>
             <ProductionBatchForm
               v-if="detail && route"
               :key="detail.id"
               :batch="detail"
               :route="route"
-              :admin="admin"
-              :can-submit="overview.canSubmit"
+              :admin="admin && overview.canManage && onlineLegacy"
+              :can-submit="overview.canSubmit && onlineLegacy"
               :equipment-items="equipmentItems"
               @busy="formBusy = $event"
               @saved="load()"
@@ -299,7 +315,7 @@ onBeforeUnmount(() => {
           </div>
         </div>
         <ProductionAlarmDesk
-          v-if="admin && !productsView && !jobsView"
+          v-if="manageDesk"
           :data="overview"
           :equipment-items="equipmentItems"
           @saved="load()"

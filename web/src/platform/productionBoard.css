@@ -454,6 +454,53 @@
   grid-row: 1;
   padding-bottom: 0.5rem;
 }
+.production-board .workshop-summary {
+  display: grid;
+  gap: var(--gap);
+  padding: var(--gap);
+  flex: 1;
+}
+.production-board .workshop-summary button {
+  display: grid;
+  align-content: space-evenly;
+  gap: 0.5rem;
+  padding: 0.8rem;
+  border: 1px solid var(--wire);
+  border-radius: 0.6rem;
+}
+.production-board .workshop-summary button[aria-pressed="true"],
+.production-board .workshop-summary button:hover {
+  border-color: var(--accent);
+}
+.production-board .shop-title {
+  display: flex;
+  align-items: baseline;
+  gap: 0.35rem;
+}
+.production-board .shop-title strong {
+  font-size: 1.25rem;
+  margin-right: auto;
+}
+.production-board .shop-title b {
+  font-size: 1.75rem;
+  color: var(--accent);
+}
+.production-board .shop-counts {
+  display: grid;
+  grid-template-columns: 1fr 0.8fr 0.8fr 1.35fr;
+  font-size: 0.8rem;
+  color: var(--muted);
+  text-align: center;
+}
+.production-board .shop-counts span + span {
+  border-left: 1px solid var(--wire);
+}
+.production-board .shop-counts strong {
+  display: block;
+  color: var(--text);
+  font-size: 1.2rem;
+  margin-top: 0.25rem;
+}
 .production-board .alarms em {
   margin-left: 0.38rem;
   font-style: normal;

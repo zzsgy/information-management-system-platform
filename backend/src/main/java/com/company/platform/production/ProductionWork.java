@@ -54,9 +54,10 @@ public class ProductionWork {
     }
 
     /** 批次使用不可变路线以及当时生效的生产负责人，后续产品修改只影响新批次。 */
-    UUID createBatch(Actor actor,Map<String,Object> body) {
+    UUID createBatch(Actor actor,Map<String,Object> body,List<String> allowedShops) {
         only(body,"productId","productVersion","batchNo","quantity","unit","procedureNo","procedureVersion","recordNo","author","approver","reviewer","materials");
-        var product=db.required("SELECT * FROM portal.production_product WHERE id=? FOR SHARE",uuid(body.get("productId")));
+        var product=db.required("SELECT p.*,r.workshop FROM portal.production_product p JOIN portal.production_route r ON r.code=p.route_code WHERE p.id=? FOR SHARE OF p",uuid(body.get("productId")));
+        if(allowedShops!=null && !allowedShops.contains(product.get("workshop")))throw ApiFault.denied();
         if(integer(body.get("productVersion"),0,1,Integer.MAX_VALUE)!=((Number)product.get("version")).intValue())throw ApiFault.conflict("产品工艺已调整，请重新选择产品");
         var materials=objects(body.get("materials"),200);
         if(materials.isEmpty())throw ApiFault.invalid("请填写本批所需物料");
@@ -185,7 +186,9 @@ public class ProductionWork {
     }
     /** 锁定整批后再核对累计量，避免两次交接同时扣同一份余量。 */
     private Map<String,Object> locked(UUID id){
-        return db.required("SELECT * FROM portal.production_batch WHERE id=? AND product_id IS NOT NULL FOR UPDATE",id);
+        var batch=db.required("SELECT * FROM portal.production_batch WHERE id=? AND product_id IS NOT NULL FOR UPDATE",id);
+        Production.requireLegacy(batch);
+        return batch;
     }
     UUID duty(UUID id,String node){
         return (UUID)db.required("SELECT person_id FROM portal.production_duty WHERE batch_id=? AND node_key=?",id,node).get("person_id");

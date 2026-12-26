@@ -258,6 +258,35 @@ test("技术文库导入本地配图，保存到私稿后刷新仍可阅读", as
   await expect.poll(()=>preview.locator("img").evaluate(img=>(img as HTMLImageElement).naturalWidth)).toBe(1);
 });
 
+test("生产经营大屏按车间汇总，不在普通页面加载管理台账", async ({ page }) => {
+  await signIn(page);
+  const restricted: string[] = [];
+  page.on("request", request => {
+    if (/\/production\/(alarms|leader)\b/.test(request.url())) restricted.push(request.url());
+  });
+  await page.goto("/#/production/dashboard");
+  const board = page.getByRole("region", { name: "车间跟踪" });
+  await expect(board).toBeVisible();
+  await expect(page.locator(".production-board")).not.toContainText(/报警|预警|提示音/);
+  const shops = board.getByRole("button");
+  await expect(shops).toHaveCount(2);
+  for (const shop of await shops.all()) {
+    const total = Number(await shop.locator(".shop-title b").textContent());
+    const counts = await shop.locator(".shop-counts strong").allTextContents();
+    expect(counts.map(Number).reduce((sum, count) => sum + count, 0)).toBe(total);
+    await shop.click();
+    await expect(shop).toHaveAttribute("aria-pressed", "true");
+  }
+  const batch = page.locator(".production-board .batch-link").first();
+  if (await batch.isVisible()) {
+    await batch.click();
+    const detail = page.getByRole("dialog");
+    await expect(detail).toBeVisible();
+    await expect(detail).not.toContainText(/报警|预警|上限|下限/);
+  }
+  expect(restricted).toEqual([]);
+});
+
 test("工作台优化回归：搜索焦点、待办入口与生产中心入口", async ({ page }) => {
   await signIn(page);
   const search = page.getByRole("textbox", { name: "搜索关键词" });
@@ -266,7 +295,7 @@ test("工作台优化回归：搜索焦点、待办入口与生产中心入口",
   await page.keyboard.press("Control+k");
   await expect(search).toBeFocused();
 
-  const guidance = "查看生产批次进度、检验结果与设备报警";
+  const guidance = "查看生产批次进度、工序记录与检验结果";
   const apps = page.getByRole("navigation", { name: "我的应用" });
   const production = apps.getByRole("link", { name: "生产中心", exact: true });
   await expect(production).toHaveAttribute("title", guidance);
