@@ -127,6 +127,42 @@ public class ProductionController {
         return ok(service.execution(actor(r),op(r),ApiController.requestId(r),id,"FINISH",body),r);
     }
 
+    /** 发起请验。本工序岗位填写请验点及送样信息，锁定后不能增加。 */
+    @PostMapping("/runs/{id}/requests")
+    public Map<String,Object> request(@PathVariable UUID id,@RequestBody Map<String,Object> body,HttpServletRequest r){
+        return ok(service.execution(actor(r),op(r),ApiController.requestId(r),id,"REQUEST",body),r);
+    }
+    /** 追加纸质反馈。授权岗位在原请验下增加一轮结果，不能跨表录入。 */
+    @PostMapping("/requests/{id}/rounds")
+    public Map<String,Object> round(@PathVariable UUID id,@RequestBody Map<String,Object> body,HttpServletRequest r){
+        return ok(service.execution(actor(r),op(r),ApiController.requestId(r),id,"ROUND",body),r);
+    }
+    /** 更正送样信息。所属车间更正岗须提供原因和当前版本。 */
+    @PutMapping("/requests/{id}")
+    public Map<String,Object> correctRequest(@PathVariable UUID id,@RequestBody Map<String,Object> body,HttpServletRequest r){
+        return ok(service.execution(actor(r),op(r),ApiController.requestId(r),id,"CORRECT_REQUEST",body),r);
+    }
+    /** 更正检验结果。更正岗保留原轮次和变更依据，不替代复检。 */
+    @PutMapping("/rounds/{id}")
+    public Map<String,Object> correctRound(@PathVariable UUID id,@RequestBody Map<String,Object> body,HttpServletRequest r){
+        return ok(service.execution(actor(r),op(r),ApiController.requestId(r),id,"CORRECT_ROUND",body),r);
+    }
+    /** 发出分装移交。B33 末道工序完成后由原车间办理。 */
+    @PostMapping("/batches/{id}/handoffs")
+    public Map<String,Object> send(@PathVariable UUID id,@RequestBody Map<String,Object> body,HttpServletRequest r){
+        return ok(service.execution(actor(r),op(r),ApiController.requestId(r),id,"SEND",body),r);
+    }
+    /** 接收分装移交。按总批次 ID 办理，B15 自产不登记虚构的发出方。 */
+    @PostMapping("/handoffs/{id}/receive")
+    public Map<String,Object> receive(@PathVariable UUID id,@RequestBody Map<String,Object> body,HttpServletRequest r){
+        return ok(service.execution(actor(r),op(r),ApiController.requestId(r),id,"RECEIVE",body),r);
+    }
+    /** 登记后续节点。按当前节点岗位或分装车间授权核对顺序、时间和凭据。 */
+    @PostMapping("/batches/{id}/milestones")
+    public Map<String,Object> advance(@PathVariable UUID id,@RequestBody Map<String,Object> body,HttpServletRequest r){
+        return ok(service.execution(actor(r),op(r),ApiController.requestId(r),id,"ADVANCE",body),r);
+    }
+
     /** 管理员创建批次，重复批号返回冲突。 */
     @PostMapping("/batches")
     public Map<String,Object> create(@RequestBody Map<String,Object> body,HttpServletRequest r) {return ok(service.createBatch(actor(r),op(r),ApiController.requestId(r),body),r);}

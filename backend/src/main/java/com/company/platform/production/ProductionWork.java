@@ -192,6 +192,11 @@ public class ProductionWork {
             throw ApiFault.conflict("此批次不支持在线岗位办理");
         return batch;
     }
+    /** 车间代录要同时具备岗位、独立建批及已启用的 ENTRY 范围。 */
+    boolean entry(Actor actor,String site){
+        return actor.actions().contains(Production.SUBMIT) && actor.actions().contains(Production.CREATE)
+            && db.one("SELECT 1 FROM portal.production_recorder_scope WHERE user_id=? AND purpose='ENTRY' AND workshop=? AND enabled",actor.userId(),site)!=null;
+    }
     UUID duty(UUID id,String node){
         return (UUID)db.required("SELECT person_id FROM portal.production_duty WHERE batch_id=? AND node_key=?",id,node).get("person_id");
     }

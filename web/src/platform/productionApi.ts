@@ -256,7 +256,40 @@ export interface ExecutionStep {
   points?: { id: string; tag: string }[];
   forms?: { id: string; name: string; metrics: ExecutionMetric[] }[];
 }
-export interface RecordBook { batchVersion: number; items: ExecutionStep[] }
+/** 一次请验下每轮结果、当前有效读数和授权更正依据。 */
+export interface QualityChange {
+  reason: string; operator: string; changedAt: string; previous: string; revised: string;
+}
+export interface QualityRound {
+  id: string; roundNo: number; reportNo: string; finishedAt: string; conclusion: string;
+  recorder: string; recordedAt: string; submissionId: string; changes: QualityChange[];
+  values: {metricId: string; rev: number; value: string}[];
+}
+export interface QualityRequest {
+  id: string; seq: number; sentAt: string; senderName: string; recorder: string;
+  recordedAt: string; rounds: QualityRound[]; changes: QualityChange[];
+}
+export interface QualityPoint {
+  id: string; code: string; name: string; formName: string;
+  metrics: Omit<ExecutionMetric, "mode" | "readings">[];
+  requests: QualityRequest[];
+}
+export interface QualityGroup {
+  id: string; nodeKey: string; state: "OPEN" | "CLOSED"; version: number;
+  writer: boolean; corrector: boolean; points: QualityPoint[];
+}
+/** 交接办理权和下一节点均由服务端根据建批版本返回。 */
+export interface Delivery {
+  key: string | null; name: string; action: "SEND" | "RECEIVE" | "ADVANCE";
+  ready: boolean; allowed: boolean; version: number; workshop: string;
+  handoff?: {
+    sentAt: string; senderName: string; sentBy: string;
+    receivedAt?: string; receiverName?: string; receivedBy?: string;
+  };
+}
+export interface RecordBook {
+  batchVersion: number; items: ExecutionStep[]; quality: QualityGroup[]; delivery: Delivery;
+}
 
 /** 工序可在一分钟内多次测量，预警与对比明细按实测时间显示到秒。 */
 const readingTime = new Intl.DateTimeFormat("zh-CN", {
@@ -266,3 +299,9 @@ const readingTime = new Intl.DateTimeFormat("zh-CN", {
 export function productionTime(iso: string) {
   return readingTime.format(new Date(iso));
 }
+
+// 与平台记录时间统一使用上海时间。浏览器所在时区不影响录入值。
+export function productionLocal(iso?: string) {
+  return new Date((iso ? Date.parse(iso) : Date.now()) + 8 * 3600000).toISOString().slice(0, 19);
+}
+export const productionUtc = (value: string) => new Date(value + "+08:00").toISOString();

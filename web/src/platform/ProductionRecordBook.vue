@@ -2,7 +2,9 @@
 import { computed, ref, watch } from "vue";
 import ProductionTrend from "./ProductionTrend.vue";
 import { api, ApiError } from "./api";
-import { productionWriter, type ProductionDetail, type RecordBook, type StepReading } from "./productionApi";
+import ProductionQuality from "./ProductionQuality.vue";
+import ProductionDelivery from "./ProductionDelivery.vue";
+import { productionLocal as local, productionUtc as utc, productionWriter, type ProductionDetail, type RecordBook, type StepReading } from "./productionApi";
 
 const props = defineProps<{ batch: ProductionDetail; correctionOnly: boolean }>();
 const emit = defineEmits<{ busy: [value: boolean]; saved: [] }>();
@@ -31,12 +33,18 @@ const measuredAt = ref<Record<string, string>>({});
 watch(formId, id => {
   if (id) measuredAt.value[id] ??= local();
 });
-// 与平台记录时间统一使用上海时间。浏览器所在时区不影响录入值。
-function local(iso?: string) {
-  return new Date((iso ? Date.parse(iso) : Date.now()) + 8 * 3600000).toISOString().slice(0, 19);
-}
 const dateTime = (iso: string) => local(iso).replace("T", " ");
-const utc = (value: string) => new Date(value + "+08:00").toISOString();
+const qualityEditing = ref(false);
+const checks = computed(() => book.value?.quality.filter(g => g.nodeKey === selected.value || g.nodeKey === "qc") || []);
+const blocked = computed(() => dirty.value || closing.value);
+async function followupSaved() {
+  await refresh();
+  emit("saved");
+}
+function followupBusy(value: boolean) {
+  busy.value = value;
+  emit("busy", value);
+}
 
 function selectStep(key: string) {
   selected.value = key;
@@ -126,8 +134,14 @@ function saveRevision() {
     <button v-if="error && dirty" type="button" class="text-button" :disabled="busy"
       @click="draft = {}; point = {}; edit = undefined; error = ''">清空本次未保存的输入</button>
     <fieldset v-if="book && step" :disabled="busy" class="pr-fieldset">
+      <ProductionDelivery v-if="finished === book.items.length && !correctionOnly" :key="book.delivery.version"
+        :batch="batch" :delivery="book.delivery" :blocked="blocked || qualityEditing"
+        @busy="followupBusy" @saved="followupSaved" />
+      <ProductionQuality v-for="g in checks" :key="g.id" :group="g" :batch="batch"
+        :blocked="blocked || qualityEditing" @editing="qualityEditing = $event"
+        @busy="followupBusy" @saved="followupSaved" />
       <label class="pr-span">生产工序 · 已结束 {{ finished }} / {{ book.items.length }}
-        <select :value="selected" :disabled="dirty || closing" @change="selectStep(($event.target as HTMLSelectElement).value)">
+        <select :value="selected" :disabled="blocked || qualityEditing" @change="selectStep(($event.target as HTMLSelectElement).value)">
           <option v-for="s in book.items" :key="s.key" :value="s.key">
             {{ s.displayNo }} · {{ s.name }} · {{ s.state === "CLOSED" ? "已锁定" : s.state === "OPEN" ? "进行中" : s.ready ? "待开始" : "未开始" }}
           </option>
@@ -143,7 +157,7 @@ function saveRevision() {
       <p v-if="finished === book.items.length" class="pr-span muted">生产段已全部结束，可查阅已锁定的工序记录。</p>
       <p v-if="!step.writer && !step.corrector" class="pr-span muted">{{ correctionOnly ? "请选择已锁定且在授权车间内的工序。" : "当前账号没有这道工序的记录权限。" }}</p>
       <p v-else-if="!step.state && !step.ready" class="pr-span muted">请先完成上一道工序。</p>
-      <template v-else>
+      <template v-else-if="!qualityEditing">
         <p v-if="step.parameters" class="pr-span">{{ step.parameters }}</p>
         <form v-if="step.ready && step.writer" class="pr-span pr-fieldset" @submit.prevent="submit('/batches/' + batch.id + '/runs',
           { nodeKey: step.key, batchVersion: book.batchVersion, startedAt: utc(startAt), equipmentId: equipment || null }, '开始')">
@@ -228,7 +242,7 @@ function saveRevision() {
           </div>
           <form v-if="open && closing" class="pr-span pr-form pr-run-close"
             @submit.prevent="submit('/runs/' + step.runId + '/finish', {runVersion: step.runVersion, endedAt: utc(endAt)}, '结束')">
-            <p>结束后本工序全部表单锁定，只有获授权的人员能更正已有记录。</p>
+            <p>结束后生产读数锁定，只有获授权的人员能更正。已送样的请验仍可回填。</p>
             <label>实际结束时间<input type="datetime-local" step="1" v-model="endAt" required /></label>
             <div class="pr-actions">
               <button type="submit" class="primary">确认结束并锁定</button>

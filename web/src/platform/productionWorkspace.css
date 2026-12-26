@@ -460,3 +460,13 @@
 .production-work .pr-reading-history .pr-fieldset { width: 100%; margin: 8px 0; }
 .production-work .pr-reading-title b { color: var(--brand); }
 .production-work .pr-reading-history details p { margin: 6px 0; font-size: 13px; }
+
+/* 送样与检验反馈保持层级，长报告号和处理记录在卡片内折行。 */
+.production-work .pr-quality, .production-work .pr-checkpoint, .production-work .pr-sample,
+.production-work .pr-feedback { display: grid; min-width: 0; gap: 10px; overflow-wrap: anywhere; }
+.production-work .pr-quality { padding-block: 14px; border-block: 1px solid var(--line); }
+.production-work .pr-quality p { margin: 0; }
+.production-work .pr-sample { padding: 12px; background: var(--surface-muted); border-radius: 10px; }
+.production-work .pr-feedback { border-left: 3px solid var(--brand); padding-left: 12px; gap: 6px; }
+.production-work .pr-quality summary { cursor: pointer; color: var(--brand); }
+.production-work .pr-quality input[type="file"] { padding: 6px; max-width: 100%; }

@@ -229,7 +229,7 @@ class ProductionRecords {
         return reading;
     }
 
-    private void append(Actor actor,UUID reading,int revision,Map<String,Object> metric,Map<String,Object> input,
+    void append(Actor actor,UUID reading,int revision,Map<String,Object> metric,Map<String,Object> input,
                         Timestamp at,UUID point,String tag,String reason){
         BigDecimal number=null;
         String value=null;
@@ -252,8 +252,11 @@ class ProductionRecords {
         version(body,"runVersion",step.get("run_version"));
         var end=time(body,"endedAt");
         if(end.toInstant().isBefore(Instant.parse((String)step.get("started_at"))) ||
-            db.one("SELECT 1 FROM portal.production_current_reading WHERE run_id=? AND measured_at>?",run,end)!=null)
-            throw ApiFault.invalid("结束时间不能早于开始时间或已录入的测量时间");
+            db.one("""
+                SELECT 1 FROM portal.production_current_reading WHERE run_id=? AND round_id IS NULL AND measured_at>?
+                UNION ALL SELECT 1 FROM portal.production_test_request WHERE run_id=? AND sent_at>?
+                """,run,end,run,end)!=null)
+            throw ApiFault.invalid("结束时间不能早于开始、生产测量或送样时间");
         db.update("UPDATE portal.production_step_run SET state='CLOSED',ended_at=?,version=version+1 WHERE id=?",end,run);
         db.update("""
             UPDATE portal.production_batch SET version=version+1,updated_at=clock_timestamp()
@@ -262,11 +265,11 @@ class ProductionRecords {
         return run;
     }
 
-    private static void version(Map<String,Object> body,String field,Object expected){
+    static void version(Map<String,Object> body,String field,Object expected){
         if(!Objects.equals(integer(body.get(field),0,1,Integer.MAX_VALUE),expected))
             throw ApiFault.conflict("记录已变化，请刷新并核对最新内容");
     }
-    private static Timestamp time(Map<String,Object> body,String field){
+    static Timestamp time(Map<String,Object> body,String field){
         try{return Timestamp.from(Instant.parse(text(body,field,40)));}
         catch(DateTimeParseException e){throw ApiFault.invalid("请填写有效的实际时间");}
     }

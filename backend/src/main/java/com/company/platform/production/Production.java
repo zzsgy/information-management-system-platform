@@ -21,12 +21,17 @@ public class Production {
     private final ProductionWork work;
     private final ProductionRecords records;
     private final ProductionMonitoring monitoring;
+    private final ProductionPapers papers;
+    private final ProductionQuality quality;
+    private final ProductionDelivery delivery;
     private final IdentityService identity;
     private final Audit audit;
     private final StorageFiles files;
     private final StorageBoundaries protection;
 
-    public Production(Sql db,IdentityService identity,Audit audit,StorageFiles files,StorageBoundaries protection,ProductionWork work,ProductionRecords records,ProductionMonitoring monitoring) {
+    public Production(Sql db,IdentityService identity,Audit audit,StorageFiles files,StorageBoundaries protection,ProductionWork work,ProductionRecords records,ProductionMonitoring monitoring,
+                      ProductionPapers papers,ProductionQuality quality,ProductionDelivery delivery) {
+        this.papers=papers; this.quality=quality; this.delivery=delivery;
         this.monitoring=monitoring;
         this.records=records;
         this.work=work;
@@ -313,12 +318,25 @@ public class Production {
     }
     /** 读数详情与普通进度分开查询，执行岗位及特殊更正授权在实际车间校验。 */
     @Transactional(readOnly=true,isolation=org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
-    public Map<String,Object> recordBook(Actor actor,UUID batch){return records.book(actor,batch);}
+    public Map<String,Object> recordBook(Actor actor,UUID batch){
+        var book=records.book(actor,batch);
+        book.put("quality",quality.view(actor,batch));
+        book.put("delivery",delivery.view(actor,batch));
+        return book;
+    }
 
     /** 复用操作号、会话重验和业务审计。目标分别是批次、工序执行或读数。 */
     @Transactional
     public Map<String,Object> execution(Actor actor,UUID op,UUID request,UUID target,String action,Map<String,Object> body){
-        return command(actor,op,request,"REVISE".equals(action)?VIEW:SUBMIT,"PRODUCTION_"+action,target,body,()->switch(action){
+        String permission=switch(action){
+            case "REVISE" -> VIEW;
+            case "CORRECT_REQUEST","CORRECT_ROUND" -> ProductionRecords.CORRECT;
+            default -> SUBMIT;
+        };
+        return command(actor,op,request,permission,"PRODUCTION_"+action,target,body,()->switch(action){
+            case "REQUEST","CORRECT_REQUEST" -> quality.request(actor,target,body,action.equals("CORRECT_REQUEST"));
+            case "ROUND","CORRECT_ROUND" -> quality.round(actor,target,body,action.equals("CORRECT_ROUND"));
+            case "SEND","RECEIVE","ADVANCE" -> delivery.advance(actor,target,action,body);
             case "START" -> records.start(actor,target,body);
             case "RECORD" -> records.record(actor,target,op,body);
             case "REVISE" -> records.revise(actor,target,body);
@@ -392,12 +410,17 @@ public class Production {
         return command(actor,operation,request,VIEW,"PRODUCTION_QC_CONFIRM",id,body,()->{
             Inputs.only(body,"submissionId","version");
             var batch=db.required("SELECT entry_mode,data_origin,version,node_key,product_id FROM portal.production_batch WHERE id=? FOR UPDATE",id);
-            requireLegacy(batch);
+            boolean structured="STRUCTURED".equals(batch.get("entry_mode")) && "ONLINE".equals(batch.get("data_origin"));
+            if(!structured)requireLegacy(batch);
             if(batch.get("product_id")==null)actor.require(MANAGE);
             else {actor.require(SUBMIT);if(!actor.userId().equals(work.duty(id,"qc")))throw ApiFault.denied();}
             if(!"qc".equals(batch.get("node_key")))throw ApiFault.conflict("只能在成品全检节点确认全检结论");
             if(Inputs.integer(body.get("version"),0,1,Integer.MAX_VALUE)!=((Number)batch.get("version")).intValue())throw ApiFault.conflict("批次状态已变化，请刷新重试");
             UUID submission=Inputs.uuid(body.get("submissionId"));
+            if(structured)db.required("""
+                SELECT t.id FROM portal.production_test_round t JOIN portal.production_step_run r ON r.id=t.run_id
+                WHERE t.submission_id=? AND t.batch_id=? AND r.node_key='qc' AND r.state='OPEN'
+                """,submission,id);
             var evidence=db.required("SELECT document_no,result FROM portal.production_submission WHERE id=? AND batch_id=? AND node_key='qc'",submission,id);
             if(evidence.get("document_no").equals("")||evidence.get("result").equals(""))throw ApiFault.invalid("全检结论和报告单号均须填写");
             db.update("UPDATE portal.production_batch SET qc_submission_id=?,qc_result=?,qc_document_no=?,version=version+1,updated_at=clock_timestamp() WHERE id=?",submission,evidence.get("result"),evidence.get("document_no"),id);
@@ -415,21 +438,7 @@ public class Production {
             String result=optional(body,"result",500),note=optional(body,"note",2000);
             if(batch.get("product_id")!=null && !actor.userId().equals(work.duty(id,node)))throw ApiFault.denied();
             if(db.one("SELECT key FROM portal.production_node WHERE route_code=? AND key=?",batch.get("route_code"),node)==null)throw ApiFault.invalid("此节点不属于本批生产路线");
-            UUID upload=Inputs.nullableUuid(body.get("uploadId")),object=null,entry=UUID.randomUUID();
-            if(upload!=null) {
-                protection.requireWritable("PLATFORM","PRODUCTION_RECORD");
-                var source=db.required("""
-                    SELECT o.id FROM storage.upload_session s JOIN storage.object o ON o.id=s.object_id
-                    WHERE s.id=? AND s.uploader_id=? AND s.module='PLATFORM' AND s.purpose='PRODUCTION_RECORD'
-                    AND s.business_context_id=? AND s.state='COMPLETE' AND o.state='READY' AND o.check_result_ref IS NOT NULL
-                    """,upload,actor.userId(),id);
-                object=(UUID)source.get("id");
-            }
-            if(number.isEmpty()&&result.isEmpty()&&note.isEmpty()&&object==null)throw ApiFault.invalid("请填写单号、结果、备注或附上文件");
-            int bound=db.update("INSERT INTO portal.production_submission(id,batch_id,node_key,document_type,document_no,result,note,object_id,submitted_by) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(object_id) DO NOTHING",entry,id,node,type,number,result,note,object,actor.userId());
-            if(bound==0)throw ApiFault.conflict("此附件已经绑定到其他提交");
-            if(object!=null)db.update("INSERT INTO storage.object_reference(id,object_id,owner_type,owner_id,reference_kind) VALUES(?,?,'PRODUCTION_RECORD',?,'BUSINESS')",UUID.randomUUID(),object,entry);
-            return entry;
+            return papers.save(actor,id,node,type,number,result,note,Inputs.nullableUuid(body.get("uploadId")));
         });
     }
     /** 管理员按当时的工序/设备记录观测，不能唯一关联批次时仅记现场车间。 */

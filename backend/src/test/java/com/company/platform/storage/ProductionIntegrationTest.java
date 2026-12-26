@@ -184,9 +184,10 @@ class ProductionIntegrationTest {
     }
     private record RunFixture(UUID batch,UUID machine,UUID point,UUID form,UUID repeat,UUID once,UUID qc) {}
     /** 走产品登记和建批接口。两道同名工序使用不同编码，检验表不能充当普通生产表。 */
-    private RunFixture createRunFixture(){
+    private RunFixture createRunFixture(){return createRunFixture("B33_WHITE_V1");}
+    private RunFixture createRunFixture(String template){
         var manager=user("PRODUCTION_MANAGER");
-        UUID machine=(UUID)production.saveEquipment(manager,key(),key(),null,Sql.map("workshop","B33","code","SIM-"+key(),"name","模拟设备",
+        UUID machine=(UUID)production.saveEquipment(manager,key(),key(),null,Sql.map("workshop",template.substring(0,3),"code","SIM-"+key(),"name","模拟设备",
             "nodeName","模拟工序","enabled",true,"status","EXAMPLE","points",List.of(Map.of("tag","SIM-01","confirmed",true),Map.of("tag","SIM-02","confirmed",false)))).get("id");
         var metrics=List.of(Map.of("code","N","name","示例读数","valueType","NUMBER","unit","kg","mode","MULTI"),
             Map.of("code","T","name","备注","valueType","TEXT","mode","ONCE"));
@@ -195,7 +196,7 @@ class ProductionIntegrationTest {
         var steps=List.of(Sql.map("name","模拟工序","displayNo","05","stepCode","A","equipmentIds",List.of(machine),"forms",forms),
             Sql.map("name","模拟工序","displayNo","11","stepCode","B","equipmentIds",List.of(),"forms",forms));
         var product=production.product(user("PRODUCTION_REGISTRAR"),key(),key(),null,Sql.map(
-            "name","阶段三-"+key(),"template","B33_WHITE_V1","ownerId",staff.userId(),"steps",steps)).get("id");
+            "name","阶段三-"+key(),"template",template,"ownerId",staff.userId(),"steps",steps)).get("id");
         UUID batch=(UUID)production.createBatch(manager,key(),key(),Sql.map("productId",product,"productVersion",1,"batchNo","批-"+key(),
             "quantity","1","unit","kg","procedureNo","GY","procedureVersion","01","recordNo","JL","author","制定","approver","批准","reviewer","审核",
             "materials",List.of(Map.of("name","物料","quantity","1","unit","kg")))).get("id");
@@ -222,6 +223,117 @@ class ProductionIntegrationTest {
         return Sql.map("nodeKey","step_4","batchVersion",production.detail(staff,f.batch()).get("version"),
             "startedAt","2026-12-01T02:00:00Z","equipmentId",f.machine());
     }
+    /** 送检人来自纸单。已送检的第二张单可在生产锁定后回填，复检独立编号。 */
+    @Test void qualityRequestsKeepEachRoundAndCorrection(){
+        var f=createRunFixture();
+        pickMaterials(f.batch());
+        var run=execute(staff,f.batch(),"START",starting(f));
+        UUID point=(UUID)db.required("SELECT id FROM portal.production_test_point WHERE form_id=?",f.qc()).get("id");
+        UUID metric=(UUID)db.required("SELECT id FROM portal.production_metric WHERE form_id=? AND code='N'",f.qc()).get("id");
+        var input=Sql.map("pointId",point,"runVersion",1,"senderName","员工A","sentAt","2026-12-01T02:03:00Z");
+        assertEquals(403,assertThrows(ApiFault.class,()->execute(other,run,"REQUEST",input)).status);
+        UUID op=key();
+        var first=production.execution(staff,op,key(),run,"REQUEST",input);
+        assertEquals(first,production.execution(staff,op,key(),run,"REQUEST",input));
+        UUID q=(UUID)first.get("id");
+        input.put("runVersion",2);
+        var second=execute(staff,run,"REQUEST",input);
+        var report=Sql.map("runVersion",3,"reportNo","质检01","conclusion","待复核","finishedAt","2026-12-01T02:10:00Z",
+            "values",List.of(Map.of("metricId",metric,"value","0")));
+        var round=execute(staff,q,"ROUND",report);
+        assertEquals(409,assertThrows(ApiFault.class,()->execute(staff,q,"ROUND",report)).status);
+        report.put("runVersion",4);report.put("reportNo","复检02");report.put("conclusion","复检完成");
+        execute(staff,q,"ROUND",report);
+        assertEquals(2,db.count("SELECT count(*) FROM portal.production_test_round WHERE request_id=?",q));
+        assertEquals(0,db.count("SELECT count(*) FROM portal.production_test_round WHERE request_id=?",second));
+        execute(staff,run,"FINISH",Map.of("runVersion",5,"endedAt","2026-12-01T02:05:00Z"));
+        report.put("runVersion",6);report.put("reportNo","第二次送样报告");
+        execute(staff,second,"ROUND",report);
+        report.put("runVersion",7);report.put("reason","更正纸单抄录");report.put("reportNo","更正01");
+        report.put("values",List.of(Map.of("metricId",metric,"value","1.75")));
+        assertEquals(403,assertThrows(ApiFault.class,()->execute(staff,round,"CORRECT_ROUND",report)).status);
+        var special=user("PRODUCTION_CORRECT");
+        setScope(special,"PRODUCTION_CORRECT",List.of("CORRECT:B33"));
+        var editor=loginAgain(special);
+        execute(editor,round,"CORRECT_ROUND",report);
+        execute(editor,q,"CORRECT_REQUEST",Sql.map("senderName","员工B","sentAt",input.get("sentAt"),"runVersion",8,"reason","核实送样人"));
+        var book=production.recordBook(staff,f.batch()).get("quality").toString();
+        for(String value:List.of("员工A","员工B","更正01","复检02","第二次送样报告","1.75","更正纸单抄录"))assertTrue(book.contains(value),value);
+        assertEquals(List.of(),production.recordBook(other,f.batch()).get("quality"));
+        assertNull(production.detail(viewer,f.batch()).get("qcResult"));
+        assertEquals(0,db.count("SELECT count(*) FROM portal.production_evaluation e JOIN portal.production_reading r ON r.id=e.reading_id WHERE r.run_id=?",run));
+        assertEquals(2,db.count("SELECT count(*) FROM portal.production_reading_revision v JOIN portal.production_reading r ON r.id=v.reading_id WHERE r.round_id=?",round));
+        input.put("runVersion",9);
+        assertEquals(409,assertThrows(ApiFault.class,()->execute(staff,run,"REQUEST",input)).status);
+    }
+
+    private Map<String,Object> nextForm(UUID batch,String key){
+        return Sql.map("nodeKey",key,"batchVersion",production.detail(staff,batch).get("version"),"occurredAt","2026-12-01T04:00:00Z","personName","员工C");
+    }
+    private UUID finishedBatch(String template){
+        var f=createRunFixture(template);
+        pickMaterials(f.batch());
+        var run=execute(staff,f.batch(),"START",starting(f));
+        execute(staff,run,"FINISH",Map.of("runVersion",1,"endedAt","2026-12-01T02:05:00Z"));
+        var start=starting(f);
+        start.put("equipmentId",null);start.put("nodeKey","step_5");start.put("startedAt","2026-12-01T02:06:00Z");
+        var second=execute(staff,f.batch(),"START",start);
+        execute(staff,second,"FINISH",Map.of("runVersion",1,"endedAt","2026-12-01T03:00:00Z"));
+        return f.batch();
+    }
+    @Test void b33HandoffPreservesBatchAndFinalReportMustBeConfirmed(){
+        var batch=finishedBatch("B33_WHITE_V1");
+        var batchNo=production.detail(staff,batch).get("batchNo");
+        var receiver=user("PRODUCTION_CREATE");
+        setScope(receiver,"PRODUCTION_CREATE",List.of("ENTRY:B15"));
+        db.update("""
+            INSERT INTO iam.user_role(id,user_id,role_id,valid_from,assigned_by,module,role_code)
+            SELECT ?,?,id,CURRENT_TIMESTAMP,?,module,code FROM iam.role WHERE module='PLATFORM' AND code='PRODUCTION_STAFF'
+            """,key(),receiver.userId(),admin.userId());
+        var b15=loginAgain(receiver);
+        assertEquals(409,assertThrows(ApiFault.class,()->execute(b15,batch,"RECEIVE",nextForm(batch,"transfer"))).status);
+        execute(staff,batch,"SEND",nextForm(batch,"transfer"));
+        assertEquals(403,assertThrows(ApiFault.class,()->execute(staff,batch,"RECEIVE",nextForm(batch,"transfer"))).status);
+        assertEquals(409,assertThrows(ApiFault.class,()->execute(b15,batch,"ADVANCE",nextForm(batch,"settle"))).status);
+        var receipt=nextForm(batch,"transfer");
+        assertEquals(batch,execute(b15,batch,"RECEIVE",receipt));
+        assertEquals(409,assertThrows(ApiFault.class,()->execute(b15,batch,"RECEIVE",receipt)).status);
+        for(var key:List.of("settle","blend","fill"))execute(b15,batch,"ADVANCE",nextForm(batch,key));
+        assertEquals(403,assertThrows(ApiFault.class,()->execute(b15,batch,"ADVANCE",nextForm(batch,"quarantine"))).status);
+        for(var key:List.of("quarantine","qc"))execute(staff,batch,"ADVANCE",nextForm(batch,key));
+        assertTrue(production.recordBook(b15,batch).get("delivery").toString().contains("receivedAt"));
+        var qc=db.required("""
+            SELECT s.id,p.id AS point FROM portal.production_step_run s JOIN portal.production_form f ON f.route_code=s.route_code AND f.node_key=s.node_key
+            JOIN portal.production_test_point p ON p.form_id=f.id WHERE s.batch_id=? AND s.node_key='qc'
+            """,batch);
+        UUID request=execute(staff,(UUID)qc.get("id"),"REQUEST",Sql.map("pointId",qc.get("point"),"runVersion",1,"senderName","员工D","sentAt",receipt.get("occurredAt")));
+        var round=execute(staff,request,"ROUND",Sql.map("reportNo","QC-01","conclusion","合格","finishedAt",receipt.get("occurredAt"),"runVersion",2));
+        var submission=db.required("SELECT submission_id FROM portal.production_test_round WHERE id=?",round).get("submission_id");
+        var version=production.detail(staff,batch).get("version");
+        assertEquals(409,assertThrows(ApiFault.class,()->execute(staff,batch,"ADVANCE",nextForm(batch,"release"))).status);
+        var otherDoc=db.required("SELECT id FROM portal.production_submission WHERE batch_id=? AND node_key='qc' AND document_no=''",batch).get("id");
+        assertEquals(404,assertThrows(ApiFault.class,()->production.confirmQc(staff,key(),key(),batch,Map.of("submissionId",otherDoc,"version",version))).status);
+        production.confirmQc(staff,key(),key(),batch,Map.of("submissionId",submission,"version",version));
+        for(String key:List.of("release","stored")){
+            var form=nextForm(batch,key);
+            assertEquals(400,assertThrows(ApiFault.class,()->execute(staff,batch,"ADVANCE",form)).status);
+            form.put("documentNo",key+"01");
+            execute(staff,batch,"ADVANCE",form);
+        }
+        var result=production.detail(staff,batch);
+        assertEquals("stored",result.get("nodeKey"));assertEquals("QC-01",result.get("qcDocumentNo"));
+        assertEquals("B33",result.get("workshop"));assertEquals(batchNo,result.get("batchNo"));
+        assertEquals(1,db.count("SELECT count(*) FROM portal.production_handoff WHERE batch_id=? AND received_by=?",batch,b15.userId()));
+    }
+    @Test void b15LocalReceiptFollowsItsOwnRoute(){
+        var batch=finishedBatch("B15_HAP_V1");
+        assertEquals(409,assertThrows(ApiFault.class,()->execute(staff,batch,"SEND",nextForm(batch,"transfer"))).status);
+        execute(staff,batch,"RECEIVE",nextForm(batch,"transfer"));
+        assertEquals(0,db.count("SELECT count(*) FROM portal.production_handoff WHERE batch_id=?",batch));
+        execute(staff,batch,"ADVANCE",nextForm(batch,"fill"));
+        assertEquals("fill",production.detail(staff,batch).get("nodeKey"));
+    }
+
     private Actor leader(String role,String site){
         var actor=user(role);
         setScope(actor,role,List.of("LEADER:"+site));
@@ -383,7 +495,10 @@ class ProductionIntegrationTest {
         assertEquals("CLOSED",db.required("SELECT state FROM portal.production_step_run WHERE id=?",run).get("state"));
         String book=production.recordBook(staff,f.batch()).toString();
         assertTrue(book.contains("授权核实") && book.contains("核对纸单") && book.contains("首次记录"));
-        assertFalse(book.contains("highLimit") || book.contains("alert") || book.contains("检验表"));
+        assertFalse(book.contains("highLimit") || book.contains("alert"));
+        var sections=production.recordBook(staff,f.batch());
+        assertFalse(sections.get("items").toString().contains("检验表"));
+        assertTrue(sections.get("quality").toString().contains("检验表"));
         assertFalse(production.recordBook(other,f.batch()).toString().contains("首次记录"));
         assertEquals(403,assertThrows(ApiFault.class,()->production.recordBook(viewer,f.batch())).status);
     }
