@@ -79,6 +79,11 @@ describe("工作台与管理入口按实际职责分区", () => {
     expect(menu("meetings?id=1", [], true, true).page).toBe("meetings");
     expect(menu("meeting-config", []).page).toBe("home");
   });
+  it("领导大屏只出现在具备领导查看权的生产菜单中", () => {
+    const view = ["PLATFORM.PRODUCTION_VIEW"];
+    expect(menu("production/leader", [...view, "PLATFORM.PRODUCTION_SUBMIT"]).page).toBe("home");
+    expect(menu("production/leader", [...view, "PLATFORM.PRODUCTION_LEADER_VIEW"]).page).toBe("production/leader");
+  });
   it("仅有生产查看权进入大屏，保留旧链接和产品登记入口", () => {
     const view = ["PLATFORM.PRODUCTION_VIEW"];
     const correct = [...view,"PLATFORM.PRODUCTION_CORRECT"];

@@ -20,12 +20,14 @@ public class Production {
     private final Sql db;
     private final ProductionWork work;
     private final ProductionRecords records;
+    private final ProductionMonitoring monitoring;
     private final IdentityService identity;
     private final Audit audit;
     private final StorageFiles files;
     private final StorageBoundaries protection;
 
-    public Production(Sql db,IdentityService identity,Audit audit,StorageFiles files,StorageBoundaries protection,ProductionWork work,ProductionRecords records) {
+    public Production(Sql db,IdentityService identity,Audit audit,StorageFiles files,StorageBoundaries protection,ProductionWork work,ProductionRecords records,ProductionMonitoring monitoring) {
+        this.monitoring=monitoring;
         this.records=records;
         this.work=work;
         this.db=db; this.identity=identity; this.audit=audit; this.files=files; this.protection=protection;
@@ -171,29 +173,26 @@ public class Production {
         return alarms.stream().map(row->Sql.view(row,ALARM_FIELDS)).toList();
     }
 
-    /** 领导待处理列表按实际执行地点过滤，B33 转 B15 分装时不沿用原归属车间。空范围拒绝读取。 */
+    /** 默认只查待处理，已处理的历史由领导主动打开。 */
     @Transactional(readOnly=true)
-    public List<Map<String,Object>> leaderAlerts(Actor actor) {
-        actor.require(VIEW);
-        actor.require("PLATFORM.PRODUCTION_LEADER_VIEW");
-        if(workshops(actor,"LEADER").isEmpty())throw ApiFault.denied();
-        return db.rows("""
-            SELECT a.id,a.direction,a.trigger_value,a.low_limit,a.high_limit,a.unit,a.triggered_at,a.status,a.version,
-                   b.id AS batch_id,b.batch_no,b.product_name,s.execution_site,n.name AS node_name,m.name AS metric_name,
-                   v.point_tag,r.current_rev<>a.rev AS corrected
-            FROM portal.production_alert a
-            JOIN portal.production_reading r ON r.id=a.reading_id
-            JOIN portal.production_reading_revision v ON v.reading_id=a.reading_id AND v.rev=a.rev
-            JOIN portal.production_metric m ON m.id=r.metric_id
-            JOIN portal.production_step_run s ON s.id=r.run_id
-            JOIN portal.production_node n ON n.route_code=s.route_code AND n.key=s.node_key
-            JOIN portal.production_batch b ON b.id=s.batch_id
-            JOIN portal.production_recorder_scope sc ON sc.workshop=s.execution_site AND sc.user_id=? AND sc.purpose='LEADER' AND sc.enabled
-            WHERE a.status<>'DONE' AND b.data_origin='ONLINE' AND b.entry_mode='STRUCTURED' AND NOT b.is_sample AND s.state<>'HISTORY'
-            ORDER BY a.triggered_at DESC,a.id
-            """,actor.userId()).stream().map(row -> Sql.view(row,
-            "id,direction,trigger_value,low_limit,high_limit,unit,triggered_at,status,version,batch_id,batch_no,product_name,execution_site,node_name,metric_name,point_tag,corrected")).toList();
+    public List<Map<String,Object>> leaderAlerts(Actor actor){return monitoring.alerts(actor,false);}
+    @Transactional(readOnly=true)
+    public List<Map<String,Object>> handledAlerts(Actor actor){return monitoring.alerts(actor,true);}
+    @Transactional(readOnly=true)
+    public Map<String,Object> leaderAlert(Actor actor,UUID id){return monitoring.alert(actor,id);}
+    @Transactional(readOnly=true)
+    public Map<String,Object> leaderRules(Actor actor){return monitoring.rules(actor);}
+    @Transactional
+    public Map<String,Object> saveRule(Actor actor,UUID op,UUID request,Map<String,Object> body){
+        return command(actor,op,request,ProductionMonitoring.RULE,"PRODUCTION_RULE_SAVE",null,body,()->monitoring.saveRule(actor,body));
     }
+    @Transactional
+    public Map<String,Object> handleAlert(Actor actor,UUID op,UUID request,UUID id,Map<String,Object> body){
+        return command(actor,op,request,ProductionMonitoring.HANDLE,"PRODUCTION_ALERT_ACTION",id,body,()->monitoring.handle(actor,id,body));
+    }
+    @Transactional(readOnly=true)
+    public List<Map<String,Object>> trends(Actor actor,UUID metric,UUID batch){return monitoring.trends(actor,metric,batch);}
+
     /** 经营大屏按批次标识联动当前筛选。仅限查看生产监控的账号，不返回单据、人员或异常原文。 */
     @Transactional(readOnly=true)
     public Map<String,Object> boardInsights(Actor actor) {

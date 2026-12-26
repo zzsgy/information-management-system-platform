@@ -25,10 +25,34 @@ public class ProductionController {
     public Map<String,Object> alarms(@RequestParam(required=false) UUID batchId,HttpServletRequest r){
         return ok(Sql.map("items",service.equipmentAlarms(actor(r),batchId)),r);
     }
-    /** 仅获授权领导车间的待处理预警，缺少动作或范围时返回无权访问。 */
+    /** 按实际车间列出待处理预警，done=true 单独查历史，无查看权或车间范围返回 403。 */
     @GetMapping("/leader/alerts")
-    public Map<String,Object> leaderAlerts(HttpServletRequest r){
-        return ok(Sql.map("items",service.leaderAlerts(actor(r))),r);
+    public Map<String,Object> leaderAlerts(@RequestParam(defaultValue="false") boolean done,HttpServletRequest r){
+        var actor=actor(r);
+        return ok(Sql.map("items",done?service.handledAlerts(actor):service.leaderAlerts(actor)),r);
+    }
+    /** 仅返回本人授权范围内的触发快照及处理轨迹。 */
+    @GetMapping("/leader/alerts/{id}")
+    public Map<String,Object> leaderAlert(@PathVariable UUID id,HttpServletRequest r){
+        return ok(service.leaderAlert(actor(r),id),r);
+    }
+    /** 处理岗按预警版本确认、备注或处理。重复操作号复用回执，过期版本返回冲突。 */
+    @PostMapping("/leader/alerts/{id}/actions")
+    public Map<String,Object> handleAlert(@PathVariable UUID id,@RequestBody Map<String,Object> body,HttpServletRequest r){
+        return ok(service.handleAlert(actor(r),op(r),ApiController.requestId(r),id,body),r);
+    }
+    /** 仅领导授权范围内的数值指标、已核位号和规则版本。 */
+    @GetMapping("/leader/rules")
+    public Map<String,Object> leaderRules(HttpServletRequest r){return ok(service.leaderRules(actor(r)),r);}
+    /** 维护岗按当前版本设定或停用规则，越权或无效界限不写入。 */
+    @PostMapping("/leader/rules")
+    public Map<String,Object> saveRule(@RequestBody Map<String,Object> body,HttpServletRequest r){
+        return ok(service.saveRule(actor(r),op(r),ApiController.requestId(r),body),r);
+    }
+    /** 精确到工艺版本的指标可比值，可选批次。按执行地点或岗位过滤，不返回阈值。 */
+    @GetMapping("/trends")
+    public Map<String,Object> trends(@RequestParam UUID metricId,@RequestParam(required=false) UUID batchId,HttpServletRequest r){
+        return ok(Sql.map("items",service.trends(actor(r),metricId,batchId)),r);
     }
     /** 生产岗位选择产品及人员。 */
     @GetMapping("/catalog")

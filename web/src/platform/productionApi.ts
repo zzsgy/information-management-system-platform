@@ -257,3 +257,12 @@ export interface ExecutionStep {
   forms?: { id: string; name: string; metrics: ExecutionMetric[] }[];
 }
 export interface RecordBook { batchVersion: number; items: ExecutionStep[] }
+
+/** 工序可在一分钟内多次测量，预警与对比明细按实测时间显示到秒。 */
+const readingTime = new Intl.DateTimeFormat("zh-CN", {
+  timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit",
+  hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false,
+});
+export function productionTime(iso: string) {
+  return readingTime.format(new Date(iso));
+}

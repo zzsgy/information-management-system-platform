@@ -17,7 +17,10 @@ class ProductionRecords {
     private final Sql db;
     private final ProductionWork work;
 
-    ProductionRecords(Sql db,ProductionWork work){this.db=db;this.work=work;}
+    private final ProductionMonitoring monitoring;
+    ProductionRecords(Sql db,ProductionWork work,ProductionMonitoring monitoring){
+        this.db=db; this.work=work; this.monitoring=monitoring;
+    }
 
     /** 责任岗位按批次分工，中控代录按实际车间。更正权仅在锁定后生效。 */
     private List<Map<String,Object>> steps(Actor actor,UUID batch){
@@ -239,6 +242,7 @@ class ProductionRecords {
             INSERT INTO portal.production_reading_revision(reading_id,rev,numeric_value,text_value,unit,point_id,point_tag,measured_at,recorded_by,reason)
             VALUES(?,?,?,?,?,?,?,?,?,?)
             """,reading,revision,number,value,metric.get("unit"),point,tag,at,actor.userId(),reason);
+        if(number!=null)monitoring.evaluate(reading,revision);
     }
 
     /** 结束只锁定本次执行，下一工序仍需显式开始。 */

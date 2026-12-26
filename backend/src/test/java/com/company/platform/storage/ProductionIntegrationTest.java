@@ -222,6 +222,101 @@ class ProductionIntegrationTest {
         return Sql.map("nodeKey","step_4","batchVersion",production.detail(staff,f.batch()).get("version"),
             "startedAt","2026-12-01T02:00:00Z","equipmentId",f.machine());
     }
+    private Actor leader(String role,String site){
+        var actor=user(role);
+        setScope(actor,role,List.of("LEADER:"+site));
+        return loginAgain(actor);
+    }
+
+    @Test void matchingUsesConfirmedPointAndOriginalRuleOnCorrection(){
+        var f=createRunFixture();
+        var owner=leader("PRODUCTION_RULE","B33");
+        var reader=leader("PRODUCTION_LEADER_VIEW","B33");
+        var remote=leader("PRODUCTION_RULE","B15");
+        var rule=Sql.map("metricId",f.repeat(),"version",0,"enabled",true,"lowLimit","0","highLimit","10");
+        assertEquals(403,assertThrows(ApiFault.class,()->production.leaderRules(staff)).status);
+        assertEquals(403,assertThrows(ApiFault.class,()->production.saveRule(reader,key(),key(),rule)).status);
+        assertEquals(404,assertThrows(ApiFault.class,()->production.saveRule(remote,key(),key(),rule)).status);
+        assertEquals(false,production.leaderRules(reader).get("canManage"));
+        assertFalse(production.leaderRules(remote).toString().contains(f.repeat().toString()));
+        assertTrue(production.leaderRules(owner).toString().contains(f.repeat().toString()));
+        pickMaterials(f.batch());
+        UUID run=execute(staff,f.batch(),"START",starting(f));
+        var input=Sql.map("formId",f.form(),"runVersion",1,"measuredAt","2026-12-01T02:01:00Z","values",List.of(
+            Map.of("metricId",f.repeat(),"value","50")));
+        execute(staff,run,"RECORD",input);
+        var op=key();
+        var saved=production.saveRule(owner,op,key(),rule);
+        assertEquals(saved,production.saveRule(owner,op,key(),rule));
+        assertEquals(409,assertThrows(ApiFault.class,()->production.saveRule(owner,key(),key(),rule)).status);
+        rule.put("pointId",db.required("SELECT id FROM portal.production_equipment_point WHERE equipment_id=? AND NOT confirmed",f.machine()).get("id"));
+        assertEquals(400,assertThrows(ApiFault.class,()->production.saveRule(owner,key(),key(),rule)).status);
+        rule.put("pointId",f.point());rule.put("lowLimit","11");
+        assertEquals(400,assertThrows(ApiFault.class,()->production.saveRule(owner,key(),key(),rule)).status);
+        rule.put("highLimit","15");
+        production.saveRule(owner,key(),key(),rule);
+        input.put("runVersion",2);
+        input.put("values",List.of(Map.of("metricId",f.repeat(),"value","10","pointId",f.point())));
+        UUID reading=execute(staff,run,"RECORD",input);
+        var alert=production.leaderAlerts(reader).getFirst();
+        assertEquals("LOW",alert.get("direction"));
+        assertEquals(1,alert.get("ruleVersion"));
+        assertTrue(production.leaderAlerts(remote).isEmpty());
+        assertEquals(404,assertThrows(ApiFault.class,()->production.leaderAlert(remote,(UUID)alert.get("id"))).status);
+        rule.put("enabled",false);rule.put("version",1);
+        production.saveRule(owner,key(),key(),rule);
+        execute(staff,reading,"REVISE",Sql.map("rev",1,"reason","复核","measuredAt","2026-12-01T02:01:00Z","value","15"));
+        input.put("runVersion",4);
+        execute(staff,run,"RECORD",input);
+        assertEquals(1,production.leaderAlerts(reader).size());
+        assertEquals(true,production.leaderAlerts(reader).getFirst().get("corrected"));
+        assertEquals(List.of("NO_RULE","LOW","IN_RANGE","IN_RANGE"),db.rows("""
+            SELECT e.outcome FROM portal.production_evaluation e JOIN portal.production_reading r ON r.id=e.reading_id
+            WHERE r.run_id=? ORDER BY r.occurrence,e.rev
+            """,run).stream().map(r->r.get("outcome")).toList());
+        assertEquals(3,production.trends(staff,f.repeat(),null).size());
+        assertTrue(production.trends(remote,f.repeat(),null).isEmpty());
+        assertFalse(production.trends(staff,f.repeat(),null).toString().contains("lowLimit"));
+        assertTrue(production.trends(other,f.repeat(),null).isEmpty());
+    }
+
+    @Test void leaderActionsAreIndependentAndTrendsCompareOnlyCurrentReadings(){
+        var f=createRunFixture();
+        var owner=leader("PRODUCTION_RULE","B33");
+        var handler=leader("PRODUCTION_HANDLE","B33");
+        production.saveRule(owner,key(),key(),Sql.map("metricId",f.repeat(),"version",0,"enabled",true,"highLimit","1"));
+        var product=db.required("SELECT product_id FROM portal.production_batch WHERE id=?",f.batch()).get("product_id");
+        UUID next=(UUID)production.createBatch(user("PRODUCTION_MANAGER"),key(),key(),Sql.map("productId",product,"productVersion",1,
+            "batchNo","批-"+key(),"quantity","1","unit","kg","procedureNo","GY","procedureVersion","01","recordNo","JL",
+            "author","制定","approver","批准","reviewer","审核","materials",List.of(Map.of("name","物料","quantity","1","unit","kg")))).get("id");
+        pickMaterials(f.batch());pickMaterials(next);
+        var run=execute(staff,f.batch(),"START",starting(f));
+        var start=starting(f);
+        start.put("batchVersion",production.detail(staff,next).get("version"));
+        execute(staff,next,"START",start);
+        execute(staff,run,"RECORD",Sql.map("formId",f.form(),"runVersion",1,"measuredAt","2026-12-01T02:01:00Z",
+            "values",List.of(Map.of("metricId",f.repeat(),"value","2"))));
+        assertEquals(2,production.trends(handler,f.repeat(),null).size());
+        assertNull(production.trends(handler,f.repeat(),next).getFirst().get("value"));
+        var alert=production.leaderAlerts(handler).getFirst();
+        UUID id=(UUID)alert.get("id");
+        assertEquals("HIGH",alert.get("direction"));
+        var ack=Sql.map("action","ACK","version",1);
+        assertEquals(403,assertThrows(ApiFault.class,()->production.handleAlert(owner,key(),key(),id,ack)).status);
+        var op=key();
+        var saved=production.handleAlert(handler,op,key(),id,ack);
+        assertEquals(saved,production.handleAlert(handler,op,key(),id,ack));
+        assertEquals(409,assertThrows(ApiFault.class,()->production.handleAlert(handler,key(),key(),id,ack)).status);
+        assertEquals(400,assertThrows(ApiFault.class,()->production.handleAlert(handler,key(),key(),id,Map.of("action","NOTE","version",2))).status);
+        production.handleAlert(handler,key(),key(),id,Sql.map("action","NOTE","note","已核实","version",2));
+        assertEquals("ACK",production.leaderAlert(handler,id).get("status"));
+        production.handleAlert(handler,key(),key(),id,Sql.map("action","DONE","version",3));
+        assertTrue(production.leaderAlerts(owner).isEmpty());
+        assertEquals(id,production.handledAlerts(owner).getFirst().get("id"));
+        assertEquals(3,((List<?>)production.leaderAlert(owner,id).get("actions")).size());
+        assertFalse(production.detail(staff,f.batch()).toString().contains("已核实"));
+    }
+
     @Test void executionFollowsPickingAndFixedRoute(){
         var f=createRunFixture();
         assertEquals(409,assertThrows(ApiFault.class,()->execute(staff,f.batch(),"START",starting(f))).status);

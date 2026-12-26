@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
+import ProductionTrend from "./ProductionTrend.vue";
 import { api, ApiError } from "./api";
 import { productionWriter, type ProductionDetail, type RecordBook, type StepReading } from "./productionApi";
 
@@ -14,6 +15,9 @@ const form = computed(() => step.value?.forms?.find(f => f.id === formId.value))
 const open = computed(() => step.value?.state === "OPEN" && step.value.writer);
 const finished = computed(() => book.value?.items.filter(s => s.state === "CLOSED").length || 0);
 const visibleMetrics = computed(() => form.value?.metrics.filter(m => m.mode === "MULTI" || !m.readings.length) || []);
+const trendId = ref("");
+const numeric = computed(() => form.value?.metrics.filter(m => m.valueType === "NUMBER") || []);
+watch(formId, () => { trendId.value = ""; });
 const history = computed(() => (form.value?.metrics || []).flatMap(metric =>
   metric.readings.map(reading => ({metric, reading, current: reading.revisions[0]})))
   .sort((a, b) => Date.parse(b.current.measuredAt) - Date.parse(a.current.measuredAt) || b.reading.occurrence - a.reading.occurrence));
@@ -182,6 +186,14 @@ function saveRevision() {
             </div>
           </form>
           <div v-if="form" class="pr-span pr-reading-history">
+            <label v-if="numeric.length">历史趋势
+              <select v-model="trendId" aria-label="历史趋势">
+                <option value="">选择数值指标查看</option>
+                <option v-for="m in numeric" :key="m.id" :value="m.id">{{ m.name }} {{ m.unit }}</option>
+              </select>
+            </label>
+            <ProductionTrend v-if="trendId" :key="trendId + history.length + ':' + step.runVersion"
+              :metric-id="trendId" :batch-id="batch.id" />
             <h3>已存记录 · {{ history.length }}</h3>
             <p v-if="!history.length" class="muted">此表尚无已存记录。</p>
             <article v-for="{metric, reading, current} in history" :key="reading.id" class="pr-record">
