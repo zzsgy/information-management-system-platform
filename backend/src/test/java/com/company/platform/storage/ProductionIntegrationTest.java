@@ -3,6 +3,8 @@ package com.company.platform.storage;
 import com.company.platform.*;
 import com.company.platform.production.Production;
 import org.junit.jupiter.api.*;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -237,6 +239,9 @@ class ProductionIntegrationTest {
         assertEquals(first,production.execution(staff,op,key(),run,"REQUEST",input));
         UUID q=(UUID)first.get("id");
         input.put("runVersion",2);
+        var sender=db.required("SELECT sender_name,recorded_by FROM portal.production_test_request WHERE id=?",q);
+        assertEquals("员工A",sender.get("sender_name"));
+        assertEquals(staff.userId(),sender.get("recorded_by"));
         var second=execute(staff,run,"REQUEST",input);
         var report=Sql.map("runVersion",3,"reportNo","质检01","conclusion","待复核","finishedAt","2026-12-01T02:10:00Z",
             "values",List.of(Map.of("metricId",metric,"value","0")));
@@ -281,8 +286,11 @@ class ProductionIntegrationTest {
         execute(staff,second,"FINISH",Map.of("runVersion",1,"endedAt","2026-12-01T03:00:00Z"));
         return f.batch();
     }
-    @Test void b33HandoffPreservesBatchAndFinalReportMustBeConfirmed(){
-        var batch=finishedBatch("B33_WHITE_V1");
+    /** B33 两种来源均由 B15 接收，同一份批次记录贯穿全检、放行和入库。 */
+    @ParameterizedTest
+    @ValueSource(strings={"B33_WHITE_V1","B33_FINISHED_V1"})
+    void b33HandoffPreservesBatchAndFinalReportMustBeConfirmed(String template){
+        var batch=finishedBatch(template);
         var batchNo=production.detail(staff,batch).get("batchNo");
         var receiver=user("PRODUCTION_CREATE");
         setScope(receiver,"PRODUCTION_CREATE",List.of("ENTRY:B15"));
@@ -300,8 +308,33 @@ class ProductionIntegrationTest {
         assertEquals(409,assertThrows(ApiFault.class,()->execute(b15,batch,"RECEIVE",receipt)).status);
         for(var key:List.of("settle","blend","fill"))execute(b15,batch,"ADVANCE",nextForm(batch,key));
         assertEquals(403,assertThrows(ApiFault.class,()->execute(b15,batch,"ADVANCE",nextForm(batch,"quarantine"))).status);
-        for(var key:List.of("quarantine","qc"))execute(staff,batch,"ADVANCE",nextForm(batch,key));
         assertTrue(production.recordBook(b15,batch).get("delivery").toString().contains("receivedAt"));
+        assertEquals(1,db.count("SELECT count(*) FROM portal.production_handoff WHERE batch_id=? AND received_by=?",batch,b15.userId()));
+        confirmAndStore(batch,batchNo,"B33");
+    }
+
+    /** B15 自产无跨车间移交，干粉路线与浆料路线的分装环节不同。 */
+    @ParameterizedTest
+    @ValueSource(strings={"B15_AFFINITY_V1","B15_HAP_V1"})
+    void b15LocalReceiptFollowsItsOwnRoute(String template){
+        var batch=finishedBatch(template);
+        var batchNo=production.detail(staff,batch).get("batchNo");
+        assertEquals(409,assertThrows(ApiFault.class,()->execute(staff,batch,"SEND",nextForm(batch,"transfer"))).status);
+        execute(staff,batch,"RECEIVE",nextForm(batch,"transfer"));
+        assertEquals(0,db.count("SELECT count(*) FROM portal.production_handoff WHERE batch_id=?",batch));
+        if(template.equals("B15_AFFINITY_V1")){
+            assertEquals(409,assertThrows(ApiFault.class,()->execute(staff,batch,"ADVANCE",nextForm(batch,"fill"))).status);
+            for(var key:List.of("settle","blend"))execute(staff,batch,"ADVANCE",nextForm(batch,key));
+        }else{
+            assertEquals(409,assertThrows(ApiFault.class,()->execute(staff,batch,"ADVANCE",nextForm(batch,"settle"))).status);
+        }
+        execute(staff,batch,"ADVANCE",nextForm(batch,"fill"));
+        confirmAndStore(batch,batchNo,"B15");
+    }
+
+    private void confirmAndStore(UUID batch,Object batchNo,String workshop){
+        for(var key:List.of("quarantine","qc"))execute(staff,batch,"ADVANCE",nextForm(batch,key));
+        var receipt=nextForm(batch,"qc");
         var qc=db.required("""
             SELECT s.id,p.id AS point FROM portal.production_step_run s JOIN portal.production_form f ON f.route_code=s.route_code AND f.node_key=s.node_key
             JOIN portal.production_test_point p ON p.form_id=f.id WHERE s.batch_id=? AND s.node_key='qc'
@@ -322,16 +355,10 @@ class ProductionIntegrationTest {
         }
         var result=production.detail(staff,batch);
         assertEquals("stored",result.get("nodeKey"));assertEquals("QC-01",result.get("qcDocumentNo"));
-        assertEquals("B33",result.get("workshop"));assertEquals(batchNo,result.get("batchNo"));
-        assertEquals(1,db.count("SELECT count(*) FROM portal.production_handoff WHERE batch_id=? AND received_by=?",batch,b15.userId()));
-    }
-    @Test void b15LocalReceiptFollowsItsOwnRoute(){
-        var batch=finishedBatch("B15_HAP_V1");
-        assertEquals(409,assertThrows(ApiFault.class,()->execute(staff,batch,"SEND",nextForm(batch,"transfer"))).status);
-        execute(staff,batch,"RECEIVE",nextForm(batch,"transfer"));
-        assertEquals(0,db.count("SELECT count(*) FROM portal.production_handoff WHERE batch_id=?",batch));
-        execute(staff,batch,"ADVANCE",nextForm(batch,"fill"));
-        assertEquals("fill",production.detail(staff,batch).get("nodeKey"));
+        assertEquals(workshop,result.get("workshop"));assertEquals(batchNo,result.get("batchNo"));
+        var batches=(List<?>)production.overview(viewer).get("batches");
+        assertEquals(1,batches.stream().filter(b->batch.equals(((Map<?,?>)b).get("id"))).count());
+        assertEquals(0,db.count("SELECT count(*) FROM portal.production_step_run WHERE batch_id=? AND state='OPEN'",batch));
     }
 
     private Actor leader(String role,String site){
@@ -392,6 +419,43 @@ class ProductionIntegrationTest {
         assertTrue(production.trends(other,f.repeat(),null).isEmpty());
     }
 
+    /** 一组离散模拟数据验证边界、重试和可见性，不向现场系统下发任何配置。 */
+    @Test void onlyOutOfRangeValuesReachTheLeaderAcrossIrregularSubmissions(){
+        var f=createRunFixture();
+        var owner=leader("PRODUCTION_RULE","B33");
+        var rule=Sql.map("metricId",f.repeat(),"version",0,"enabled",true,"lowLimit","60","highLimit","80");
+        production.saveRule(owner,key(),key(),rule);
+        pickMaterials(f.batch());
+        var run=execute(staff,f.batch(),"START",starting(f));
+        var values=List.of("55","60","79","80","82");
+        var times=List.of("02:01","02:06","02:19","02:21","02:58");
+        for(int i=0;i<values.size();i++){
+            var input=Sql.map("formId",f.form(),"runVersion",1+i,"measuredAt","2026-12-01T"+times.get(i)+":00Z",
+                "values",List.of(Map.of("metricId",f.repeat(),"value",values.get(i))));
+            var operation=key();
+            var receipt=production.execution(staff,operation,key(),run,"RECORD",input);
+            var saved=db.required("SELECT id FROM portal.production_current_reading WHERE run_id=? AND metric_id=? AND occurrence=?",run,f.repeat(),i+1);
+            assertEquals(saved,receipt);
+            assertEquals(receipt,production.execution(staff,operation,key(),run,"RECORD",input));
+        }
+        assertEquals(values,production.trends(staff,f.repeat(),f.batch()).stream().map(r->r.get("value")).toList());
+        var alerts=production.leaderAlerts(owner);
+        assertEquals(2,alerts.size());
+        assertEquals(Set.of("55","82"),alerts.stream().map(a->a.get("triggerValue").toString()).collect(java.util.stream.Collectors.toSet()));
+        var ordinary=Crypto.json(List.of(production.recordBook(staff,f.batch()),production.detail(staff,f.batch()),
+            production.overview(viewer),production.boardInsights(viewer),production.trends(staff,f.repeat(),f.batch())));
+        for(String name:List.of("lowLimit","highLimit","ruleVersion","triggerValue","alertCount","alarmCount","alerts","alarms"))
+            assertFalse(ordinary.contains("\""+name+"\""),name);
+        assertEquals(403,assertThrows(ApiFault.class,()->production.leaderAlerts(staff)).status);
+        assertEquals(403,assertThrows(ApiFault.class,()->production.leaderAlert(staff,(UUID)alerts.getFirst().get("id"))).status);
+        rule.put("version",1);rule.put("enabled",false);
+        production.saveRule(owner,key(),key(),rule);
+        execute(staff,run,"RECORD",Sql.map("formId",f.form(),"runVersion",6,"measuredAt","2026-12-01T03:03:00Z",
+            "values",List.of(Map.of("metricId",f.repeat(),"value","85"))));
+        assertEquals(2,production.leaderAlerts(owner).size());
+        assertEquals(6,production.trends(staff,f.repeat(),f.batch()).size());
+    }
+
     @Test void leaderActionsAreIndependentAndTrendsCompareOnlyCurrentReadings(){
         var f=createRunFixture();
         var owner=leader("PRODUCTION_RULE","B33");
@@ -427,6 +491,39 @@ class ProductionIntegrationTest {
         assertEquals(id,production.handledAlerts(owner).getFirst().get("id"));
         assertEquals(3,((List<?>)production.leaderAlert(owner,id).get("actions")).size());
         assertFalse(production.detail(staff,f.batch()).toString().contains("已核实"));
+    }
+
+    /** 同版两批各选一台设备。重复启动时不可借更新后的批次版本替换正在使用的设备。 */
+    @Test void eachBatchSelectsOneCandidateWithoutChangingOtherBatches(){
+        var devices=db.rows("""
+            SELECT id FROM portal.production_equipment WHERE workshop='B33' AND code IN ('TK101','TK102') ORDER BY code
+            """).stream().map(row->row.get("id")).toList();
+        assertEquals(2,devices.size());
+        var form=Sql.map("code","F","name","模拟记录","metrics",List.of(
+            Map.of("code","T","name","说明","valueType","TEXT","mode","ONCE")));
+        var step=Sql.map("name","模拟工序","stepCode","A","displayNo","01","equipmentIds",devices,"forms",List.of(form));
+        var product=production.product(user("PRODUCTION_REGISTRAR"),key(),key(),null,Sql.map(
+            "name","双设备验收-"+key(),"template","B33_WHITE_V1","ownerId",staff.userId(),"steps",List.of(step))).get("id");
+        var manager=user("PRODUCTION_MANAGER");
+        var runs=new ArrayList<UUID>();
+        for(int i=0;i<2;i++){
+            UUID batch=(UUID)production.createBatch(manager,key(),key(),Sql.map("productId",product,"productVersion",1,
+                "batchNo","00"+(i+1),"quantity","1","unit","kg","procedureNo","GY","procedureVersion","01","recordNo","JL",
+                "author","制定","approver","批准","reviewer","审核","materials",List.of(Map.of("name","物料","quantity","1","unit","kg")))).get("id");
+            pickMaterials(batch);
+            var start=Sql.map("nodeKey","step_4","batchVersion",production.detail(staff,batch).get("version"),
+                "startedAt","2026-12-01T02:00:00Z","equipmentId",devices.get(i));
+            runs.add(execute(staff,batch,"START",start));
+            start.put("batchVersion",production.detail(staff,batch).get("version"));
+            start.put("equipmentId",devices.get(1-i));
+            assertEquals(409,assertThrows(ApiFault.class,()->execute(staff,batch,"START",start)).status);
+        }
+        var recorded=db.rows("""
+            SELECT s.id,s.equipment_id FROM portal.production_step_run s JOIN portal.production_batch b ON b.id=s.batch_id
+            WHERE b.product_id=? ORDER BY b.batch_no
+            """,product);
+        assertEquals(runs,recorded.stream().map(r->r.get("id")).toList());
+        assertEquals(devices,recorded.stream().map(r->r.get("equipment_id")).toList());
     }
 
     @Test void executionFollowsPickingAndFixedRoute(){
