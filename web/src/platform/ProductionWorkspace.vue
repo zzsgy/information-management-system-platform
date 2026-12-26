@@ -3,6 +3,7 @@ import { computed, onMounted, ref, watch, onBeforeUnmount } from "vue";
 import Icon from "../preview/PlatformIcon.vue";
 import EmptyState from "./EmptyState.vue";
 import { api, dateTime, profile } from "./api";
+import { systemAdministrator as readOnly } from "./roleAccess";
 import ProductionRegistry from "./ProductionRegistry.vue";
 import ProductionRecordBook from "./ProductionRecordBook.vue";
 import ProductionJobDesk from "./ProductionJobDesk.vue";
@@ -63,7 +64,7 @@ const route = computed(() =>
 const params=new URLSearchParams(location.hash.split("?")[1]);
 const productsView=params.get("view")==="products";
 const jobsView=!admin.value || params.get("view")==="jobs";
-const manageDesk = computed(() => admin.value && !equipmentView && !productsView && !jobsView && !!overview.value?.canManage);
+const alarmDesk = computed(() => !equipmentView && !productsView && (readOnly.value || (admin.value && !jobsView && overview.value?.canManage)));
 const onlineLegacy = computed(() => detail.value?.entryMode === "LEGACY" && detail.value.dataOrigin === "ONLINE");
 const structured = computed(() => detail.value?.entryMode === "STRUCTURED" && detail.value.dataOrigin === "ONLINE");
 const correctionOnly = computed(() => !overview.value?.canSubmit && !!profile.value?.actions.includes("PLATFORM.PRODUCTION_CORRECT"));
@@ -119,7 +120,7 @@ watch([selectedId, refreshDetail], async ([id], _, onCleanup) => {
   detailLoading.value = true;
   try {
     const value = await getProductionDetail(id, controller.signal,!backgroundDetail);
-    if (manageDesk.value)
+    if (alarmDesk.value)
       value.alarms = (await getEquipmentAlarms(controller.signal,!backgroundDetail,id)).items;
     if (!controller.signal.aborted) detail.value = value;
   } catch (failure) {
@@ -141,7 +142,7 @@ async function load(pickId?: string, activity=true) {
   try {
     const data = await getProductionOverview(request.signal, activity);
     if (request.signal.aborted) return;
-    if (admin.value && !productsView && !jobsView && !equipmentView && data.canManage) {
+    if (!productsView && !equipmentView && (readOnly.value || (admin.value && !jobsView && data.canManage))) {
       data.alarms = (await getEquipmentAlarms(request.signal,activity)).items;
       if(request.signal.aborted)return;
     }
@@ -157,7 +158,7 @@ async function load(pickId?: string, activity=true) {
 
   } catch (failure) {
     if (!request.signal.aborted) {
-      if(manageDesk.value){overview.value=null; detail.value=null;}
+      if(alarmDesk.value){overview.value=null; detail.value=null;}
       error.value = (failure as Error).message;
     }
   } finally {
@@ -177,7 +178,7 @@ function focusBatch(id: string) {
 onMounted(() => {
   // 配置和登记页不预取批次详情，也不轮询办理进度。
   void load(productsView || equipmentView ? undefined : params.get("batch") || undefined).then(() => {
-    if (!equipmentView && (overview.value?.canSubmit || overview.value?.createWorkshops?.length || overview.value?.canManage || overview.value?.canRegister))
+    if (!equipmentView && (readOnly.value && productsView || overview.value?.canSubmit || overview.value?.createWorkshops?.length || overview.value?.canManage || overview.value?.canRegister))
       void loadCatalog();
   });
   void loadEquipment();
@@ -195,7 +196,8 @@ onBeforeUnmount(() => {
     <div class="page-heading">
       <div>
         <h1>生产中心</h1>
-        <p>{{ equipmentView ? "维护生产设备和关联工序。" : productsView ? (overview?.canRegister ? "登记产品和生产路线。" : "查看产品和生产路线。") :
+        <p v-if="readOnly">平台 IT 仅可查看{{ equipmentView ? "设备和中控位号" : productsView ? "产品和生产路线" : "批次进度、工序记录和检验结果" }}。</p>
+        <p v-else>{{ equipmentView ? "维护生产设备和关联工序。" : productsView ? (overview?.canRegister ? "登记产品和生产路线。" : "查看产品和生产路线。") :
           admin ? "建立生产批次，跟踪生产进度。" : "选择生产批号，查看当前进度并提交节点单据。" }}</p>
       </div>
       <a v-if="overview" class="secondary" href="#/production/dashboard"><Icon name="chart" :size="16" />经营大屏</a>
@@ -210,7 +212,7 @@ onBeforeUnmount(() => {
       正在读取生产批次…
     </div>
     <template v-if="overview">
-      <div v-if="admin && !(equipmentView ? overview.canManageEquipment : overview.canManage || (!productsView && overview.createWorkshops?.length))" class="pr-card" role="alert">
+      <div v-if="admin && !readOnly && !(equipmentView ? overview.canManageEquipment : overview.canManage || (!productsView && overview.createWorkshops?.length))" class="pr-card" role="alert">
         {{ !equipmentView && !productsView && profile?.actions.includes("PLATFORM.PRODUCTION_CREATE")
           ? "尚未授权建批车间，请在人员授权中设置中控建批范围。" : "当前账号没有生产管理权限。" }}
       </div>
@@ -220,7 +222,7 @@ onBeforeUnmount(() => {
           设备目录读取失败。{{ equipmentError }}
           <button type="button" class="text-button" @click="loadEquipment">重新加载</button>
         </div>
-        <ProductionEquipmentDesk v-if="equipmentView" :items="equipmentItems" :routes="overview.routes"
+        <ProductionEquipmentDesk v-if="equipmentView" :can-edit="overview.canManageEquipment" :items="equipmentItems" :routes="overview.routes"
           :loading="equipmentLoading" :load-failed="!!equipmentError" @reload="loadEquipment" />
         <template v-else>
         <ProductionRegistry v-if="productsView || (admin && !jobsView)" :view="productsView?'products':'batches'" :data="overview" :catalog="catalog" :equipment="equipmentItems" @saved="registrySaved"/>
@@ -237,7 +239,7 @@ onBeforeUnmount(() => {
                 刷新
               </button>
             </header>
-            <div class="pr-filter"><label>办理范围<select v-model="scope" :disabled="formBusy"><option value="all">全部批次</option><option value="mine">我负责的批次</option><option value="issues">我的异常待办</option></select></label>
+            <div class="pr-filter"><label v-if="!readOnly">办理范围<select v-model="scope" :disabled="formBusy"><option value="all">全部批次</option><option value="mine">我负责的批次</option><option value="issues">我的异常待办</option></select></label>
               <label
                 >生产车间<select v-model="workshop" :disabled="formBusy">
                   <option value="">全部车间</option>
@@ -292,11 +294,11 @@ onBeforeUnmount(() => {
                 重试
               </button>
             </div>
-            <ProductionRecordBook v-if="structured && detail && detail.pickingState === 'CHECKED' && (overview.canSubmit || correctionOnly)"
+            <ProductionRecordBook v-if="structured && detail && detail.pickingState === 'CHECKED' && (readOnly || overview.canSubmit || correctionOnly)"
               :key="'book'+detail.id" :batch="detail" :correction-only="correctionOnly" @saved="load()" @busy="formBusy=$event" />
-            <ProductionJobDesk v-if="detail?.productId && route && (onlineLegacy || (structured && overview.canSubmit))" :key="'job'+detail.id" :batch="detail" :route="route" :catalog="catalog" :can-submit="overview.canSubmit" @saved="load()" @busy="formBusy=$event"/>
-            <p class="muted" v-if="structured && detail?.pickingState !== 'CHECKED'">领料核对签字后，按工序顺序填写生产记录。</p>
-            <p class="muted" v-else-if="detail && !onlineLegacy && !(structured && (overview.canSubmit || correctionOnly))">此批次在当前页面只读。</p>
+            <ProductionJobDesk v-if="detail?.productId && route && (onlineLegacy || (structured && (overview.canSubmit || readOnly)))" :key="'job'+detail.id" :batch="detail" :route="route" :catalog="catalog" :can-submit="overview.canSubmit" @saved="load()" @busy="formBusy=$event"/>
+            <p class="muted" v-if="!readOnly && structured && detail?.pickingState !== 'CHECKED'">领料核对签字后，按工序顺序填写生产记录。</p>
+            <p class="muted" v-else-if="!readOnly && detail && !onlineLegacy && !(structured && (overview.canSubmit || correctionOnly))">此批次在当前页面只读。</p>
             <ProductionBatchForm
               v-if="detail && route"
               :key="detail.id"
@@ -321,7 +323,7 @@ onBeforeUnmount(() => {
           </div>
         </div>
         <ProductionAlarmDesk
-          v-if="manageDesk"
+          v-if="alarmDesk"
           :data="overview"
           :equipment-items="equipmentItems"
           @saved="load()"

@@ -54,24 +54,24 @@ public class Production {
         """;
     private static final String ALARM_FIELDS="id,batch_id,workshop,batch_no,product_name,node_name,equipment,instrument,value,limit_value,unit,direction,active,occurred_at,resolved_at,sample_alarm";
 
-    /** 管理人员可查看停用项；其他有生产查看权的人员只获得启用设备供选择。 */
+    /** 设备管理人员和平台 IT 可查看停用项；其他有生产查看权的人员只获得启用设备供选择。 */
     @Transactional(readOnly=true)
     public Map<String,Object> equipment(Actor actor) {
         actor.require(VIEW);
+        boolean fullLedger=actor.systemAdministrator() || actor.actions().contains(EQUIPMENT);
         var items = db.rows("""
             SELECT id,workshop,code,name,node_name,status,enabled,version
             FROM portal.production_equipment WHERE enabled OR ?
             ORDER BY workshop,lower(code)
-            """, actor.actions().contains(EQUIPMENT));
+            """, fullLedger);
         var points=new HashMap<Object,List<Map<String,Object>>>();
-        boolean manage=actor.actions().contains(EQUIPMENT);
-        if(manage){
+        if(fullLedger){
             for(var row:db.rows("SELECT equipment_id,tag,confirmed FROM portal.production_equipment_point ORDER BY tag"))
                 points.computeIfAbsent(row.get("equipment_id"),k->new ArrayList<>()).add(Sql.view(row,"tag,confirmed"));
         }
         return Sql.map("items",items.stream().map(row->{
             var item=Sql.view(row,"id,workshop,code,name,node_name,status,enabled,version");
-            if(manage)item.put("points",points.getOrDefault(row.get("id"),List.of()));
+            if(fullLedger)item.put("points",points.getOrDefault(row.get("id"),List.of()));
             return item;
         }).toList());
     }
@@ -169,11 +169,11 @@ public class Production {
             actor.userId(),purpose).stream().map(row -> (String)row.get("workshop")).toList();
     }
 
-    /** 旧人工报警只对原批次管理岗位开放。批次查询保留全部历史，台账仅返回未恢复及最近七天恢复记录。 */
+    /** 旧人工报警由批次管理岗位和平台 IT 查阅。批次查询保留全部历史，台账仅返回未恢复及最近七天恢复记录。 */
     @Transactional(readOnly=true)
     public List<Map<String,Object>> equipmentAlarms(Actor actor,UUID batchId) {
         actor.require(VIEW);
-        actor.require(MANAGE);
+        if(!actor.systemAdministrator())actor.require(MANAGE);
         var alarms=batchId==null
             ? db.rows(ALARM_SQL+" WHERE a.resolved_at IS NULL OR a.resolved_at >= now()-interval '7 days' ORDER BY active DESC,a.occurred_at DESC,a.id")
             : db.rows(ALARM_SQL+" WHERE a.batch_id=? ORDER BY a.occurred_at DESC,a.id",batchId);
@@ -272,7 +272,7 @@ public class Production {
     public Map<String,Object> detail(Actor actor,UUID id) {
         actor.require(VIEW);
         var batch=Sql.view(db.required(BATCH_SQL+" WHERE b.id=? AND b.data_origin='ONLINE'",id),BATCH_FIELDS+",batch_quantity,batch_unit,procedure_no,procedure_version,record_no,author_name,approver_name,reviewer_name");
-        if(actor.actions().contains(SUBMIT)||actor.actions().contains(MANAGE))work.detail(batch,id);
+        if(actor.actions().contains(SUBMIT)||canReadBatchFiles(actor))work.detail(batch,id);
         else work.enrich(List.of(batch),id);
         batch.put("history",db.rows("""
             SELECT e.node_key,n.name AS node_name,n.location,e.equipment,e.changed_at FROM portal.production_node_event e
@@ -286,7 +286,7 @@ public class Production {
             JOIN portal.production_node n ON n.route_code=b.route_code AND n.key=s.node_key
             JOIN iam.user_account u ON u.id=s.submitted_by LEFT JOIN storage.object o ON o.id=s.object_id
             WHERE s.batch_id=? AND (s.submitted_by=? OR ? OR b.lead_id=? OR EXISTS (SELECT 1 FROM portal.production_duty d WHERE d.batch_id=b.id AND d.person_id=? AND (d.node_key=s.node_key OR d.node_key IN ('prepare','pick') AND s.node_key IN ('instruction','prepare','pick')))) ORDER BY s.submitted_at DESC,s.id
-            """,id,actor.userId(),actor.actions().contains(MANAGE),actor.userId(),actor.userId());
+            """,id,actor.userId(),canReadBatchFiles(actor),actor.userId(),actor.userId());
         batch.put("submissions",rows.stream().map(s->{
             var view=Sql.view(s,"id,node_key,node_name,document_type,document_no,result,note,submitted_at,submitted_by");
             view.put("attachment",s.get("object_id")==null?null:Sql.map("id",s.get("object_id"),"name",s.get("original_name")));
@@ -294,11 +294,16 @@ public class Production {
         }).toList());
         return batch;
     }
+    /** 台账中的原件清单和原件读取共用范围，不授予上传资格。 */
+    private boolean canReadBatchFiles(Actor actor){
+        return actor.systemAdministrator() || actor.actions().contains(MANAGE);
+    }
+
     /** 岗位办理选择人员仅返回工号和姓名。登记员和批次管理员复用同一产品目录。 */
     @Transactional(readOnly=true)
     public Map<String,Object> catalog(Actor actor){
         actor.require(VIEW);
-        boolean fullCatalog=actor.actions().contains(MANAGE)||actor.actions().contains(ProductionWork.REGISTER)||actor.actions().contains(SUBMIT);
+        boolean fullCatalog=actor.systemAdministrator()||actor.actions().contains(MANAGE)||actor.actions().contains(ProductionWork.REGISTER)||actor.actions().contains(SUBMIT);
         if(!fullCatalog)actor.require(CREATE);
         var products=db.rows("""
             SELECT p.id,p.name,p.route_code,p.owner_id,p.version,u.name AS owner,r.workshop,r.template_code
@@ -308,6 +313,7 @@ public class Production {
             var shops=workshops(actor,"ENTRY");
             return Sql.map("products",products.stream().filter(p->shops.contains(p.get("workshop"))).toList(),"people",List.of());
         }
+        if(actor.systemAdministrator())return Sql.map("products",products,"people",List.of());
         return Sql.map("products",products,"people",db.rows("SELECT id,name,employee_no FROM iam.user_account WHERE status='ACTIVE' ORDER BY name,employee_no").stream().map(p->Sql.view(p,"id,name,employee_no")).toList());
     }
     @Transactional
@@ -359,7 +365,10 @@ public class Production {
 
     /** 当前账号写入时重验授权；同一操作号的重试复用首个成功回执，失败回滚单据和审计。 */
     private Map<String,Object> command(Actor actor,UUID op,UUID request,String permission,String action,UUID target,Map<String,Object> body,Supplier<UUID> write) {
-        identity.lockActor(actor); actor.require(VIEW); actor.require(permission);
+        identity.lockActor(actor);
+        // 旧批次推进与全检确认先以 VIEW 查批次再按岗位分流，IT 在分流和幂等回放前即只读。
+        if(actor.systemAdministrator())throw ApiFault.denied();
+        actor.require(VIEW); actor.require(permission);
         String digest=Crypto.hash(Crypto.json(Sql.map("action",action,"target",target,"input",new TreeMap<>(body))));
         var prior=db.one("SELECT request_digest,result_id FROM portal.production_command WHERE actor_id=? AND operation_id=?",actor.userId(),op);
         if(prior!=null) {
@@ -496,7 +505,7 @@ public class Production {
             AND (s.submitted_by=? OR ? OR EXISTS (SELECT 1 FROM portal.production_batch b WHERE b.id=s.batch_id AND b.lead_id=?)
                  OR EXISTS (SELECT 1 FROM portal.production_duty d WHERE d.batch_id=s.batch_id AND d.person_id=?
                     AND (d.node_key=s.node_key OR d.node_key IN ('prepare','pick') AND s.node_key IN ('instruction','prepare','pick'))))
-            """,batch,object,actor.userId(),actor.actions().contains(MANAGE),actor.userId(),actor.userId());
+            """,batch,object,actor.userId(),canReadBatchFiles(actor),actor.userId(),actor.userId());
         protection.requireReadable("PLATFORM");
         Path path=files.get().verifiedPrimary((String)file.get("storage_key"),((Number)file.get("byte_size")).longValue(),(String)file.get("sha256"));
         audit.event(actor.userId(),"PLATFORM","PRODUCTION",object,"PRODUCTION_ATTACHMENT_DOWNLOAD","SUCCEEDED",request);

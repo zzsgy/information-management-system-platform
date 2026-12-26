@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { can } from "./api";
+import { systemAdministrator } from "./roleAccess";
 import {
   alarmDeviation,
   batchAlarmLabel,
@@ -718,6 +719,7 @@ onUnmounted(() => {
               已正式入库
             </button>
             <template v-if="!previewData">
+              <a v-if="systemAdministrator" class="link" href="#/production">批次查询 <Icon name="expand" /></a>
               <a v-if="data.canSubmit" class="link" href="#/production"
                 >岗位填报 <Icon name="expand"
               /></a>

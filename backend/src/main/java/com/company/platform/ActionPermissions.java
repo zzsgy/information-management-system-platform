@@ -47,6 +47,13 @@ public record ActionPermissions(
         }
         allow.removeAll(deny);
         if (roles.stream().anyMatch(r -> "PLATFORM".equals(r.get("module")) && "IT_ADMIN".equals(r.get("code")))) {
+            // 与 iam.action_enabled 一致，兼任的生产岗位不得给平台 IT 叠加写权限。
+            for (String code : new HashSet<>(allow)) {
+                if (code.startsWith("PLATFORM.PRODUCTION_")) {
+                    allow.remove(code);
+                    source(sources, code, "平台 IT 仅可查看生产数据");
+                }
+            }
             for (var row : db.rows("SELECT code FROM iam.permission WHERE iam.it_management_action(code)")) {
                 String code = (String) row.get("code");
                 allow.add(code);

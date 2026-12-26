@@ -155,7 +155,8 @@ class ProductionIntegrationTest {
     /** 生产中心和经营大屏读取同一套样本。重新调用导入时保留岗位后续作的登记。 */
     @Test @SuppressWarnings("unchecked")
     void trialBatchesKeepTheirHistoryAlarmsAndExistingBusinessData() {
-        UUID real = batch(admin);
+        var manager=user("PRODUCTION_MANAGER");
+        UUID real = batch(manager);
         var overview = production.overview(viewer);
         var batches = ((List<Map<String,Object>>)overview.get("batches")).stream()
                 .filter(row -> Boolean.TRUE.equals(row.get("isSample"))).toList();
@@ -175,7 +176,7 @@ class ProductionIntegrationTest {
         var fillingAlarm = alarms.stream().filter(row -> crossShop.get("id").equals(row.get("batchId"))).findFirst().orElseThrow();
         assertEquals("B15", fillingAlarm.get("workshop"));
         assertEquals("重量", fillingAlarm.get("instrument"));
-        production.resolve(admin,key(),key(),(UUID)fillingAlarm.get("id"),Map.of());
+        production.resolve(manager,key(),key(),(UUID)fillingAlarm.get("id"),Map.of());
         db.rows("SELECT portal.install_production_trial_batches(?)",admin.userId());
         assertEquals(10, db.count("SELECT count(*) FROM portal.production_batch WHERE is_sample"));
         assertEquals(3, db.count("SELECT count(*) FROM portal.production_alarm WHERE is_sample AND resolved_at IS NULL"));
@@ -398,6 +399,11 @@ class ProductionIntegrationTest {
         input.put("values",List.of(Map.of("metricId",f.repeat(),"value","10","pointId",f.point())));
         UUID reading=execute(staff,run,"RECORD",input);
         var alert=production.leaderAlerts(reader).getFirst();
+        assertTrue(production.leaderAlerts(admin).contains(alert));
+        UUID alertId=(UUID)alert.get("id");
+        assertEquals(production.leaderAlert(reader,alertId),production.leaderAlert(admin,alertId));
+        assertEquals(403,assertThrows(ApiFault.class,()->production.handleAlert(admin,key(),key(),alertId,
+            Sql.map("action","ACK","version",alert.get("version")))).status);
         assertEquals("LOW",alert.get("direction"));
         assertEquals(1,alert.get("ruleVersion"));
         assertTrue(production.leaderAlerts(remote).isEmpty());
@@ -440,6 +446,12 @@ class ProductionIntegrationTest {
         }
         assertEquals(values,production.trends(staff,f.repeat(),f.batch()).stream().map(r->r.get("value")).toList());
         var rows=production.leaderRecords(owner,List.of(f.batch()));
+        assertEquals(rows,production.leaderRecords(admin,List.of(f.batch())));
+        assertTrue(production.leaderBatches(admin).stream().anyMatch(row->f.batch().equals(row.get("id"))));
+        assertFalse(production.trends(admin,f.repeat(),f.batch()).isEmpty());
+        var book=production.recordBook(admin,f.batch());
+        assertTrue(book.toString().contains(f.repeat().toString()));
+        assertFalse(book.toString().contains("writer=true") || book.toString().contains("corrector=true"));
         assertEquals(values,rows.stream().filter(r->f.repeat().equals(r.get("metricId"))).map(r->r.get("value")).toList());
         assertTrue(rows.stream().anyMatch(r->"11".equals(r.get("displayNo"))&&r.get("state")==null));
         assertEquals(403,assertThrows(ApiFault.class,()->production.leaderBatches(staff)).status);
@@ -763,10 +775,11 @@ class ProductionIntegrationTest {
 
     /** 不同车间可共用编号；同一车间的大写或小写编号归同一设备。 */
     @Test void equipmentCodeIsUniqueInsideItsWorkshop() {
+        var maintainer=user("PRODUCTION_EQUIPMENT");
         var entry = Sql.map("workshop","B15","code","TK101","name","测试设备","nodeName","公用系统","status","EXAMPLE","enabled",true);
-        production.saveEquipment(admin,key(),key(),null,entry);
+        production.saveEquipment(maintainer,key(),key(),null,entry);
         entry.put("code","tk101");
-        assertEquals(409,assertThrows(ApiFault.class,()->production.saveEquipment(admin,key(),key(),null,entry)).status);
+        assertEquals(409,assertThrows(ApiFault.class,()->production.saveEquipment(maintainer,key(),key(),null,entry)).status);
     }
     /** 业务管理员只凭模块角色即可建批。单据与原件仅本人或管理员可查看；原单提交不会推进批次。 */
     @Test void permissionsProgressAndEvidence(){
@@ -792,8 +805,9 @@ class ProductionIntegrationTest {
     void boardCountsFirstEntryEvenWhenEquipmentChanges(){
         Actor employee=user("EMPLOYEE");
         assertEquals(403,assertThrows(ApiFault.class,()->production.boardInsights(employee)).status);
-        UUID id=batch(admin);
-        for(String step:List.of("prepare","pick","work_01"))production.updateNode(admin,key(),key(),id,node(id,step));
+        var manager=user("PRODUCTION_MANAGER");
+        UUID id=batch(manager);
+        for(String step:List.of("prepare","pick","work_01"))production.updateNode(manager,key(),key(),id,node(id,step));
         // 取窗口第一天上海零点，对应 UTC 前一日 16 时。第二条登记仍在今天。
         db.update("""
             UPDATE portal.production_node_event SET changed_at=
@@ -806,7 +820,7 @@ class ProductionIntegrationTest {
             """,id);
         var change=new HashMap<>(node(id,"work_01"));
         change.put("equipment","TK102");
-        production.updateNode(admin,key(),key(),id,change);
+        production.updateNode(manager,key(),key(),id,change);
         var board=production.boardInsights(viewer);
         var days=(List<Map<String,Object>>)board.get("days");
         assertEquals(List.of(Map.of("day",first.get("start_day"),"batchId",id,"started",true,"stored",false)),
@@ -826,21 +840,22 @@ class ProductionIntegrationTest {
     }
     /** 分装现场车间与批次生产车间分别存储；待归属报警不投射到任一批。 */
     @Test void manualAlarmsKeepSourceAndBatchAndRecoveryIndependent(){
-        UUID id=batch(admin);
+        var manager=user("PRODUCTION_MANAGER");
+        UUID id=batch(manager);
         var input=Sql.map("batchId",id,"workshop","B15","nodeName","浆料分装","equipment","分装罐 A","instrument","重量","value",52,"limitValue",50,"unit","kg","direction","HIGH");
-        UUID alarm=(UUID)production.recordAlarm(admin,key(),key(),input).get("id");
+        UUID alarm=(UUID)production.recordAlarm(manager,key(),key(),input).get("id");
         var active=production.equipmentAlarms(admin,id);
         assertEquals(1,active.size());assertEquals("B15",active.getFirst().get("workshop"));assertEquals("B33",production.detail(viewer,id).get("workshop"));
         assertEquals(true,active.getFirst().get("active"));
         input.put("batchId",null);
-        UUID shared=(UUID)production.recordAlarm(admin,key(),key(),input).get("id");
+        UUID shared=(UUID)production.recordAlarm(manager,key(),key(),input).get("id");
         assertEquals(1,production.equipmentAlarms(admin,id).size());
         assertEquals(403,assertThrows(ApiFault.class,()->production.resolve(viewer,key(),key(),alarm,Map.of())).status);
-        production.resolve(admin,key(),key(),alarm,Map.of());
+        production.resolve(manager,key(),key(),alarm,Map.of());
         var history=production.equipmentAlarms(admin,id);
         assertNotNull(history.getFirst().get("resolvedAt"));assertEquals(false,history.getFirst().get("active"));
         assertTrue(production.equipmentAlarms(admin,null).stream().anyMatch(a -> shared.equals(a.get("id")) && a.get("batchId")==null));
-        for(var actor:List.of(viewer,staff,admin)){
+        for(var actor:List.of(viewer,staff,manager)){
             assertFalse(production.overview(actor).containsKey("alarms"));
             assertFalse(production.detail(actor,id).containsKey("alarms"));
             var events=production.boardInsights(actor).get("events").toString();
@@ -851,14 +866,50 @@ class ProductionIntegrationTest {
             assertEquals(403,assertThrows(ApiFault.class,()->production.equipmentAlarms(actor,id)).status);
             assertEquals(403,assertThrows(ApiFault.class,()->production.equipmentAlarms(actor,null)).status);
         }
-        assertEquals(409,assertThrows(ApiFault.class,()->production.resolve(admin,key(),key(),alarm,Map.of())).status);
+        assertEquals(409,assertThrows(ApiFault.class,()->production.resolve(manager,key(),key(),alarm,Map.of())).status);
     }
-    /** 升级和新装均不把独立职责带给已有岗位或固定 IT 账号。 */
+    /** 平台 IT 查两车间；兼任生产管理也不能叠加写权限。 */
+    @Test void itReadsProductionWithoutBusinessWrites(){
+        var named=user("IT_ADMIN");
+        db.update("""
+            INSERT INTO iam.user_role(id,user_id,role_id,valid_from,assigned_by,module,role_code)
+            SELECT ?,?,id,CURRENT_TIMESTAMP,?,module,code FROM iam.role WHERE module='PLATFORM' AND code='PRODUCTION_MANAGER'
+            """,key(),named.userId(),admin.userId());
+        var id=batch(user("PRODUCTION_MANAGER"));
+        for(var it:List.of(admin,loginAgain(named))){
+            assertTrue(it.systemAdministrator());
+            assertEquals(Set.of("PLATFORM.PRODUCTION_VIEW","PLATFORM.PRODUCTION_LEADER_VIEW"),
+                it.actions().stream().filter(c->c.startsWith("PLATFORM.PRODUCTION_")).collect(java.util.stream.Collectors.toSet()));
+            assertEquals(2,db.count("SELECT count(*) FROM portal.production_leader_workshops(?)",it.userId()));
+            assertEquals(0,db.count("""
+                SELECT count(*) FROM iam.permission WHERE starts_with(code,'PLATFORM.PRODUCTION_')
+                  AND iam.action_enabled(?,code) <> (code IN ('PLATFORM.PRODUCTION_VIEW','PLATFORM.PRODUCTION_LEADER_VIEW'))
+                """,it.userId()));
+            assertEquals(false,production.overview(it).get("canManage"));
+            var directory=production.leaderRules(it);
+            assertEquals(false,directory.get("canManage"));
+            assertEquals(false,directory.get("canHandle"));
+            assertNotNull(production.catalog(it).get("products"));
+            assertNotNull(production.equipment(it).get("items"));
+            assertEquals(403,assertThrows(ApiFault.class,()->production.createBatch(it,key(),key(),Map.of())).status);
+            assertEquals(403,assertThrows(ApiFault.class,()->production.updateNode(it,key(),key(),id,node(id,"prepare"))).status);
+            assertEquals(403,assertThrows(ApiFault.class,()->production.submit(it,key(),key(),id,Map.of())).status);
+            assertEquals(403,assertThrows(ApiFault.class,()->production.product(it,key(),key(),null,Map.of())).status);
+            assertEquals(403,assertThrows(ApiFault.class,()->production.saveEquipment(it,key(),key(),null,Map.of())).status);
+            assertEquals(403,assertThrows(ApiFault.class,()->production.importHistory(it,key(),key(),"MANUAL",null,Map.of())).status);
+            assertEquals(403,assertThrows(ApiFault.class,()->production.saveRule(it,key(),key(),Map.of())).status);
+            assertEquals(403,assertThrows(ApiFault.class,()->production.handleAlert(it,key(),key(),key(),Map.of())).status);
+            assertEquals(403,assertThrows(ApiFault.class,()->production.recordAlarm(it,key(),key(),Map.of())).status);
+            assertEquals("instruction",production.detail(it,id).get("nodeKey"));
+        }
+    }
+
+    /** 原岗位不自动继承领导查看或新增业务职责。 */
     @Test void reviewNewActionsAreOptIn() {
         var names = List.of("CREATE","CORRECT","IMPORT","LEADER_VIEW","RULE","HANDLE")
             .stream().map(s -> "PLATFORM.PRODUCTION_" + s).toList();
         assertTrue(admin.actions().contains("PLATFORM.ROLES_MANAGE"));
-        for (var actor : List.of(admin,staff,user("PRODUCTION_VIEWER"),user("PRODUCTION_MANAGER"))) {
+        for (var actor : List.of(staff,user("PRODUCTION_VIEWER"),user("PRODUCTION_MANAGER"))) {
             assertFalse(actor.actions().isEmpty());
             for (var action : names) assertFalse(actor.actions().contains(action), action);
         }
@@ -920,7 +971,8 @@ class ProductionIntegrationTest {
         assertFalse(reader.actions().contains("PLATFORM.PRODUCTION_RULE"));
         assertFalse(reader.actions().contains("PLATFORM.PRODUCTION_HANDLE"));
         assertEquals(403,assertThrows(ApiFault.class,()->production.leaderAlerts(reader)).status);
-        UUID id=batch(admin),run=key(),form=key(),metric=key(),reading=key(),rule=key(),alert=key();
+        var manager=user("PRODUCTION_MANAGER");
+        UUID id=batch(manager),run=key(),form=key(),metric=key(),reading=key(),rule=key(),alert=key();
         db.update("UPDATE portal.production_batch SET entry_mode='STRUCTURED',node_key='work_01' WHERE id=?",id);
         db.update("INSERT INTO portal.production_step_run(id,batch_id,route_code,node_key,execution_site,state,started_at) VALUES(?,?,'B33_WHITE_V1','work_01','B15','OPEN',now())",run,id);
         db.update("INSERT INTO portal.production_form(id,route_code,node_key,code,name,sort_order) VALUES(?,'B33_WHITE_V1','work_01','Q','测试表',1)",form);
@@ -949,20 +1001,21 @@ class ProductionIntegrationTest {
 
     /** 报告、QA放行凭证和入库凭证互相独立；管理员明确选中的结论即时进入看板。 */
     @Test void qcReleaseAndStockReceiptAreIndependent(){
-        UUID id=batch(admin),otherBatch=batch(admin);
+        var manager=user("PRODUCTION_MANAGER");
+        UUID id=batch(manager),otherBatch=batch(manager);
         for(var n:db.rows("SELECT key FROM portal.production_node WHERE route_code='B33_WHITE_V1' AND key NOT IN('instruction','release','stored') ORDER BY seq"))
-            production.updateNode(admin,key(),key(),id,node(id,(String)n.get("key")));
+            production.updateNode(manager,key(),key(),id,node(id,(String)n.get("key")));
         UUID report=evidence(staff,id,"qc","QC-1","合格",null);
         evidence(staff,id,"qc","QC-2","待复核",null);
         UUID foreign=evidence(staff,otherBatch,"qc","QC-other","合格",null);
         assertNull(production.detail(viewer,id).get("qcResult"));
-        assertEquals(404,assertThrows(ApiFault.class,()->production.confirmQc(admin,key(),key(),id,Map.of("submissionId",foreign,"version",node(id,"qc").get("version")))).status);
-        production.confirmQc(admin,key(),key(),id,Map.of("submissionId",report,"version",node(id,"qc").get("version")));
+        assertEquals(404,assertThrows(ApiFault.class,()->production.confirmQc(manager,key(),key(),id,Map.of("submissionId",foreign,"version",node(id,"qc").get("version")))).status);
+        production.confirmQc(manager,key(),key(),id,Map.of("submissionId",report,"version",node(id,"qc").get("version")));
         var observed=production.detail(viewer,id);assertEquals("QC-1",observed.get("qcDocumentNo"));assertEquals("合格",observed.get("qcResult"));assertEquals("qc",observed.get("nodeKey"));
-        assertEquals(409,assertThrows(ApiFault.class,()->production.updateNode(admin,key(),key(),id,node(id,"release"))).status);
-        evidence(staff,id,"release","QA-01","已放行",null);production.updateNode(admin,key(),key(),id,node(id,"release"));
-        assertEquals(409,assertThrows(ApiFault.class,()->production.updateNode(admin,key(),key(),id,node(id,"stored"))).status);
-        evidence(staff,id,"stored","WH-01","",null);production.updateNode(admin,key(),key(),id,node(id,"stored"));
+        assertEquals(409,assertThrows(ApiFault.class,()->production.updateNode(manager,key(),key(),id,node(id,"release"))).status);
+        evidence(staff,id,"release","QA-01","已放行",null);production.updateNode(manager,key(),key(),id,node(id,"release"));
+        assertEquals(409,assertThrows(ApiFault.class,()->production.updateNode(manager,key(),key(),id,node(id,"stored"))).status);
+        evidence(staff,id,"stored","WH-01","",null);production.updateNode(manager,key(),key(),id,node(id,"stored"));
         assertEquals("stored",production.detail(viewer,id).get("stage"));
         var board=production.boardInsights(viewer);
         @SuppressWarnings("unchecked") var days=(List<Map<String,Object>>)board.get("days");
@@ -973,7 +1026,8 @@ class ProductionIntegrationTest {
     }
     /** 真实上传、分片、合并、扫描和下载，跨批绑定或读取他人附件均不能成功。 */
     @Test void inspectedFileStaysWithItsBatchAndAuthor() throws Exception {
-        UUID a=batch(admin),b=batch(admin);
+        var manager=user("PRODUCTION_MANAGER");
+        UUID a=batch(manager),b=batch(manager);
         db.update("INSERT INTO iam.service_identity(id,service_type,name,allowed_module,department_scope,allowed_actions,credential_ref,valid_until) VALUES(?,'FILE_CHECK','生产测试扫描','PLATFORM',?::uuid[],'{FILE_CHECK}','isolated',CURRENT_TIMESTAMP+interval '1 day')",SCANNER,"{"+department+"}");
         byte[] pdf="%PDF-1.4\nProduction sample".getBytes(StandardCharsets.UTF_8);String sha=digest(pdf,"SHA-256");
         var body=Sql.map("module","PLATFORM","businessContextId",a,"originalName","备料单.pdf","expectedSize",pdf.length,"expectedSha256",sha,"expectedMediaType","application/pdf","purpose","PRODUCTION_RECORD");

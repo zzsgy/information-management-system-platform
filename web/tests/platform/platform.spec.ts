@@ -267,8 +267,8 @@ test("生产经营大屏按车间汇总，不在普通页面加载管理台账",
   await page.goto("/#/production/dashboard");
   const board = page.getByRole("region", { name: "车间跟踪" });
   await expect(board).toBeVisible();
-  await expect(page.locator(".production-board")).not.toContainText(/报警|预警|提示音/);
-  await expect(page.getByRole("navigation", { name: "生产大屏视图" }).getByRole("button")).toHaveText(["经营总览", "生产明细"]);
+  await expect(page.locator(".production-board")).not.toContainText(/设备报警|上限|下限|提示音/);
+  await expect(page.getByRole("navigation", { name: "生产大屏视图" }).getByRole("button")).toHaveText(["经营总览", "生产明细", "历史批次", "异常预警"]);
   const shops = board.getByRole("button");
   await expect(shops).toHaveCount(2);
   for (const shop of await shops.all()) {
@@ -286,6 +286,34 @@ test("生产经营大屏按车间汇总，不在普通页面加载管理台账",
     await expect(detail).not.toContainText(/报警|预警|上限|下限/);
   }
   expect(restricted).toEqual([]);
+});
+
+test("平台 IT 只读查看两车间大屏与生产台账", async ({ page }) => {
+  await signIn(page);
+  const writes: string[] = [];
+  page.on("request", request => {
+    if (request.url().includes("/production/") && request.method() !== "GET") writes.push(request.url());
+  });
+  await page.goto("/#/production/dashboard");
+  const tabs = page.getByRole("navigation", { name: "生产大屏视图" });
+  await tabs.getByRole("button", { name: "历史批次" }).click();
+  await page.getByRole("button", { name: "查看模拟数据" }).click();
+  await expect(page.getByText("↑ 偏高", { exact: true }).first()).toBeVisible();
+  await tabs.getByRole("button", { name: "异常预警" }).click();
+  await page.getByRole("button", { name: "阈值规则" }).click();
+  await expect(page.getByRole("button", { name: "阈值规则" })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByRole("button", { name: /保存规则|启用规则|停用规则/ })).toHaveCount(0);
+  await page.goto("/#/production/admin");
+  await expect(page.getByRole("heading", { name: "批次台账" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "设备报警" })).toBeVisible();
+  await expect(page.getByRole("button", { name: /新建批次|提交单据|登记设备报警|登记已恢复/ })).toHaveCount(0);
+  await page.goto("/#/production/admin?view=products");
+  await expect(page.getByRole("heading", { name: "产品目录" })).toBeVisible();
+  await expect(page.getByRole("button", { name: /新建产品|编辑产品/ })).toHaveCount(0);
+  await page.goto("/#/production/admin?view=equipment");
+  await expect(page.getByRole("heading", { name: "设备台账" })).toBeVisible();
+  await expect(page.getByRole("button", { name: /新增设备|编辑 / })).toHaveCount(0);
+  expect(writes).toEqual([]);
 });
 
 test("工作台优化回归：搜索焦点、待办入口与生产中心入口", async ({ page }) => {

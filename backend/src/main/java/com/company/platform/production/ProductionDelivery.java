@@ -58,9 +58,9 @@ class ProductionDelivery {
     Map<String,Object> view(Actor actor,UUID batch) {
         var row=state(actor,batch,false);
         var view=Sql.view(row,"key,name,stage,workshop,action,allowed,ready,version");
-        if(row.get("sent_at")!=null && actor.actions().contains(Production.SUBMIT) &&
+        if(row.get("sent_at")!=null && (actor.systemAdministrator() || actor.actions().contains(Production.SUBMIT) &&
             (actor.userId().equals(work.duty(batch,"transfer")) || work.entry(actor,"B15") || work.entry(actor,"B33")
-            || db.one("SELECT 1 FROM portal.production_handoff WHERE batch_id=? AND sent_by=?",batch,actor.userId())!=null))
+            || db.one("SELECT 1 FROM portal.production_handoff WHERE batch_id=? AND sent_by=?",batch,actor.userId())!=null)))
             view.put("handoff",Sql.view(row,"sent_at,received_at,sender_name,receiver_name,sent_by,received_by"));
         return view;
     }

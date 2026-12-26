@@ -155,7 +155,7 @@ function saveRevision() {
         <span v-if="step.state === 'CLOSED'" class="pr-pill">已锁定</span>
       </div>
       <p v-if="finished === book.items.length" class="pr-span muted">生产段已全部结束，可查阅已锁定的工序记录。</p>
-      <p v-if="!step.writer && !step.corrector" class="pr-span muted">{{ correctionOnly ? "请选择已锁定且在授权车间内的工序。" : "当前账号没有这道工序的记录权限。" }}</p>
+      <p v-if="!step.forms" class="pr-span muted">{{ correctionOnly ? "请选择已锁定且在授权车间内的工序。" : "当前账号没有这道工序的记录权限。" }}</p>
       <p v-else-if="!step.state && !step.ready" class="pr-span muted">请先完成上一道工序。</p>
       <template v-else-if="!qualityEditing">
         <p v-if="step.parameters" class="pr-span">{{ step.parameters }}</p>

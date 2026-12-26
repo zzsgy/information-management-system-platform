@@ -123,6 +123,8 @@ IT 在 `GET /admin/operations/service-configurations` 的 `departments[].pending
 
 ## 4. 生产中心、经营大屏与岗位办理
 
+从 V128 起，平台 IT 只读查看 B33 与 B15。生产权限仅含 `PLATFORM.PRODUCTION_VIEW`、`PLATFORM.PRODUCTION_LEADER_VIEW`。IT 目录查询不返回供指派的人员列表，预警规则接口返回 `canManage=false`、`canHandle=false`。即使兼任业务角色，IT 账号调用生产写入接口仍返回 403。业务岗位的车间范围和写入条件保持不变。
+
 [生产前端数据类型](../../web/src/platform/productionApi.ts) 对应 [Production](../../backend/src/main/java/com/company/platform/production/Production.java) 和 [ProductionWork](../../backend/src/main/java/com/company/platform/production/ProductionWork.java)。生产模块有 18 条映射。写操作带 `X-Operation-Id`，服务端同时核验查看权限与具体动作。
 
 | 用途 | 接口及权限 | 输入与读回结果 |

@@ -49,7 +49,7 @@ class ProductionMonitoring {
     private void requireLeader(Actor actor){
         actor.require(Production.VIEW);
         actor.require(LEADER);
-        if(db.one("SELECT 1 FROM portal.production_recorder_scope WHERE user_id=? AND purpose='LEADER' AND enabled",actor.userId())==null)
+        if(db.one("SELECT 1 FROM portal.production_leader_workshops(?)",actor.userId())==null)
             throw ApiFault.denied();
     }
 
@@ -58,7 +58,7 @@ class ProductionMonitoring {
          FROM portal.production_metric m JOIN portal.production_form f ON f.id=m.form_id
          JOIN portal.production_node n ON n.route_code=f.route_code AND n.key=f.node_key
          JOIN portal.production_route r ON r.code=n.route_code
-         JOIN portal.production_recorder_scope sc ON sc.workshop=n.execution_site AND sc.purpose='LEADER' AND sc.enabled AND sc.user_id=?
+         JOIN portal.production_leader_workshops(?) sc ON sc.workshop=n.execution_site
          LEFT JOIN portal.production_product p ON p.route_code=r.code
          WHERE m.value_type='NUMBER' AND n.stage='prod'
            AND NOT EXISTS (SELECT 1 FROM portal.production_test_point WHERE form_id=f.id)
@@ -79,7 +79,7 @@ class ProductionMonitoring {
             FROM portal.production_node_equipment ne JOIN portal.production_node n ON n.route_code=ne.route_code AND n.key=ne.node_key
             JOIN portal.production_equipment e ON e.id=ne.equipment_id AND e.workshop=n.execution_site AND e.enabled
             JOIN portal.production_equipment_point ep ON ep.equipment_id=e.id AND ep.confirmed
-            JOIN portal.production_recorder_scope sc ON sc.workshop=n.execution_site AND sc.purpose='LEADER' AND sc.enabled AND sc.user_id=?
+            JOIN portal.production_leader_workshops(?) sc ON sc.workshop=n.execution_site
             ORDER BY device_code,ep.tag
             """,actor.userId()).stream().map(p->Sql.view(p,"route_code,node_key,id,tag,device_code")).toList();
         var versions=db.rows("""
@@ -88,7 +88,7 @@ class ProductionMonitoring {
             FROM portal.production_rule t JOIN portal.production_metric m ON m.id=t.metric_id
             JOIN portal.production_form f ON f.id=m.form_id
             JOIN portal.production_node n ON n.route_code=f.route_code AND n.key=f.node_key
-            JOIN portal.production_recorder_scope sc ON sc.workshop=n.execution_site AND sc.purpose='LEADER' AND sc.enabled AND sc.user_id=?
+            JOIN portal.production_leader_workshops(?) sc ON sc.workshop=n.execution_site
             JOIN iam.user_account u ON u.id=t.created_by
             LEFT JOIN portal.production_equipment_point ep ON ep.id=t.point_id
             LEFT JOIN portal.production_equipment e ON e.id=ep.equipment_id
@@ -142,7 +142,7 @@ class ProductionMonitoring {
          JOIN portal.production_step_run s ON s.id=r.run_id
          JOIN portal.production_node n ON n.route_code=s.route_code AND n.key=s.node_key
          JOIN portal.production_batch b ON b.id=s.batch_id
-         JOIN portal.production_recorder_scope sc ON sc.workshop=s.execution_site AND sc.user_id=? AND sc.purpose='LEADER' AND sc.enabled
+         JOIN portal.production_leader_workshops(?) sc ON sc.workshop=s.execution_site
          JOIN portal.production_evaluation ev ON ev.reading_id=a.reading_id AND ev.rev=a.rev
          JOIN portal.production_rule t ON t.id=ev.rule_id
          JOIN portal.production_reading_revision cur ON cur.reading_id=r.id AND cur.rev=r.current_rev
@@ -200,8 +200,7 @@ class ProductionMonitoring {
          FROM portal.production_batch b
          JOIN portal.production_node n ON n.route_code=b.route_code AND n.stage='prod'
          LEFT JOIN portal.production_step_run s ON s.batch_id=b.id AND s.node_key=n.key
-         JOIN portal.production_recorder_scope sc ON sc.workshop=coalesce(s.execution_site,n.execution_site)
-              AND sc.purpose='LEADER' AND sc.enabled AND sc.user_id=?
+         JOIN portal.production_leader_workshops(?) sc ON sc.workshop=coalesce(s.execution_site,n.execution_site)
         """;
 
     /** 仅用实测时间确定先后，避免把刚导入的旧纸单当成最新生产批次。 */
@@ -264,11 +263,11 @@ class ProductionMonitoring {
             WHERE m.id=? AND m.value_type='NUMBER' AND b.entry_mode='STRUCTURED' AND NOT b.is_sample
               AND NOT EXISTS(SELECT 1 FROM portal.production_test_point WHERE form_id=f.id)
               AND (?::uuid IS NULL OR b.id=?)
-              AND ((? AND d.person_id=?) OR EXISTS (
+              AND ((? AND d.person_id=?) OR (? AND s.execution_site IN (SELECT workshop FROM portal.production_leader_workshops(?))) OR EXISTS (
                    SELECT 1 FROM portal.production_recorder_scope sc WHERE sc.user_id=? AND sc.enabled AND sc.workshop=s.execution_site
-                     AND ((? AND sc.purpose='LEADER') OR (? AND sc.purpose='ENTRY') OR (? AND sc.purpose='CORRECT' AND s.state='CLOSED'))))
+                     AND ((? AND sc.purpose='ENTRY') OR (? AND sc.purpose='CORRECT' AND s.state='CLOSED'))))
             ORDER BY coalesce(r.measured_at,s.started_at),b.batch_no,r.occurrence
-            """,metric,batch,batch,submit,actor.userId(),actor.userId(),leader,submit && permissions.contains(Production.CREATE),
+            """,metric,batch,batch,submit,actor.userId(),leader,actor.userId(),actor.userId(),submit && permissions.contains(Production.CREATE),
                 permissions.contains(ProductionRecords.CORRECT));
         return rows.stream().map(row->Sql.view(row,"run_id,batch_id,product_name,batch_no,execution_site,equipment_snapshot,started_at,reading_id,occurrence,rev,measured_at,recorded_at,value,unit,point_tag")).toList();
     }

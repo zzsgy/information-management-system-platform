@@ -45,10 +45,11 @@ class ProductionRecords {
                 actor.actions().contains(CORRECT),actor.userId(),batch);
     }
 
-    /** 只投影本人有权办理的表和历次读数。其他工序只显示批次进度。 */
+    /** 平台 IT 可查阅全部表和修订，其他账号按工序办理范围显示。 */
     Map<String,Object> book(Actor actor,UUID batch) {
         actor.require(Production.VIEW);
-        if(!actor.actions().contains(Production.SUBMIT))actor.require(CORRECT);
+        boolean readOnly=actor.systemAdministrator();
+        if(!readOnly && !actor.actions().contains(Production.SUBMIT))actor.require(CORRECT);
         var steps=steps(actor,batch);
         if(steps.isEmpty())throw ApiFault.hidden();
         var forms=recordForms(batch);
@@ -56,7 +57,7 @@ class ProductionRecords {
         for(var step:steps){
             boolean writer=Boolean.TRUE.equals(step.get("writer")), corrector=Boolean.TRUE.equals(step.get("corrector"));
             var item=Sql.view(step,"key,name,step_code,display_no,execution_site,state,ready,writer,corrector");
-            if(writer || corrector){
+            if(readOnly || writer || corrector){
                 item.putAll(Sql.view(step,"run_id,run_version,started_at,ended_at,equipment_snapshot,parameters"));
                 item.put("forms",forms.getOrDefault(step.get("key"),List.of()));
                 if(writer && Boolean.TRUE.equals(step.get("ready"))){

@@ -43,7 +43,7 @@ class ProductionQuality {
 
     /** 按请验单和轮次组织返回结果。原件仍通过原有单据权限下载。 */
     List<Map<String,Object>> view(Actor actor,UUID batch) {
-        var allowed=runs(actor,batch).stream().filter(r->Boolean.TRUE.equals(r.get("writer")) || Boolean.TRUE.equals(r.get("corrector"))).toList();
+        var allowed=runs(actor,batch).stream().filter(r->actor.systemAdministrator() || Boolean.TRUE.equals(r.get("writer")) || Boolean.TRUE.equals(r.get("corrector"))).toList();
         if(allowed.isEmpty())return List.of();
         var items=new HashMap<Object,List<Map<String,Object>>>();
         for(var m:db.rows("""

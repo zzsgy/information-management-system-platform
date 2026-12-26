@@ -4,7 +4,7 @@ import Icon from "../preview/PlatformIcon.vue";
 import EmptyState from "./EmptyState.vue";
 import { nodeWorkshop, productionWriter, type ProductionEquipment, type ProductionRoute } from "./productionApi";
 
-const props = defineProps<{ items: ProductionEquipment[]; routes: ProductionRoute[]; loading: boolean; loadFailed: boolean }>();
+const props = defineProps<{ canEdit: boolean; items: ProductionEquipment[]; routes: ProductionRoute[]; loading: boolean; loadFailed: boolean }>();
 const emit = defineEmits<{ reload: [] }>();
 type EquipmentForm = Required<Omit<ProductionEquipment, "id" | "version">>;
 const workshops = computed(() => [...new Set(props.routes.map(route => route.workshop))].sort());
@@ -55,10 +55,10 @@ async function save() {
 }
 </script>
 <template>
-  <section class="pr-card pr-equipment" aria-label="设备配置">
+  <section class="pr-card pr-equipment" :aria-label="canEdit ? '设备配置' : '设备台账'">
     <header>
-      <div><h2>设备台账</h2><p class="muted">按设备实际所在的车间和使用工序登记编号。</p></div>
-      <button class="primary" type="button" :disabled="busy || !!form" @click="edit(null)">
+      <div><h2>设备台账</h2><p v-if="canEdit" class="muted">按设备实际所在的车间和使用工序登记编号。</p></div>
+      <button v-if="canEdit" class="primary" type="button" :disabled="busy || !!form" @click="edit(null)">
         <Icon name="plus" :size="16" />新增设备
       </button>
     </header>
@@ -113,7 +113,7 @@ async function save() {
     <div v-else-if="rows.length" class="table-scroll">
       <table aria-label="生产设备台账">
         <thead><tr><th scope="col">设备编号</th><th scope="col">设备名称</th><th scope="col">车间</th>
-          <th scope="col">适用工序</th><th scope="col">编号性质</th><th scope="col">中控位号</th><th scope="col">使用状态</th><th scope="col">操作</th></tr></thead>
+          <th scope="col">适用工序</th><th scope="col">编号性质</th><th scope="col">中控位号</th><th scope="col">使用状态</th><th v-if="canEdit" scope="col">操作</th></tr></thead>
         <tbody>
           <tr v-for="item in rows" :key="item.id">
             <th scope="row">{{ item.code }}</th><td>{{ item.name }}</td><td>{{ item.workshop }}</td>
@@ -123,12 +123,12 @@ async function save() {
               <div v-for="p in item.points" :key="p.tag">{{ p.tag }} · {{ p.confirmed ? "已核对" : "待核对" }}</div>
             </td>
             <td><span :class="item.enabled ? 'pr-pill' : 'muted'">{{ item.enabled ? '启用' : '停用' }}</span></td>
-            <td><button type="button" class="text-button" :aria-label="'编辑 ' + item.code" :disabled="busy || !!form" @click="edit(item)">编辑</button></td>
+            <td v-if="canEdit"><button type="button" class="text-button" :aria-label="'编辑 ' + item.code" :disabled="busy || !!form" @click="edit(item)">编辑</button></td>
           </tr>
         </tbody>
       </table>
     </div>
     <EmptyState v-else-if="!loadFailed" :title="items.length ? '没有匹配的设备' : '暂无设备'"
-      :hint="items.length ? '可切换车间或修改搜索内容。' : '点击新增设备登记车间、编号和适用工序。'" />
+      :hint="items.length ? '可切换车间或修改搜索内容。' : canEdit ? '点击新增设备登记车间、编号和适用工序。' : '登记后可在此查阅。'" />
   </section>
 </template>

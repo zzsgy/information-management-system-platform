@@ -19,7 +19,7 @@ BEGIN
     SELECT id INTO STRICT u FROM iam.user_account WHERE employee_no='DEMOADM';
     -- 升级和新装均须排除旧角色，规则及处理岗位只继承领导查看。
     SELECT count(*) INTO c FROM iam.permission p WHERE p.code IN ('PLATFORM.PRODUCTION_CREATE','PLATFORM.PRODUCTION_CORRECT','PLATFORM.PRODUCTION_IMPORT','PLATFORM.PRODUCTION_LEADER_VIEW','PLATFORM.PRODUCTION_RULE','PLATFORM.PRODUCTION_HANDLE')
-      AND NOT iam.it_management_action(p.code) AND NOT EXISTS (
+      AND iam.it_management_action(p.code)=(p.action='PRODUCTION_LEADER_VIEW') AND NOT EXISTS (
         SELECT 1 FROM iam.role_permission rp JOIN iam.role r ON r.id=rp.role_id
         WHERE rp.permission_id=p.id AND NOT (r.module='PLATFORM' AND (r.code=p.action OR
             (p.action='PRODUCTION_LEADER_VIEW' AND r.code IN ('PRODUCTION_RULE','PRODUCTION_HANDLE'))))
@@ -28,7 +28,7 @@ BEGIN
         WHERE rp.permission_id=p.id AND r.module='PLATFORM' AND r.code=p.action AND rp.effect='ALLOW')
       AND p.code NOT IN (SELECT iam.expand_management_action('PLATFORM.PRODUCTION_MANAGE'));
     IF c<>6 THEN RAISE EXCEPTION '动作目录意外授予'; END IF;
-    RAISE NOTICE 'PASS 01 仅绑定指定生产岗位，不随 IT 或旧管理动作展开';
+    RAISE NOTICE 'PASS 01 仅绑定指定生产岗位，平台 IT 只继承领导查看';
     INSERT INTO portal.production_product(id,name,route_code,owner_id,registered_by)
         VALUES(product,'评审模拟产品','B33_WHITE_V1',u,u);
     INSERT INTO portal.production_batch(id,route_code,product_name,product_id,batch_no,node_key,created_by,entry_mode,is_sample)

@@ -96,6 +96,20 @@ describe("工作台与管理入口按实际职责分区", () => {
     expect(links.find(item => item.code === "production/history")?.name).toBe("历史导入与补录");
     expect(menu("production/leader", ["PLATFORM.PRODUCTION_LEADER_VIEW"]).page).toBe("home");
   });
+  it("平台 IT 通过只读入口查看批次、产品、设备和大屏，旧链接仍可用", () => {
+    const actions = ["PLATFORM.PRODUCTION_VIEW", "PLATFORM.PRODUCTION_LEADER_VIEW"];
+    for (const shared of [false, true]) {
+      const open = (path: string) => menu(path, actions, true, shared);
+      expect(open("production").groups.flatMap(g => g.items.map(i => i.name))).toEqual(
+        ["批次查询", "产品目录", "生产经营大屏", "设备台账"],
+      );
+      expect(open("production/admin").page).toBe("production");
+      expect(open("production/admin?view=products").active).toBe("production?view=products");
+      expect(open("production/admin?view=equipment").active).toBe("production/admin?view=equipment");
+      expect(open("production/leader").page).toBe("production/dashboard");
+      expect(open("production/history").page).toBe("home");
+    }
+  });
   it("仅有生产查看权进入大屏，保留旧链接和产品登记入口", () => {
     const view = ["PLATFORM.PRODUCTION_VIEW"];
     const correct = [...view,"PLATFORM.PRODUCTION_CORRECT"];

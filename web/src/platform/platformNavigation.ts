@@ -32,12 +32,12 @@ export function platformNavigation(
   const production = can("PLATFORM.PRODUCTION_VIEW");
   const manageProduction = production && can("PLATFORM.PRODUCTION_BATCH");
   const createProduction = production && can("PLATFORM.PRODUCTION_CREATE");
-  const equipment = production && can("PLATFORM.PRODUCTION_EQUIPMENT");
+  const equipment = production && (it || can("PLATFORM.PRODUCTION_EQUIPMENT"));
   const review = can("PLATFORM.COMMUNITY_REVIEW");
   const suggestions = can("PLATFORM.COMMUNITY_SUGGESTIONS");
   const submit = production && can("PLATFORM.PRODUCTION_SUBMIT");
-  const jobs = submit || (production && can("PLATFORM.PRODUCTION_CORRECT"));
-  const register = production && (can("PLATFORM.PRODUCTION_REGISTER") || manageProduction);
+  const jobs = submit || (production && (it || can("PLATFORM.PRODUCTION_CORRECT")));
+  const register = production && (it || can("PLATFORM.PRODUCTION_REGISTER") || manageProduction);
   const link = (code: string, name: string, visible = true) => visible ? [{ code, name }] : [];
   const group = (name: string, ...lists: Link[][]) => {
     const items = lists.flat();
@@ -101,12 +101,12 @@ export function platformNavigation(
   ]);
   application("production", "生产中心", "chart", [
     ...group("生产业务",
-      link("production", submit ? "岗位办理" : "记录更正", jobs),
+      link("production", it ? "批次查询" : submit ? "岗位办理" : "记录更正", jobs),
       link(manageProduction ? "production/admin?view=products" : "production?view=products", can("PLATFORM.PRODUCTION_REGISTER") ? "产品登记" : "产品目录", register),
       link("production/admin", manageProduction ? "批次管理" : "生产建批", manageProduction || createProduction),
       link("production/history", "历史导入与补录", production && can("PLATFORM.PRODUCTION_IMPORT")),
       link("production/dashboard", "生产经营大屏", production)),
-    ...group("生产配置", link("production/admin?view=equipment", "设备配置", equipment)),
+    ...group(it ? "生产资料" : "生产配置", link("production/admin?view=equipment", it ? "设备台账" : "设备配置", equipment)),
   ]);
   for (const item of officeNavigation(officeTabs(can, it, shared).filter(tab => tab.visible))) {
     application(item.code, item.name, item.code === "party" ? "flag" : "briefcase", group("", item.items));
@@ -152,6 +152,8 @@ export function platformNavigation(
   if (target === "production" && !jobs && (!register || params.get("view") !== "products")) target = "production/dashboard";
   if (target === "production" && manageProduction && params.get("view") === "products") target = "production/admin";
   if (target === "production/admin" && params.get("view") === "jobs" && jobs) target = "production";
+  // 平台 IT 的旧批次管理、产品登记收藏改为只读查询。
+  if (target === "production/admin" && it && production && params.get("view") !== "equipment") target = "production";
   // 两个配置页与办理页使用同一路径，不能将无配置权限的直达地址回退为办理页。
   if (target === "production/admin" && params.get("view") === "products" && !manageProduction) target = "home";
   if (target === "production/admin" && params.get("view") === "equipment" && !equipment) target = "home";

@@ -95,7 +95,7 @@ async function resolveAlarm(item: ProductionAlarm) {
       <div class="pr-actions">
         <label class="pr-inline"
           ><input type="checkbox" v-model="showResolved" /> 显示已恢复</label
-        ><button
+        ><button v-if="data.canManage"
           class="secondary"
           type="button"
           :disabled="busy"
@@ -205,7 +205,7 @@ async function resolveAlarm(item: ProductionAlarm) {
         ></small
       >
       <button
-        v-if="item.active"
+        v-if="data.canManage && item.active"
         type="button"
         class="secondary"
         :disabled="busy"
