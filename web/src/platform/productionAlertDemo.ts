@@ -47,9 +47,9 @@ const labels = rule("HAP-count", null, "0");
 const disabledTime = rule("HAP-time", null, "30", { version: 2, disabled: true });
 const oldTime = rule("HAP-time", null, "30", { previous: true });
 
-/** 只读演示。MMA 的转速、运行时长保留为有趋势但未配置预警的对照项。 */
+/** 仅模拟预警处理，阈值规则仍然只读。MMA 的转速、运行时长保留为有趋势但未配置预警的对照项。 */
 export const directory = {
-  metrics, points: [pointB], canManage: false, canHandle: false,
+  metrics, points: [pointB], canManage: false, canHandle: true,
   rules: [
     rule("DEMO-0-temp", "60", "75"), rule("DEMO-0-speed", "180", "220"),
     rule("DEMO-0-duration", "40", "44"), rule("DEMO-1-temp", "44", "50"),

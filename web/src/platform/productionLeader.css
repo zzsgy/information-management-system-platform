@@ -73,6 +73,10 @@ dl { display: grid; grid-template-columns: 5.2em 1fr; gap: 9px; }
 .leader fieldset { min-width: 0; border: none; }
 .leader :deep(label) { display: grid; gap: 6px; min-width: 0; font-size: .95em; color: var(--sub); }
 .leader textarea { resize: vertical; }
+.demo-actions { display: flex; flex-direction: column-reverse; }
+.demo-actions fieldset { padding: 14px 0 0; margin: 0; }
+.demo-actions textarea { width: 100%; }
+.demo-actions .controls { margin-top: 10px; gap: 8px; }
 .leader .controls, .leader .filters { align-items: end; margin-top: 14px; }
 .leader .filters { margin-block: 24px; padding: 0; }
 .filters label { flex: 1 1 240px; }

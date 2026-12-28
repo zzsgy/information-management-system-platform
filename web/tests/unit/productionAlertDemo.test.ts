@@ -2,8 +2,8 @@ import { describe, expect, it } from "vitest";
 import { alerts, directory, trends } from "../../src/platform/productionAlertDemo";
 
 describe("异常预警模拟数据", () => {
-  it("只读预警能追溯到当时生效的规则和当前有效读数", () => {
-    expect([directory.canManage, directory.canHandle]).toEqual([false, false]);
+  it("模拟预警能追溯到当时生效的规则和当前有效读数", () => {
+    expect([directory.canManage, directory.canHandle]).toEqual([false, true]);
     expect(new Set(alerts.map(a => a.id)).size).toBe(alerts.length);
     for (const alert of alerts) {
       const rule = directory.rules.find(r => r.id === alert.ruleId)!;

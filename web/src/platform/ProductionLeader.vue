@@ -37,11 +37,15 @@ type Tab = typeof tabs[number];
 const tab = ref<Tab>("待处理");
 const directory = ref<Directory>(), pending = ref<Alert[]>([]), handled = ref<Alert[]>([]);
 const detail = ref<Detail>(), note = ref(""), selected = ref("");
-const live = computed(() => pending.value.filter(item => !item.corrected));
-const corrected = computed(() => pending.value.filter(item => item.corrected));
-const list = computed(() => tab.value === "待处理" ? live.value : tab.value === "来源已更正" ? corrected.value : handled.value);
-const monitor = computed(() => ["待处理", "来源已更正", "已处理"].includes(tab.value));
 const demo = defineModel<boolean>("demo", { required: true });
+/** 只改本次演示的副本。页签内切换保留操作，离开演示时随组件销毁。 */
+const demoAlerts = ref<Detail[]>([]);
+const openAlerts = computed(() => demo.value ? demoAlerts.value.filter(a => a.status !== "DONE") : pending.value);
+const doneAlerts = computed(() => demo.value ? demoAlerts.value.filter(a => a.status === "DONE") : handled.value);
+const live = computed(() => openAlerts.value.filter(item => !item.corrected));
+const corrected = computed(() => openAlerts.value.filter(item => item.corrected));
+const list = computed(() => tab.value === "待处理" ? live.value : tab.value === "来源已更正" ? corrected.value : doneAlerts.value);
+const monitor = computed(() => ["待处理", "来源已更正", "已处理"].includes(tab.value));
 /** 样例详情、规则和趋势始终来自同一组离线数据。 */
 const preview = shallowRef<typeof import("./productionAlertDemo")>();
 const historyRefresh = ref(0);
@@ -73,7 +77,8 @@ async function selectAlert(id: string) {
   }
   if (!id) return;
   if (preview.value) {
-    detail.value = preview.value.alerts.find(a => a.id === id);
+    success.value = "";
+    detail.value = demoAlerts.value.find(a => a.id === id);
     return;
   }
   try {
@@ -126,9 +131,7 @@ onMounted(async () => {
     try {
       preview.value = await import("./productionAlertDemo");
       await loadDirectory();
-      pending.value = preview.value.alerts.filter(a => a.status !== "DONE");
-      handled.value = preview.value.alerts.filter(a => a.status === "DONE");
-      await selectAlert(live.value[0].id);
+      await resetDemo();
     } catch {
       error.value = "模拟数据加载失败，请退出演示后重试。";
     }
@@ -183,6 +186,11 @@ async function changeTab(t: Tab, target?: Alert) {
     }
   } catch (e) { failure(e); }
 }
+async function resetDemo() {
+  // 动态导入的模块会被缓存，不能直接修改其中的处理流水。
+  demoAlerts.value = structuredClone(preview.value!.alerts);
+  await changeTab("待处理");
+}
 async function saveRule(enabled: boolean) {
   busy.value = true;
   success.value = error.value = "";
@@ -198,6 +206,17 @@ async function saveRule(enabled: boolean) {
 }
 async function handle(action: Action) {
   const item = detail.value!;
+  if (demo.value) {
+    item.actions.unshift({
+      seq: item.version++, action, note: note.value, operator: "演示用户", actedAt: new Date().toISOString(),
+    });
+    if (action !== "NOTE") item.status = action;
+    note.value = "";
+    if (action === "DONE") await selectAlert(list.value[0]?.id || "");
+    success.value = item.batchNo + " · " + item.metricName + " · " +
+      (action === "DONE" ? "已移至「已处理」" : actions[action] + "成功");
+    return;
+  }
   busy.value = true;
   success.value = error.value = "";
   try {
@@ -216,11 +235,14 @@ async function handle(action: Action) {
       <nav aria-label="预警视图">
         <button v-for="t in tabs" :key="t" :aria-pressed="t === tab" :disabled="busy || !directory" @click="changeTab(t)">
           {{ t }} <b v-if="t === '待处理'">{{ live.length }}</b><b v-if="t === '来源已更正'">{{ corrected.length }}</b>
-          <b v-if="demo && t === '已处理'">{{ handled.length }}</b>
+          <b v-if="demo && t === '已处理'">{{ doneAlerts.length }}</b>
         </button>
       </nav>
       <div class="sync">
-        <span v-if="demo" class="sample">模拟数据 · 仅供查看，不产生正式报警</span>
+        <template v-if="demo">
+          <span class="sample">模拟数据 · 退出后清空操作</span>
+          <button type="button" v-if="directory" @click="resetDemo">重置模拟数据</button>
+        </template>
         <template v-else>
           <span :class="{lost: offline}">{{ offline ? '刷新中断 · 正在重试' : last ? '每 5 秒刷新' : '正在连接' }}</span>
           {{ last ? '最近更新 ' + last : '' }}
@@ -251,7 +273,7 @@ async function handle(action: Action) {
             <span v-if="tab !== '已处理'">未确认 {{ list.filter(a => a.status === 'NEW').length }} · 已确认 {{ list.filter(a => a.status === 'ACK').length }}</span>
             <span v-else>按触发时间倒序</span>
           </div>
-          <p v-if="!list.length" class="empty">{{ !last ? '加载中…' : offline ? '尚无可展示的缓存记录' : '暂无' + tab + '的预警' }}</p>
+          <p v-if="!list.length" class="empty">{{ !demo && !last ? '加载中…' : offline ? '尚无可展示的缓存记录' : '暂无' + tab + '的预警' }}</p>
           <button v-for="a in list" :key="a.id" class="alert-row" :aria-pressed="a.id === selected" :disabled="busy" @click="selectAlert(a.id)">
             <div class="alert-text">
               <small>{{ a.executionSite }} · {{ a.productName }} · {{ a.batchNo }}</small>
@@ -272,21 +294,23 @@ async function handle(action: Action) {
               <div><small>触发范围 · 规则 V{{ detail.ruleVersion }}</small><strong>{{ range(detail) }}</strong></div>
             </div>
             <p v-if="detail.corrected" class="revision">来源已更正 · 当前 V{{ detail.currentRev }} · {{ detail.currentValue }} {{ detail.unit }}</p>
-            <dl>
-              <dt>生产工序</dt><dd>{{ detail.executionSite }} · {{ detail.displayNo }} {{ detail.nodeName }}</dd>
-              <dt>来源表单</dt><dd>{{ detail.formName }}</dd>
-              <dt>设备位号</dt><dd>{{ detail.equipmentSnapshot || '无设备' }} {{ detail.pointTag }}</dd>
-              <dt>实测时间</dt><dd>{{ productionTime(detail.measuredAt) }}</dd>
-              <dt>触发时间</dt><dd>{{ productionTime(detail.triggeredAt) }}</dd>
-            </dl>
-            <fieldset v-if="directory.canHandle && detail.status !== 'DONE'" :disabled="busy">
-              <label>处理备注<textarea v-model.trim="note" rows="2" maxlength="1200" placeholder="填写核实情况或处理说明"></textarea></label>
-              <div class="controls">
-                <button v-if="detail.status === 'NEW'" @click="handle('ACK')">确认报警</button>
-                <button :disabled="!note" @click="handle('NOTE')">添加备注</button>
-                <button class="primary-action" @click="handle('DONE')">标记已处理</button>
-              </div>
-            </fieldset>
+            <div :class="{ 'demo-actions': demo }">
+              <dl>
+                <dt>生产工序</dt><dd>{{ detail.executionSite }} · {{ detail.displayNo }} {{ detail.nodeName }}</dd>
+                <dt>来源表单</dt><dd>{{ detail.formName }}</dd>
+                <dt>设备位号</dt><dd>{{ detail.equipmentSnapshot || '无设备' }} {{ detail.pointTag }}</dd>
+                <dt>实测时间</dt><dd>{{ productionTime(detail.measuredAt) }}</dd>
+                <dt>触发时间</dt><dd>{{ productionTime(detail.triggeredAt) }}</dd>
+              </dl>
+              <fieldset v-if="directory.canHandle && detail.status !== 'DONE'" :disabled="busy">
+                <label>处理备注<textarea v-model.trim="note" rows="2" maxlength="1200" placeholder="填写核实情况或处理说明"></textarea></label>
+                <div class="controls">
+                  <button v-if="detail.status === 'NEW'" @click="handle('ACK')">确认报警</button>
+                  <button :disabled="!note" @click="handle('NOTE')">添加备注</button>
+                  <button class="primary-action" @click="handle('DONE')">标记已处理</button>
+                </div>
+              </fieldset>
+            </div>
             <h3>处理记录</h3>
             <p v-if="!detail.actions.length" class="hint">尚无处理记录</p>
             <article v-for="a in detail.actions" :key="a.seq">

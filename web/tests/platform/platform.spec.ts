@@ -329,13 +329,13 @@ test("异常预警演示可查详情和趋势，退出后恢复正式预警", as
     if (/\/production\/(leader|trends)\b/.test(request.url())) queries.push(request.url());
   });
   await enter.click();
-  await expect(panel.getByText(/模拟数据 · 仅供查看/)).toBeVisible();
+  await expect(panel.getByText(/模拟数据 · 退出后清空操作/)).toBeVisible();
   const detail = panel.getByRole("complementary");
   const rows = panel.locator(".alert-row");
   await expect(rows).toHaveCount(8);
   await expect(panel.getByText("未确认 4 · 已确认 4")).toBeVisible();
   await expect(detail).toContainText("79 ℃");
-  await expect(panel.locator("textarea, form")).toHaveCount(0);
+  await expect(detail.getByRole("button", { name: "确认报警" })).toBeVisible();
   await rows.filter({ hasText: "48.9 g" }).click();
   await expect(detail).toContainText("触发值 · V2");
   await expect(detail).toContainText("≥ 49 g");
@@ -381,6 +381,71 @@ test("异常预警演示可查详情和趋势，退出后恢复正式预警", as
   await expect(enter).toBeVisible();
   await expect(panel.getByText("暂无待处理的预警")).toBeVisible();
   await expect(panel.locator(".alert-row")).toHaveCount(0);
+});
+
+test("异常预警演示能确认、备注、处理和重置，退出丢弃操作", async ({ page }) => {
+  await signIn(page);
+  await page.goto("/#/production/dashboard");
+  await page.getByRole("navigation", { name: "生产大屏视图" }).getByRole("button", { name: "异常预警" }).click();
+  const panel = page.getByRole("region", { name: "异常预警", exact: true });
+  const tabs = panel.getByRole("navigation", { name: "预警视图" });
+  const detail = panel.getByRole("complementary");
+  const rows = panel.locator(".alert-row");
+  const note = detail.getByRole("textbox", { name: "处理备注" });
+  const confirm = detail.getByRole("button", { name: "确认报警" });
+  const addNote = detail.getByRole("button", { name: "添加备注" });
+  const finish = detail.getByRole("button", { name: "标记已处理" });
+  const enter = panel.getByRole("button", { name: "查看模拟数据" });
+  await expect(panel.getByText("暂无待处理的预警")).toBeVisible();
+  const calls: string[] = [];
+  page.on("request", request => {
+    if (/\/production\/(leader|trends)\b/.test(request.url())) calls.push(request.url());
+  });
+  await enter.click();
+  await note.fill("   ");
+  await expect(addNote).toBeDisabled();
+  await note.fill("第一次核对");
+  await addNote.click();
+  await expect(rows.first()).toContainText("未确认");
+  await expect(note).toHaveValue("");
+  await confirm.click();
+  await expect(confirm).toHaveCount(0);
+  await expect(rows.first()).toContainText("已确认");
+  await expect(panel.getByText("未确认 3 · 已确认 5")).toBeVisible();
+  await note.fill("等待反馈");
+  await addNote.click();
+  await rows.nth(1).click();
+  await rows.first().click();
+  await expect(detail.locator("article")).toHaveCount(3);
+  await note.fill("已完成核实");
+  await finish.click();
+  await expect(rows).toHaveCount(7);
+  await expect(tabs.getByRole("button", { name: /已处理.*7/ })).toBeVisible();
+  await tabs.getByRole("button", { name: /已处理/ }).click();
+  await expect(detail.locator("article")).toHaveText([
+    /标记已处理.*演示用户.*已完成核实/s, /添加备注.*等待反馈/s, /确认报警.*演示用户/s, /添加备注.*第一次核对/s,
+  ]);
+  await expect(note).toHaveCount(0);
+  await tabs.getByRole("button", { name: /来源已更正/ }).click();
+  await rows.filter({ hasText: "996 g" }).click();
+  await finish.click();
+  await expect(rows).toHaveCount(3);
+  await panel.getByRole("button", { name: "重置模拟数据" }).click();
+  await expect(panel.getByText("未确认 4 · 已确认 4")).toBeVisible();
+  await expect(tabs.getByRole("button", { name: /来源已更正.*4/ })).toBeVisible();
+  await expect(tabs.getByRole("button", { name: /已处理.*6/ })).toBeVisible();
+  await expect(detail.locator("article")).toHaveCount(0);
+  for (let i = 0; i < 8; i++) await finish.click();
+  await expect(panel.getByText("暂无待处理的预警")).toBeVisible();
+  await expect(detail.getByText("选择一条预警查看详情")).toBeVisible();
+  expect(calls).toEqual([]);
+  await panel.getByRole("button", { name: "退出模拟演示" }).click();
+  await expect(panel.getByText("暂无待处理的预警")).toBeVisible();
+  await expect(note).toHaveCount(0);
+  await enter.click();
+  await expect(rows).toHaveCount(8);
+  await expect(confirm).toBeVisible();
+  await expect(detail.locator("article")).toHaveCount(0);
 });
 
 test("工作台优化回归：搜索焦点、待办入口与生产中心入口", async ({ page }) => {
