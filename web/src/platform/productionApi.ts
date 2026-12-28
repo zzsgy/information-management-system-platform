@@ -253,7 +253,7 @@ export interface ExecutionMetric {
 export interface ExecutionStep {
   key: string; name: string; displayNo: string; stepCode: string; executionSite: string;
   state: "OPEN" | "CLOSED" | null; ready: boolean; writer: boolean; corrector: boolean;
-  runId?: string; runVersion?: number; startedAt?: string; endedAt?: string;
+  runId?: string; runVersion?: number; pausedAt?: string; startedAt?: string; endedAt?: string;
   parameters?: string; equipmentSnapshot?: string;
   equipment?: { id: string; name: string; code: string; enabled: boolean }[];
   points?: { id: string; tag: string }[];

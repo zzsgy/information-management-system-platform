@@ -477,6 +477,64 @@ class ProductionIntegrationTest {
         assertEquals(6,production.trends(staff,f.repeat(),f.batch()).size());
     }
 
+    @Test void productionWallAndManualFollow() throws Exception {
+        var f=createRunFixture();
+        var owner=leader("PRODUCTION_RULE","B33");
+        var handler=leader("PRODUCTION_HANDLE","B33");
+        var assistant=user("PRODUCTION_MANAGER");
+        production.saveRule(owner,key(),key(),Sql.map("metricId",f.repeat(),"version",0,"enabled",true,"highLimit","1","severeHigh","1.5","staleMinutes",10));
+        pickMaterials(f.batch());
+        var run=execute(staff,f.batch(),"START",starting(f));
+        production.schedule(owner,key(),key(),f.batch(),Sql.map("nodeKey","step_4","workMinutes",60,"waitMinutes",15));
+        production.schedule(owner,key(),key(),f.batch(),Sql.map("nodeKey","step_4","stockOn","2027-03-20"));
+        assertTrue(production.timing(owner,f.batch()).toString().contains("2027-03-20"));
+        production.setOwner(owner,key(),key(),Map.of("shop","B33","person",staff.userId()));
+        execute(staff,run,"INTERRUPTION",Sql.map("runVersion",1,"reason","临时暂停","at","2026-12-01T02:01:00Z","resume",false));
+        assertTrue(production.board(handler).toString().contains("stopped=true"));
+        execute(staff,run,"INTERRUPTION",Sql.map("runVersion",2,"at","2026-12-01T02:03:00Z","resume",true));
+        execute(staff,run,"RECORD",Sql.map("formId",f.form(),"runVersion",3,"measuredAt","2026-12-01T02:04:00Z",
+            "values",List.of(Map.of("metricId",f.repeat(),"value","2"))));
+        var alert=production.leaderAlerts(handler).getFirst();
+        assertEquals(true,alert.get("severe"));
+        assertFalse(production.recipients(handler).isEmpty());
+        assertTrue(production.board(handler).toString().contains("pausedSeconds=120"));
+        assertEquals(403,assertThrows(ApiFault.class,()->production.board(staff)).status);
+        assertEquals(0,db.count("SELECT count(*) FROM portal.production_follow"));
+        var body=Sql.map("alerts",List.of(alert.get("id")),"owner",staff.userId(),"helpers",List.of(assistant.userId()),"copies",List.of(viewer.userId()),"advice","请核实");
+        var op=key();
+        UUID id=(UUID)production.transfer(handler,op,key(),body).get("id");
+        assertEquals(id,production.transfer(handler,op,key(),body).get("id"));
+        assertEquals(3,db.count("SELECT count(*) FROM portal.production_follow_notice WHERE follow_id=?",id));
+        assertTrue(portal.tasks(staff,Map.of()).toString().contains("follow="+id));
+        assertTrue(portal.tasks(assistant,Map.of()).toString().contains("follow="+id));
+        assertFalse(portal.tasks(viewer,Map.of()).toString().contains("follow="+id));
+        assertEquals(403,assertThrows(ApiFault.class,()->production.respond(viewer,key(),key(),id,Map.of("action","进展","note","越权"))).status);
+        execute(staff,run,"RECORD",Sql.map("formId",f.form(),"runVersion",4,"measuredAt","2026-12-01T02:05:00Z",
+            "values",List.of(Map.of("metricId",f.repeat(),"value","3"))));
+        var repeated=production.leaderAlerts(handler).getFirst();
+        assertEquals(alert.get("episode"),repeated.get("episode"));
+        assertEquals(id,repeated.get("followId"));
+        assertEquals(2,((List<?>)production.follow(staff,id).get("items")).size());
+        assertFalse(production.follow(staff,id).toString().contains("highLimit"));
+        production.respond(staff,key(),key(),id,Sql.map("action","保存草稿","note","内部草稿"));
+        assertFalse(production.follow(handler,id).toString().contains("内部草稿"));
+        var upload=checkedUpload(staff,id,"%PDF-1.4\nFollow up".getBytes(StandardCharsets.UTF_8),false);
+        production.respond(staff,key(),key(),id,Sql.map("action","进展","note","核查中","uploads",List.of(upload)));
+        UUID object=(UUID)db.required("SELECT object_id FROM storage.upload_session WHERE id=?",upload).get("object_id");
+        assertNotNull(production.followFile(handler,id,object,key()));
+        assertThrows(ApiFault.class,()->production.followFile(other,id,object,key()));
+        production.respond(assistant,key(),key(),id,Sql.map("action","提交反馈","note","协办完成"));
+        production.respond(staff,key(),key(),id,Sql.map("action","提交反馈","category","经核实正常","note","现场已核实"));
+        assertEquals("REVIEW",production.follow(handler,id).get("state"));
+        assertTrue(portal.tasks(handler,Map.of()).toString().contains("follow="+id));
+        assertFalse(portal.tasks(staff,Map.of()).toString().contains("follow="+id));
+        production.respond(handler,key(),key(),id,Map.of("action","补充反馈","note","补充时间"));
+        production.respond(staff,key(),key(),id,Sql.map("action","提交反馈","category","经核实正常","note","上午核实"));
+        production.respond(handler,key(),key(),id,Map.of("action","确认结束"));
+        assertTrue(production.leaderAlerts(handler).isEmpty());
+        assertEquals("DONE",production.follow(handler,id).get("state"));
+    }
+
     @Test void leaderActionsAreIndependentAndTrendsCompareOnlyCurrentReadings(){
         var f=createRunFixture();
         var owner=leader("PRODUCTION_RULE","B33");

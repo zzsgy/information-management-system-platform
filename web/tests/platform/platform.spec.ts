@@ -288,6 +288,39 @@ test("生产经营大屏按车间汇总，不在普通页面加载管理台账",
   expect(restricted).toEqual([]);
 });
 
+test("领导总览模拟转交、反馈与结束不写入正式业务", async ({page}) => {
+  await signIn(page);
+  const writes:string[]=[];
+  page.on("request", request=>{
+    if(request.url().includes("/production/") && request.method()!=="GET")writes.push(request.url());
+  });
+  await page.goto("/#/production/dashboard");
+  const loaded=page.waitForResponse(r=>r.url().endsWith("/production/leader/overview"));
+  await page.getByRole("button",{name:"领导总览"}).click();
+  expect((await loaded).status()).toBe(200);
+  const wall=page.getByRole("main",{name:"领导经营总览"});
+  const click=async(name:string)=>wall.getByRole("button",{name,exact:true}).click();
+  await expect(wall.getByRole("button",{name:"转交跟进"})).toHaveCount(0);
+  await click("模拟演示");
+  await expect(wall).toContainText("本批 ↑ 偏高");
+  await click("查看详情");
+  await click("记录电话联系");
+  await expect(wall).toContainText("未生成待办");
+  await click("转交跟进");
+  await click("确认转交");
+  await wall.locator(".wall-case").click();
+  await wall.locator("textarea").fill("已完成现场核对");
+  await click("模拟主办人反馈");
+  await wall.locator(".wall-case").click();
+  await click("确认结束");
+  await expect(wall).toContainText("7 条 · 7 组");
+  await click("重置演示");
+  await expect(wall).toContainText("8 条 · 8 组");
+  await click("退出模拟");
+  await expect(wall).not.toContainText("HR-2612-006");
+  expect(writes).toEqual([]);
+});
+
 test("平台 IT 只读查看两车间大屏与生产台账", async ({ page }) => {
   await signIn(page);
   const writes: string[] = [];

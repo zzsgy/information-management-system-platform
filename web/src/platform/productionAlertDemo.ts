@@ -33,6 +33,7 @@ function rule(metricId: string, lowLimit: string | null, highLimit: string | nul
     id: [metricId, point?.id ?? "all", version].join("-"), metricId, version,
     pointId: point?.id ?? null, tag: point?.tag ?? null, deviceCode: point?.deviceCode ?? null,
     unit: metrics.find(m => m.id === metricId)!.unit, lowLimit, highLimit,
+    severeHigh: metricId==="DEMO-0-temp" ? "78" : null,
     enabled: !disabled, author: "模拟主管", validUntil: previous ? changed : null,
     validFrom: version === 1 ? "2026-12-01T08:00:00+08:00" : changed,
   };
@@ -94,6 +95,7 @@ function alertSnapshot(row: ReturnType<typeof sample>, limits: ReturnType<typeof
     displayNo: metric.displayNo, nodeName: metric.nodeName, formName: metric.formName,
     metricId: metric.id, metricName: metric.name, equipmentSnapshot: row.equipmentSnapshot,
     pointTag: row.pointTag, unit: row.unit, direction, triggerValue, triggeredAt, measuredAt: row.measuredAt, rev,
+    severe: !!limits.severeHigh && Number(triggerValue)>Number(limits.severeHigh), severeHigh: limits.severeHigh,
     ruleId: limits.id, ruleVersion: limits.version, lowLimit: limits.lowLimit, highLimit: limits.highLimit,
     corrected: row.rev !== rev, currentValue: row.value, currentRev: row.rev,
   };

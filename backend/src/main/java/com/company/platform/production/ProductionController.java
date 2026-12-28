@@ -83,6 +83,31 @@ public class ProductionController {
     public Map<String,Object> leaderRecords(@RequestParam List<UUID> ids,HttpServletRequest r){
         return ok(Sql.map("items",service.leaderRecords(actor(r),ids)),r);
     }
+    @GetMapping("/leader/overview")
+    public Map<String,Object> board(HttpServletRequest r){return ok(service.board(actor(r)),r);}
+    @GetMapping("/leader/recipients")
+    public Map<String,Object> recipients(HttpServletRequest r){return ok(Sql.map("items",service.recipients(actor(r))),r);}
+    @PostMapping("/leader/site-owner")
+    public Map<String,Object> setOwner(@RequestBody Map<String,Object> body,HttpServletRequest r){
+        return ok(service.setOwner(actor(r),op(r),ApiController.requestId(r),body),r);
+    }
+    @GetMapping("/leader/schedule/{id}")
+    public Map<String,Object> timing(@PathVariable UUID id,HttpServletRequest r){return ok(service.timing(actor(r),id),r);}
+    @PostMapping("/leader/schedule/{id}")
+    public Map<String,Object> schedule(@PathVariable UUID id,@RequestBody Map<String,Object> body,HttpServletRequest r){
+        return ok(service.schedule(actor(r),op(r),ApiController.requestId(r),id,body),r);
+    }
+    @PostMapping("/leader/transfer")
+    public Map<String,Object> transfer(@RequestBody Map<String,Object> body,HttpServletRequest r){
+        return ok(service.transfer(actor(r),op(r),ApiController.requestId(r),body),r);
+    }
+    @GetMapping("/follow/{id}")
+    public Map<String,Object> follow(@PathVariable UUID id,HttpServletRequest r){return ok(service.follow(actor(r),id),r);}
+    @PostMapping("/follow/{id}")
+    public Map<String,Object> respond(@PathVariable UUID id,@RequestBody Map<String,Object> body,HttpServletRequest r){
+        return ok(service.respond(actor(r),op(r),ApiController.requestId(r),id,body),r);
+    }
+
     /** 按实际车间列出待处理预警，done=true 单独查历史，无查看权或车间范围返回 403。 */
     @GetMapping("/leader/alerts")
     public Map<String,Object> leaderAlerts(@RequestParam(defaultValue="false") boolean done,HttpServletRequest r){
@@ -179,6 +204,10 @@ public class ProductionController {
     public Map<String,Object> revise(@PathVariable UUID id,@RequestBody Map<String,Object> body,HttpServletRequest r){
         return ok(service.execution(actor(r),op(r),ApiController.requestId(r),id,"REVISE",body),r);
     }
+    @PostMapping("/runs/{id}/interruption")
+    public Map<String,Object> interruption(@PathVariable UUID id,@RequestBody Map<String,Object> body,HttpServletRequest r){
+        return ok(service.execution(actor(r),op(r),ApiController.requestId(r),id,"INTERRUPTION",body),r);
+    }
     /** 当前填报岗位按工序版本结束并锁定，版本过期须重新核对。 */
     @PostMapping("/runs/{id}/finish")
     public Map<String,Object> finish(@PathVariable UUID id,@RequestBody Map<String,Object> body,HttpServletRequest r){
@@ -236,7 +265,13 @@ public class ProductionController {
     /** 同时核验批次和文件标识；无对应原单或无权限使用同一 404。 */
     @GetMapping("/batches/{id}/attachments/{attachmentId}")
     public ResponseEntity<FileSystemResource> download(@PathVariable String id,@PathVariable String attachmentId,HttpServletRequest r) {
-        var file=service.download(actor(r),Inputs.uuid(id),Inputs.uuid(attachmentId),ApiController.requestId(r));
+        return attachment(service.download(actor(r),Inputs.uuid(id),Inputs.uuid(attachmentId),ApiController.requestId(r)));
+    }
+    @GetMapping("/follow/{id}/files/{object}")
+    public ResponseEntity<FileSystemResource> file(@PathVariable UUID id,@PathVariable UUID object,HttpServletRequest r){
+        return attachment(service.followFile(actor(r),id,object,ApiController.requestId(r)));
+    }
+    private ResponseEntity<FileSystemResource> attachment(Production.Attachment file){
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).contentType(MediaType.APPLICATION_OCTET_STREAM)
                 .header(HttpHeaders.CONTENT_DISPOSITION,ContentDisposition.attachment().filename(file.name(),StandardCharsets.UTF_8).build().toString())
                 .body(new FileSystemResource(file.path()));

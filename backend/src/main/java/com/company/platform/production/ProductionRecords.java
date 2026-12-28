@@ -26,7 +26,8 @@ class ProductionRecords {
     private List<Map<String,Object>> steps(Actor actor,UUID batch){
         return db.rows("""
             SELECT n.key,n.name,n.step_code,n.display_no,n.parameters,n.execution_site,b.route_code,b.version AS batch_version,
-                r.id AS run_id,r.state,r.version AS run_version,r.started_at,r.ended_at,r.equipment_id,r.equipment_snapshot,
+                r.id AS run_id,r.state,r.version AS run_version,r.started_at,r.ended_at,
+                (SELECT paused_at FROM portal.production_pause WHERE run_id=r.id AND resumed_at IS NULL) AS paused_at,r.equipment_id,r.equipment_snapshot,
                 (b.picking_state='CHECKED' AND n.seq=cur.seq+1 AND (cur.key='pick' OR prior.state='CLOSED')) IS TRUE AS ready,
                 (? AND (d.person_id=? OR (? AND scope.entry))) IS TRUE AS writer,
                 (? AND scope.correct AND r.state='CLOSED') IS TRUE AS corrector
@@ -58,7 +59,7 @@ class ProductionRecords {
             boolean writer=Boolean.TRUE.equals(step.get("writer")), corrector=Boolean.TRUE.equals(step.get("corrector"));
             var item=Sql.view(step,"key,name,step_code,display_no,execution_site,state,ready,writer,corrector");
             if(readOnly || writer || corrector){
-                item.putAll(Sql.view(step,"run_id,run_version,started_at,ended_at,equipment_snapshot,parameters"));
+                item.putAll(Sql.view(step,"run_id,run_version,started_at,ended_at,paused_at,equipment_snapshot,parameters"));
                 item.put("forms",forms.getOrDefault(step.get("key"),List.of()));
                 if(writer && Boolean.TRUE.equals(step.get("ready"))){
                     item.put("equipment",db.rows("""
@@ -251,11 +252,29 @@ class ProductionRecords {
     }
 
     /** 结束只锁定本次执行，下一工序仍需显式开始。 */
+    UUID interruption(Actor actor,UUID run,Map<String,Object> body){
+        only(body,"runVersion","at","reason","resume");
+        var step=lockRun(actor,run,false);
+        version(body,"runVersion",step.get("run_version"));
+        var at=time(body,"at");
+        boolean resume=Boolean.TRUE.equals(body.get("resume"));
+        if(resume!=(step.get("paused_at")!=null))throw ApiFault.conflict("暂停状态已变化");
+        if(at.toInstant().isAfter(Instant.now()) || at.toInstant().isBefore(Instant.parse((String)step.get("started_at"))) ||
+                db.one("SELECT 1 FROM portal.production_pause WHERE run_id=? AND coalesce(resumed_at,paused_at)>?",run,at)!=null)
+            throw ApiFault.invalid("请核对暂停和恢复时间顺序");
+        if(resume)db.update("UPDATE portal.production_pause SET resumed_at=?,resumed_by=?,resume_recorded_at=now() WHERE run_id=? AND resumed_at IS NULL",at,actor.userId(),run);
+        else db.update("INSERT INTO portal.production_pause(id,run_id,reason,paused_at,paused_by) VALUES(gen_random_uuid(),?,?,?,?)",run,text(body,"reason",500),at,actor.userId());
+        db.update("UPDATE portal.production_step_run SET version=version+1 WHERE id=?",run);
+        return run;
+    }
+
     UUID finish(Actor actor,UUID run,Map<String,Object> body){
         only(body,"runVersion","endedAt");
         var step=lockRun(actor,run,false);
         version(body,"runVersion",step.get("run_version"));
         var end=time(body,"endedAt");
+        if(step.get("paused_at")!=null || db.one("SELECT 1 FROM portal.production_pause WHERE run_id=? AND resumed_at>?",run,end)!=null)
+            throw ApiFault.conflict("请先恢复工序，结束时间不能早于恢复时间");
         if(end.toInstant().isBefore(Instant.parse((String)step.get("started_at"))) ||
             db.one("""
                 SELECT 1 FROM portal.production_current_reading WHERE run_id=? AND round_id IS NULL AND measured_at>?

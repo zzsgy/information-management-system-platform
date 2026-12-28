@@ -44,9 +44,46 @@ class ProductionMonitoring {
             SELECT gen_random_uuid(),d.reading_id,d.rev,d.outcome,d.numeric_value,d.low_limit,d.high_limit,d.unit
             FROM decision d JOIN stored USING(reading_id,rev,outcome) WHERE d.outcome IN ('LOW','HIGH')
             """,reading,rev);
+        linkEpisode(reading,rev);
     }
 
-    private void requireLeader(Actor actor){
+    /** 先找紧邻的同位号读数，再判断是否同向越限。中间恢复正常时不能越过该读数继续合组。 */
+    private void linkEpisode(UUID reading,int rev){
+        var prior=db.one("""
+            SELECT a.id,a.status,coalesce(a.episode,a.id) AS episode,fa.follow_id,f.state,
+                   a.direction=ev.outcome AND t.rule_id=ev.rule_id AS continuing,cur.id AS current_id
+            FROM portal.production_reading r
+            JOIN portal.production_evaluation ev ON ev.reading_id=r.id AND ev.rev=?
+            JOIN portal.production_reading_revision v ON v.reading_id=r.id AND v.rev=ev.rev
+            LEFT JOIN portal.production_alert cur ON cur.reading_id=r.id AND cur.rev=ev.rev
+            JOIN LATERAL (
+                SELECT x.id,w.rev FROM portal.production_reading x
+                JOIN portal.production_reading_revision w ON w.reading_id=x.id AND w.rev=CASE WHEN ev.rev>1 THEN ev.rev-1 ELSE x.current_rev END
+                WHERE x.run_id=r.run_id AND x.metric_id=r.metric_id AND x.round_id IS NULL
+                  AND ((ev.rev>1 AND x.id=r.id) OR (ev.rev=1 AND x.occurrence<r.occurrence AND w.point_id IS NOT DISTINCT FROM v.point_id))
+                ORDER BY x.occurrence DESC LIMIT 1
+            ) prev ON true
+            JOIN portal.production_alert a ON a.reading_id=prev.id AND a.rev=prev.rev
+            JOIN portal.production_evaluation t ON t.reading_id=a.reading_id AND t.rev=a.rev
+            LEFT JOIN portal.production_follow_alert fa ON fa.alert_id=a.id
+            LEFT JOIN portal.production_follow f ON f.id=fa.follow_id WHERE r.id=?
+            """,rev,reading);
+        if(prior==null || "DONE".equals(prior.get("status")))return;
+        boolean continuing=Boolean.TRUE.equals(prior.get("continuing"));
+        if(continuing)db.update("UPDATE portal.production_alert SET episode=? WHERE id=?",prior.get("episode"),prior.get("current_id"));
+        if(prior.get("follow_id")==null || "DONE".equals(prior.get("state")))return;
+        if(continuing || rev>1 && prior.get("current_id")!=null)
+            db.update("INSERT INTO portal.production_follow_alert(alert_id,follow_id) VALUES(?,?)",prior.get("current_id"),prior.get("follow_id"));
+        if(rev>1)db.update("""
+            INSERT INTO portal.production_follow_notice(id,follow_id,user_id,content)
+            SELECT gen_random_uuid(),?,user_id,'生产事项 · 原始记录已更正，请核对' FROM (
+              SELECT user_id FROM portal.production_follow_member WHERE follow_id=?
+              UNION SELECT leader_id FROM portal.production_follow WHERE id=?
+            ) recipients
+            """,prior.get("follow_id"),prior.get("follow_id"),prior.get("follow_id"));
+    }
+
+    void requireLeader(Actor actor){
         actor.require(Production.VIEW);
         actor.require(LEADER);
         if(db.one("SELECT 1 FROM portal.production_leader_workshops(?)",actor.userId())==null)
@@ -83,7 +120,7 @@ class ProductionMonitoring {
             ORDER BY device_code,ep.tag
             """,actor.userId()).stream().map(p->Sql.view(p,"route_code,node_key,id,tag,device_code")).toList();
         var versions=db.rows("""
-            SELECT t.id,t.metric_id,t.point_id,t.version,t.low_limit::text,t.high_limit::text,t.unit,t.enabled,
+            SELECT t.id,t.metric_id,t.point_id,t.version,t.low_limit::text,t.high_limit::text,t.severe_low::text,t.severe_high::text,t.stale_minutes,t.unit,t.enabled,
                    t.valid_from,t.valid_until,u.name AS author,ep.tag,e.code AS device_code
             FROM portal.production_rule t JOIN portal.production_metric m ON m.id=t.metric_id
             JOIN portal.production_form f ON f.id=m.form_id
@@ -93,19 +130,23 @@ class ProductionMonitoring {
             LEFT JOIN portal.production_equipment_point ep ON ep.id=t.point_id
             LEFT JOIN portal.production_equipment e ON e.id=ep.equipment_id
             ORDER BY t.valid_from DESC,t.version DESC
-            """,actor.userId()).stream().map(r->Sql.view(r,"id,metric_id,point_id,version,low_limit,high_limit,unit,enabled,valid_from,valid_until,author,tag,device_code")).toList();
+            """,actor.userId()).stream().map(r->Sql.view(r,"id,metric_id,point_id,version,low_limit,high_limit,severe_low,severe_high,stale_minutes,unit,enabled,valid_from,valid_until,author,tag,device_code")).toList();
         return Sql.map("metrics",metrics,"points",points,"rules",versions,"canManage",actor.actions().contains(RULE),"canHandle",actor.actions().contains(HANDLE));
     }
 
     /** 编辑和启停都创建新版本。锁住指定指标后核验页面打开时的版本，旧版保留用于历史复判。 */
     UUID saveRule(Actor actor,Map<String,Object> body){
         requireLeader(actor);
-        only(body,"metricId","pointId","lowLimit","highLimit","enabled","version");
+        only(body,"metricId","pointId","lowLimit","highLimit","enabled","version","severeLow","severeHigh","staleMinutes");
         UUID metric=uuid(body.get("metricId")),point=nullableUuid(body.get("pointId"));
         var target=db.one("SELECT m.unit,n.route_code,n.key,n.execution_site "+METRIC_SCOPE+" AND m.id=? FOR UPDATE OF m",actor.userId(),metric);
         if(target==null)throw ApiFault.hidden();
         if(!(body.get("enabled") instanceof Boolean enabled))throw ApiFault.invalid("请选择规则状态");
         BigDecimal low=limit(body,"lowLimit"),high=limit(body,"highLimit");
+        BigDecimal criticalLow=limit(body,"severeLow"),criticalHigh=limit(body,"severeHigh");
+        Integer stale=body.get("staleMinutes")==null?null:integer(body.get("staleMinutes"),0,1,Integer.MAX_VALUE);
+        if(criticalLow!=null && (low==null || criticalLow.compareTo(low)>=0))throw ApiFault.invalid("严重下限应低于普通下限");
+        if(criticalHigh!=null && (high==null || criticalHigh.compareTo(high)<=0))throw ApiFault.invalid("严重上限应高于普通上限");
         if(low==null && high==null)throw ApiFault.invalid("至少填写一个界限");
         if(low!=null && high!=null && low.compareTo(high)>0)throw ApiFault.invalid("下限不能大于上限");
         var previous=db.one("SELECT id,version FROM portal.production_rule WHERE metric_id=? AND point_id IS NOT DISTINCT FROM ? AND valid_until IS NULL",metric,point);
@@ -121,9 +162,9 @@ class ProductionMonitoring {
         if(previous!=null)db.update("UPDATE portal.production_rule SET valid_until=clock_timestamp() WHERE id=?",previous.get("id"));
         UUID id=UUID.randomUUID();
         db.update("""
-            INSERT INTO portal.production_rule(id,metric_id,point_id,version,low_limit,high_limit,unit,enabled,valid_from,created_by)
-            VALUES(?,?,?,?,?,?,?,?,clock_timestamp(),?)
-            """,id,metric,point,version+1,low,high,target.get("unit"),enabled,actor.userId());
+            INSERT INTO portal.production_rule(id,metric_id,point_id,version,low_limit,high_limit,severe_low,severe_high,stale_minutes,unit,enabled,valid_from,created_by)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,clock_timestamp(),?)
+            """,id,metric,point,version+1,low,high,criticalLow,criticalHigh,stale,target.get("unit"),enabled,actor.userId());
         return id;
     }
 
@@ -149,13 +190,18 @@ class ProductionMonitoring {
          WHERE b.data_origin='ONLINE' AND b.entry_mode='STRUCTURED' AND NOT b.is_sample AND s.state<>'HISTORY'
         """;
     private static final String ALERT_FIELDS="""
-        SELECT a.id,a.direction,a.trigger_value::text,a.low_limit::text,a.high_limit::text,a.unit,a.triggered_at,a.status,a.version,
+        SELECT a.id,coalesce(a.episode,a.id) AS episode,a.direction,a.trigger_value::text,a.low_limit::text,a.high_limit::text,a.unit,a.triggered_at,a.status,a.version,
+               coalesce(a.trigger_value<t.severe_low OR a.trigger_value>t.severe_high,false) AS severe,
+               t.severe_low::text,t.severe_high::text,s.id AS run_id,
+               (SELECT follow_id FROM portal.production_follow_alert WHERE alert_id=a.id) AS follow_id,
+               (SELECT person_id FROM portal.production_site_owner WHERE workshop=s.execution_site) AS site_owner,
+               (SELECT person_id FROM portal.production_duty WHERE batch_id=b.id AND node_key=s.node_key) AS owner_id,
                b.id AS batch_id,b.batch_no,b.product_name,s.execution_site,n.name AS node_name,n.display_no,
                m.id AS metric_id,m.name AS metric_name,f.name AS form_name,s.equipment_snapshot,
                v.point_tag,r.current_rev<>a.rev AS corrected,a.rev,r.id AS reading_id,t.version AS rule_version,
                v.measured_at,cur.numeric_value::text AS current_value,r.current_rev
         """;
-    private static final String ALERT_VIEW="id,direction,trigger_value,low_limit,high_limit,unit,triggered_at,status,version,batch_id,batch_no,product_name,execution_site,node_name,display_no,metric_id,metric_name,form_name,equipment_snapshot,point_tag,corrected,rev,reading_id,rule_version,measured_at,current_value,current_rev";
+    private static final String ALERT_VIEW="episode,site_owner,severe,severe_low,severe_high,run_id,follow_id,owner_id,id,direction,trigger_value,low_limit,high_limit,unit,triggered_at,status,version,batch_id,batch_no,product_name,execution_site,node_name,display_no,metric_id,metric_name,form_name,equipment_snapshot,point_tag,corrected,rev,reading_id,rule_version,measured_at,current_value,current_rev";
 
     List<Map<String,Object>> alerts(Actor actor,boolean done){
         requireLeader(actor);
@@ -182,6 +228,10 @@ class ProductionMonitoring {
         String note=ProductionWork.optional(body,"note",1200);
         if(action.equals("NOTE") && note.isBlank())throw ApiFault.invalid("请填写备注");
         var row=db.required("SELECT a.status,a.version "+ALERT_SCOPE+" AND a.id=? FOR UPDATE OF a",actor.userId(),id);
+        if(action.equals("DONE") && db.one("""
+            SELECT 1 FROM portal.production_follow_alert a JOIN portal.production_follow f ON f.id=a.follow_id
+            WHERE a.alert_id=? AND f.state<>'DONE'
+            """,id)!=null)throw ApiFault.conflict("请由发起人从跟进事项确认结束");
         String before=(String)row.get("status");
         int version=integer(body.get("version"),0,1,Integer.MAX_VALUE);
         if(version!=(int)row.get("version") || before.equals("DONE") || action.equals("ACK") && !before.equals("NEW"))

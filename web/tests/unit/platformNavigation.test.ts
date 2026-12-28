@@ -81,6 +81,7 @@ describe("工作台与管理入口按实际职责分区", () => {
   });
   it("历史批次只向具备查看与导入权的账号开放", () => {
     const view = "PLATFORM.PRODUCTION_VIEW", upload = "PLATFORM.PRODUCTION_IMPORT";
+    expect(menu("production?follow=123", [view, "PLATFORM.PRODUCTION_HANDLE"]).page).toBe("production");
     expect(menu("production/history", [view, "PLATFORM.PRODUCTION_SUBMIT"]).page).toBe("home");
     expect(menu("production/history", [upload]).page).toBe("home");
     expect(menu("production/history", [view, upload]).page).toBe("production/history");

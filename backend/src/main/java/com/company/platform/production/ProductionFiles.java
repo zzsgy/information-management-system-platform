@@ -24,6 +24,11 @@ public class ProductionFiles implements StorageDomainPolicy {
                 """,context,actor.userId());
             return;
         }
+        // 跟进附件以事项为上传上下文。收件人不因此获得整批原始单据的访问权。
+        if(!actor.systemAdministrator() && db.one("""
+            SELECT 1 FROM portal.production_follow_member m JOIN portal.production_follow f ON f.id=m.follow_id
+            WHERE f.id=? AND f.state<>'DONE' AND m.user_id=? AND m.duty IN ('OWNER','HELP') AND NOT m.submitted
+            """,context,actor.userId())!=null)return;
         actor.require(Production.SUBMIT);
         db.required("""
             SELECT b.id FROM portal.production_batch b WHERE b.id=? AND b.data_origin='ONLINE' AND (

@@ -32,10 +32,12 @@ import {
 } from "./productionBoardView";
 
 /** 仅在打开授权视图时加载，普通生产大屏不请求领导接口。 */
+const ProductionWall = defineAsyncComponent(() => import("./ProductionWall.vue"));
 const ProductionLeader = defineAsyncComponent(() => import("./ProductionLeader.vue"));
 const props = defineProps<{
   /** 兼容原领导大屏收藏地址，仍需校验当前登录权限。 */
   openAlerts?: boolean;
+  offline?: boolean;
   /** 原经营演示的离线快照，不访问领导数据。 */
   previewData?: ProductionOverview;
   previewInsights?: BoardInsights;
@@ -57,12 +59,36 @@ const range = ref<7 | 30>(7);
 const full = ref(false);
 const scene = ref<BoardScene>("all"), touring = ref(false);
 const canMonitor = computed(() => !props.previewData && can("PLATFORM.PRODUCTION_LEADER_VIEW"));
-const view = ref<"overview" | "detail" | "history" | "alerts">(props.openAlerts && canMonitor.value ? "alerts" : "overview");
-// 切换大屏视图时回到正式数据。切换数据来源时重建子页，避免轮询响应和表单草稿串入演示。
+const view = ref<"overview" | "detail" | "history" | "alerts" | "wall">(props.openAlerts && canMonitor.value ? "alerts" :
+  canMonitor.value && (props.offline || !systemAdministrator.value) ? "wall" : "overview");
+const wall = computed(()=>canMonitor.value && view.value==="wall");
+const wallLoaded = ref(wall.value);
+const transferRequest=ref<import("./productionWall").WallAlert>();
+function forward(alert:import("./productionWall").WallAlert){
+  transferRequest.value=alert;
+  openWall();
+}
+let idle=0;
+function activity(){
+  window.clearTimeout(idle);
+  if(!wallLoaded.value || wall.value)return;
+  idle=window.setTimeout(()=>{
+    if(document.querySelector(".production-board dialog[open],.production-board textarea:focus,.production-board input:focus") ||
+       document.querySelector(".production-board .leader fieldset"))return;
+    view.value="wall";
+  },300000);
+}
+function openWall(){
+  stopTour();
+  wallLoaded.value=true;
+  view.value="wall";
+}
+// 由总览进入模拟的历史和预警时沿用同一演示来源，避免转到正式办理。
+const wallDemo=ref(!!props.offline);
 const monitoringDemo = ref(false);
-watch(view, () => { monitoringDemo.value = false; });
+watch(view, () => { monitoringDemo.value = wallDemo.value; activity(); });
 const detail = computed(() => view.value === "detail");
-const monitoring = computed(() => canMonitor.value && (view.value === "history" || view.value === "alerts"));
+const monitoring = computed(() => wall.value || (canMonitor.value && (view.value === "history" || view.value === "alerts")));
 const shop = ref(""),
   product = ref(""),
   place = ref(""),
@@ -497,6 +523,7 @@ onMounted(() => {
 onUnmounted(() => {
   document.removeEventListener("fullscreenchange", updateFull);
   stopTour();
+  window.clearTimeout(idle);
   clearInterval(clock);
   clearInterval(timer);
   pending?.abort();
@@ -509,7 +536,7 @@ onUnmounted(() => {
     ref="screen"
     class="production-board"
     :class="{ day: !dark, details: detail, monitoring }"
-    @click="stopTour"
+    @click="stopTour();activity()" @keydown="activity" @pointermove="activity"
   >
     <header class="heading">
       <div class="brand">
@@ -520,7 +547,7 @@ onUnmounted(() => {
         >
       </div>
       <nav class="views segments" aria-label="生产大屏视图">
-        <button @click="switchDetail(false)" :aria-pressed="!detail && !monitoring">经营总览</button>
+        <button @click="canMonitor?openWall():switchDetail(false)" :aria-pressed="wall || (!detail && !monitoring)">经营总览</button>
         <button @click="switchDetail(true)" :aria-pressed="detail">生产明细</button>
         <template v-if="canMonitor">
           <button @click="view = 'history'" :aria-pressed="view === 'history'">历史批次</button>
@@ -528,6 +555,7 @@ onUnmounted(() => {
         </template>
       </nav>
       <div class="tools">
+        <button v-if="canMonitor && !monitoring && !detail" class="tour" @click="openWall">领导总览</button>
         <button
           v-if="previewData"
           class="tour"
@@ -608,8 +636,10 @@ onUnmounted(() => {
         <button @click="actionMessage = ''">关闭</button></span
       >
     </div>
-    <ProductionLeader v-if="monitoring" :key="view + monitoringDemo" v-model:demo="monitoringDemo" :history="view === 'history'" />
-    <template v-else-if="data">
+    <ProductionWall v-if="wallLoaded && canMonitor" v-show="wall" :offline="offline" :transfer-request="transferRequest" @received="transferRequest=undefined"
+      @simulation="wallDemo=$event" @analysis="switchDetail(false)" @detail="switchDetail(true)" @alerts="view='alerts'" @history="view='history'" />
+    <ProductionLeader v-if="monitoring && !wall" :key="view + monitoringDemo" v-model:demo="monitoringDemo" :embedded-demo="wallDemo" @forward="forward" :history="view === 'history'" />
+    <template v-else-if="data && !wall">
       <div class="metrics panel">
         <button
           v-for="m in kpis"
@@ -904,7 +934,7 @@ onUnmounted(() => {
         </section>
       </div>
     </template>
-    <p v-else-if="!error" role="status">正在读取生产批次…</p>
+    <p v-else-if="!wall && !error" role="status">正在读取生产批次…</p>
     <dialog
       ref="modal"
       aria-labelledby="record-title"

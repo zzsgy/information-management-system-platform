@@ -15,6 +15,8 @@ const busy = ref(false), notice = ref(""), error = ref("");
 const step = computed(() => book.value?.items.find(s => s.key === selected.value));
 const form = computed(() => step.value?.forms?.find(f => f.id === formId.value));
 const open = computed(() => step.value?.state === "OPEN" && step.value.writer);
+const changingPause = ref(false), pauseReason = ref(""), pauseTime = ref("");
+watch(() => step.value?.runVersion, () => { changingPause.value = false; pauseReason.value = ""; });
 const finished = computed(() => book.value?.items.filter(s => s.state === "CLOSED").length || 0);
 const visibleMetrics = computed(() => form.value?.metrics.filter(m => m.mode === "MULTI" || !m.readings.length) || []);
 const trendId = ref("");
@@ -69,7 +71,7 @@ watch(() => props.batch.version, value => {
   if (value !== book.value?.batchVersion && !busy.value) void refresh();
 }, { immediate: true });
 
-async function submit(path: string, body: object, action: "开始" | "记录" | "修改" | "结束") {
+async function submit(path: string, body: object, action: "开始" | "记录" | "修改" | "结束" | "暂停" | "恢复") {
   busy.value = true;
   emit("busy", true);
   notice.value = error.value = "";
@@ -237,7 +239,17 @@ function saveRevision() {
             </article>
           </div>
           <div v-if="open && !closing" class="pr-span pr-actions">
-            <button type="button" class="secondary" :disabled="dirty" @click="endAt = local(); closing = true; notice = error = ''">结束工序</button>
+            <span v-if="step.pausedAt">已暂停 · {{ local(step.pausedAt).replace("T"," ") }}</span>
+            <button type="button" class="secondary" :disabled="dirty" @click="changingPause = !changingPause; pauseTime = local()">
+              {{ changingPause ? "取消" : step.pausedAt ? "恢复工序" : "暂停工序" }}
+            </button>
+            <form v-if="changingPause" class="pr-actions" @submit.prevent="submit('/runs/'+step.runId+'/interruption',
+              { runVersion:step.runVersion, at:utc(pauseTime), resume:!!step.pausedAt, reason:pauseReason },step.pausedAt?'恢复':'暂停')">
+              <label>实际时间<input type="datetime-local" v-model="pauseTime" step="1" required /></label>
+              <input v-if="!step.pausedAt" v-model.trim="pauseReason" placeholder="填写暂停原因" required maxlength="500"/>
+              <button class="primary">确定</button>
+            </form>
+            <button type="button" v-if="!step.pausedAt && !changingPause" class="secondary" :disabled="dirty" @click="endAt = local(); closing = true; notice = error = ''">结束工序</button>
             <small v-if="dirty">请先保存或清空未提交的记录。</small>
           </div>
           <form v-if="open && closing" class="pr-span pr-form pr-run-close"

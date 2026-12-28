@@ -149,7 +149,8 @@ export function platformNavigation(
   if (path === "production-monitor") target = "production";
   // 保留领导原有收藏，侧栏和高亮统一落到生产经营大屏。
   if (path === "production/leader" && can("PLATFORM.PRODUCTION_LEADER_VIEW")) target = "production/dashboard";
-  if (target === "production" && !jobs && (!register || params.get("view") !== "products")) target = "production/dashboard";
+  if (target === "production" && production && params.get("follow")) personal.push("production");
+  else if (target === "production" && !jobs && (!register || params.get("view") !== "products")) target = "production/dashboard";
   if (target === "production" && manageProduction && params.get("view") === "products") target = "production/admin";
   if (target === "production/admin" && params.get("view") === "jobs" && jobs) target = "production";
   // 平台 IT 的旧批次管理、产品登记收藏改为只读查询。

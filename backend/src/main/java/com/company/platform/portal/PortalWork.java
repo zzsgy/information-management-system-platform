@@ -104,6 +104,8 @@ public class PortalWork {
         var reply=db.one("SELECT r.feedback_id FROM portal.feedback_reply r JOIN portal.feedback f ON f.id=r.feedback_id WHERE r.id=? AND f.applicant_id=? FOR UPDATE OF r",id,actor.userId());
         if(reply!=null){db.update("UPDATE portal.feedback_reply SET read_at=COALESCE(read_at,CURRENT_TIMESTAMP) WHERE id=?",id);return Sql.map("entry","#/feedback?id="+reply.get("feedback_id"));}
         if(actor.actions().contains("PLATFORM.PRODUCTION_VIEW")){
+            var follow=db.one("UPDATE portal.production_follow_notice SET read_at=coalesce(read_at,now()) WHERE id=? AND user_id=? RETURNING follow_id",id,actor.userId());
+            if(follow!=null)return Sql.map("entry","#/production?follow="+follow.get("follow_id"));
             var item=db.one("UPDATE portal.production_issue SET read_at=COALESCE(read_at,CURRENT_TIMESTAMP) WHERE id=? AND assignee_id=? RETURNING batch_id",id,actor.userId());
             if(item!=null)return Sql.map("entry","#/production?batch="+item.get("batch_id"));
         }
@@ -271,6 +273,16 @@ public class PortalWork {
             }
         }
         if(actor.actions().contains("PLATFORM.PRODUCTION_VIEW")){
+            parts.add("""
+                SELECT f.id,'生产事项跟进 · '||CASE WHEN m.duty='OWNER' THEN '主办' ELSE '协办' END||' · '||left(f.advice,50),
+                    'HANDLING',CASE WHEN f.state='OPEN' THEN f.deadline END,'#/production?follow='||f.id
+                FROM portal.production_follow f JOIN portal.production_follow_member m ON m.follow_id=f.id
+                WHERE m.user_id=? AND NOT m.submitted AND m.duty<>'CC' AND f.state<>'DONE'
+                """);args.add(actor.userId());
+            if(actor.actions().contains("PLATFORM.PRODUCTION_HANDLE")){
+                parts.add("SELECT id,'生产事项跟进 · 待确认结束','HANDLING',NULL::timestamptz,'#/production?follow='||id FROM portal.production_follow WHERE state='REVIEW' AND leader_id=?");
+                args.add(actor.userId());
+            }
             parts.add("SELECT i.id,'处理生产异常 · '||b.batch_no,'HANDLING',NULL::timestamptz,'#/production?batch='||b.id FROM portal.production_issue i JOIN portal.production_batch b ON b.id=i.batch_id WHERE i.assignee_id=? AND (i.decision IS NULL OR i.decision='暂停跟进')");args.add(actor.userId());
         }
         if(actor.actions().contains("PLATFORM.FEEDBACK_MANAGE"))parts.add("SELECT id,'处理员工反馈','HANDLING',created_at,'#/portal-admin?tab=feedback&id='||id FROM portal.feedback WHERE state<>'RESOLVED'");
@@ -400,6 +412,7 @@ public class PortalWork {
                 """;
         args.addAll(List.of(actor.userId(),actor.userId()));
         if(actor.actions().contains("PLATFORM.PRODUCTION_VIEW")){
+            sql+=" UNION ALL SELECT id,'PRODUCTION',follow_id,'PRODUCTION_FOLLOW',CASE WHEN read_at IS NULL THEN 'UNREAD' ELSE 'READ' END,created_at,content FROM portal.production_follow_notice WHERE user_id=?";args.add(actor.userId());
             sql+=" UNION ALL SELECT i.id,'PRODUCTION',b.id,'PRODUCTION_ISSUE',CASE WHEN i.read_at IS NULL THEN 'UNREAD' ELSE 'READ' END,i.created_at,b.batch_no||' · '||i.description FROM portal.production_issue i JOIN portal.production_batch b ON b.id=i.batch_id WHERE i.assignee_id=?";args.add(actor.userId());
         }
         if(actor.actions().contains("ARCHIVE.ACCESS")){sql+=" UNION ALL SELECT n.id,n.source_kind,n.source_id,n.kind,n.state,n.created_at,NULL::text FROM ops.business_notification n WHERE n.user_id=? AND n.state<>'CANCELLED' AND ops.notification_current(n.id,?)";args.add(actor.userId());args.add(actor.userId());}return sql;

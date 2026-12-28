@@ -21,6 +21,7 @@ public class Production {
     private final ProductionWork work;
     private final ProductionRecords records;
     private final ProductionMonitoring monitoring;
+    private final ProductionSupervision supervision;
     private final ProductionPapers papers;
     private final ProductionQuality quality;
     private final ProductionDelivery delivery;
@@ -31,7 +32,8 @@ public class Production {
     private final StorageBoundaries protection;
 
     public Production(Sql db,IdentityService identity,Audit audit,StorageFiles files,StorageBoundaries protection,ProductionWork work,ProductionRecords records,ProductionMonitoring monitoring,
-                      ProductionPapers papers,ProductionQuality quality,ProductionDelivery delivery,ProductionHistory history) {
+                      ProductionPapers papers,ProductionQuality quality,ProductionDelivery delivery,ProductionHistory history,ProductionSupervision supervision) {
+        this.supervision=supervision;
         this.history=history;
         this.papers=papers; this.quality=quality; this.delivery=delivery;
         this.monitoring=monitoring;
@@ -181,6 +183,30 @@ public class Production {
     }
 
     /** 默认只查待处理，已处理的历史由领导主动打开。 */
+    @Transactional(readOnly=true)
+    public Map<String,Object> board(Actor actor){return supervision.board(actor);}
+    @Transactional(readOnly=true)
+    public List<Map<String,Object>> recipients(Actor actor){return supervision.people(actor);}
+    @Transactional(readOnly=true)
+    public Map<String,Object> follow(Actor actor,UUID id){return supervision.follow(actor,id);}
+    @Transactional
+    public Map<String,Object> transfer(Actor actor,UUID op,UUID request,Map<String,Object> body){
+        return command(actor,op,request,ProductionMonitoring.HANDLE,"PRODUCTION_TRANSFER",null,body,()->supervision.transfer(actor,body));
+    }
+    @Transactional
+    public Map<String,Object> respond(Actor actor,UUID op,UUID request,UUID id,Map<String,Object> body){
+        return command(actor,op,request,VIEW,"PRODUCTION_FOLLOW",id,body,()->supervision.act(actor,id,body));
+    }
+    @Transactional
+    public Map<String,Object> setOwner(Actor actor,UUID op,UUID request,Map<String,Object> body){
+        return command(actor,op,request,ProductionMonitoring.RULE,"PRODUCTION_SITE_OWNER",null,body,()->supervision.setOwner(actor,body));
+    }
+    @Transactional(readOnly=true)
+    public Map<String,Object> timing(Actor actor,UUID id){return supervision.timing(actor,id);}
+    @Transactional
+    public Map<String,Object> schedule(Actor actor,UUID op,UUID request,UUID id,Map<String,Object> body){
+        return command(actor,op,request,ProductionMonitoring.RULE,"PRODUCTION_PLAN",id,body,()->supervision.schedule(actor,id,body));
+    }
     @Transactional(readOnly=true)
     public List<Map<String,Object>> leaderAlerts(Actor actor){return monitoring.alerts(actor,false);}
     @Transactional(readOnly=true)
@@ -352,6 +378,7 @@ public class Production {
             case "START" -> records.start(actor,target,body);
             case "RECORD" -> records.record(actor,target,op,body);
             case "REVISE" -> records.revise(actor,target,body);
+            case "INTERRUPTION" -> records.interruption(actor,target,body);
             case "FINISH" -> records.finish(actor,target,body);
             default -> throw ApiFault.invalid("不支持的工序操作");
         });
@@ -506,6 +533,19 @@ public class Production {
                  OR EXISTS (SELECT 1 FROM portal.production_duty d WHERE d.batch_id=s.batch_id AND d.person_id=?
                     AND (d.node_key=s.node_key OR d.node_key IN ('prepare','pick') AND s.node_key IN ('instruction','prepare','pick'))))
             """,batch,object,actor.userId(),canReadBatchFiles(actor),actor.userId(),actor.userId());
+        return verifiedFile(actor,object,request,file);
+    }
+    @Transactional
+    public Attachment followFile(Actor actor,UUID id,UUID object,UUID request){
+        supervision.access(actor,id,false);
+        var file=db.required("""
+            SELECT o.storage_key,o.byte_size,o.sha256,o.original_name FROM portal.production_follow_file a
+            JOIN portal.production_follow_event e ON e.id=a.event_id JOIN storage.object o ON o.id=a.object_id
+            WHERE e.follow_id=? AND o.id=? AND o.state='READY'
+            """,id,object);
+        return verifiedFile(actor,object,request,file);
+    }
+    private Attachment verifiedFile(Actor actor,UUID object,UUID request,Map<String,Object> file){
         protection.requireReadable("PLATFORM");
         Path path=files.get().verifiedPrimary((String)file.get("storage_key"),((Number)file.get("byte_size")).longValue(),(String)file.get("sha256"));
         audit.event(actor.userId(),"PLATFORM","PRODUCTION",object,"PRODUCTION_ATTACHMENT_DOWNLOAD","SUCCEEDED",request);

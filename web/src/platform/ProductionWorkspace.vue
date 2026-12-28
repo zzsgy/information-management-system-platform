@@ -4,6 +4,7 @@ import Icon from "../preview/PlatformIcon.vue";
 import EmptyState from "./EmptyState.vue";
 import { api, dateTime, profile } from "./api";
 import { systemAdministrator as readOnly } from "./roleAccess";
+import ProductionFollow from "./ProductionFollow.vue";
 import ProductionRegistry from "./ProductionRegistry.vue";
 import ProductionRecordBook from "./ProductionRecordBook.vue";
 import ProductionJobDesk from "./ProductionJobDesk.vue";
@@ -62,6 +63,7 @@ const route = computed(() =>
   [...(overview.value?.versions||[]),...(overview.value?.routes||[])].find((r) => r.code === (detail.value?.executionRoute||detail.value?.routeCode)),
 );
 const params=new URLSearchParams(location.hash.split("?")[1]);
+const followId=params.get("follow");
 const productsView=params.get("view")==="products";
 const jobsView=!admin.value || params.get("view")==="jobs";
 const alarmDesk = computed(() => !equipmentView && !productsView && (readOnly.value || (admin.value && !jobsView && overview.value?.canManage)));
@@ -176,6 +178,7 @@ function focusBatch(id: string) {
     ?.scrollIntoView({ block: "start" });
 }
 onMounted(() => {
+  if(followId)return;
   // 配置和登记页不预取批次详情，也不轮询办理进度。
   void load(productsView || equipmentView ? undefined : params.get("batch") || undefined).then(() => {
     if (!equipmentView && (readOnly.value && productsView || overview.value?.canSubmit || overview.value?.createWorkshops?.length || overview.value?.canManage || overview.value?.canRegister))
@@ -192,7 +195,8 @@ onBeforeUnmount(() => {
 });
 </script>
 <template>
-  <div class="production-work">
+  <div class="production-work" v-if="followId"><ProductionFollow :id="followId" /></div>
+  <div v-else class="production-work">
     <div class="page-heading">
       <div>
         <h1>生产中心</h1>

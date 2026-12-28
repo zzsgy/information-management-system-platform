@@ -6,7 +6,8 @@ import ProductionTrend from "./ProductionTrend.vue";
 import ProductionBatches from "./ProductionBatches.vue";
 
 /** 大屏顶部负责切换视图，此处只展示授权内容。 */
-const props = defineProps<{ history: boolean }>();
+const props = defineProps<{ history: boolean; embeddedDemo?:boolean }>();
+const emit=defineEmits<{forward:[alert:Alert]}>();
 
 /** 指标归属确定的路线版本，同名工序按显示序号和表单区分。 */
 interface Metric {
@@ -14,7 +15,7 @@ interface Metric {
   displayNo: string; nodeName: string; formName: string; routeCode: string; productName: string; productVersion: number | null;
 }
 interface Point { id: string; routeCode: string; nodeKey: string; tag: string; deviceCode: string }
-interface Limits { lowLimit: string | null; highLimit: string | null; unit: string | null }
+interface Limits { severeLow?: string | null; severeHigh?: string | null; staleMinutes?: number | null; lowLimit: string | null; highLimit: string | null; unit: string | null }
 interface Rule extends Limits {
   id: string; metricId: string; pointId: string | null; version: number; enabled: boolean; validFrom: string;
   validUntil: string | null; author: string; tag: string | null; deviceCode: string | null;
@@ -24,6 +25,7 @@ const actions = { ACK: "确认报警", NOTE: "添加备注", DONE: "标记已处
 type Action = keyof typeof actions;
 /** 保留触发时的值和界限，当前值仅用于对照，不覆盖原始证据。 */
 interface Alert extends Limits {
+  severe?: boolean; followId?: string;
   id: string; readingId: string; direction: "HIGH" | "LOW"; triggerValue: string; triggeredAt: string; status: "NEW" | "ACK" | "DONE";
   version: number; batchNo: string; productName: string; executionSite: string; nodeName: string; displayNo: string;
   metricId: string; metricName: string; formName: string; equipmentSnapshot: string | null; pointTag: string | null;
@@ -160,7 +162,11 @@ const points = computed(() => {
 });
 const versions = computed(() => directory.value?.rules.filter(r => r.metricId === metricId.value && (r.pointId || "") === point.value) || []);
 const current = computed(() => versions.value.find(r => !r.validUntil));
+const severeLow = ref(""), severeHigh = ref(""), stale = ref<number | string>("");
 function resetLimits() {
+  severeLow.value = current.value?.severeLow ?? "";
+  severeHigh.value = current.value?.severeHigh ?? "";
+  stale.value = current.value?.staleMinutes ?? "";
   low.value = current.value?.lowLimit ?? "";
   high.value = current.value?.highLimit ?? "";
 }
@@ -197,6 +203,8 @@ async function saveRule(enabled: boolean) {
   try {
     await write("/leader/rules", "POST", {
       metricId: metricId.value, pointId: point.value || null, version: current.value?.version || 0, enabled,
+      severeLow: enabled ? severeLow.value : current.value?.severeLow, severeHigh: enabled ? severeHigh.value : current.value?.severeHigh,
+      staleMinutes: enabled ? (stale.value === "" ? null : Number(stale.value)) : current.value?.staleMinutes,
       lowLimit: enabled ? low.value : current.value?.lowLimit, highLimit: enabled ? high.value : current.value?.highLimit,
     });
     await loadDirectory();
@@ -248,14 +256,14 @@ async function handle(action: Action) {
           {{ last ? '最近更新 ' + last : '' }}
           <button type="button" :disabled="busy" @click="refresh">立即刷新</button>
         </template>
-        <button v-if="directory || demo" type="button" class="demo-toggle" :aria-pressed="demo" :disabled="busy" @click="demo = !demo">
+        <button v-if="!embeddedDemo && (directory || demo)" type="button" class="demo-toggle" :aria-pressed="demo" :disabled="busy" @click="demo = !demo">
           {{ demo ? "退出模拟演示" : "查看模拟数据" }}
         </button>
       </div>
     </div>
     <p v-if="denied" role="alert">请核对登录状态、领导查看权限和负责的车间范围。</p>
     <ProductionBatches v-else-if="history" :key="String(demo)" :demo="demo" :refresh-key="historyRefresh" @denied="expire">
-      <button class="demo-toggle" :aria-pressed="demo" @click="demo = !demo">
+      <button v-if="!embeddedDemo" class="demo-toggle" :aria-pressed="demo" @click="demo = !demo">
         {{ demo ? "退出模拟演示" : "查看模拟数据" }}
       </button>
       <button v-if="!demo" @click="refresh">立即刷新</button>
@@ -278,7 +286,7 @@ async function handle(action: Action) {
             <div class="alert-text">
               <small>{{ a.executionSite }} · {{ a.productName }} · {{ a.batchNo }}</small>
               <strong>{{ a.metricName }} <em :class="{down: a.direction === 'LOW'}">{{ a.direction === 'HIGH' ? '超上限 ↑' : '低于下限 ↓' }}</em></strong>
-              <small>{{ a.displayNo }} {{ a.nodeName }} · {{ a.pointTag || a.formName }}</small>
+              <small>{{ a.severe ? "严重 · " : "" }}{{ a.displayNo }} {{ a.nodeName }} · {{ a.pointTag || a.formName }}</small>
             </div>
             <div class="alert-value"><strong>{{ a.triggerValue }} <small>{{ a.unit }}</small></strong><small>范围 {{ range(a) }}</small></div>
             <div class="stamp"><span>{{ a.status === 'ACK' ? '已确认' : a.status === 'NEW' ? '未确认' : '已处理' }}</span>
@@ -305,9 +313,10 @@ async function handle(action: Action) {
               <fieldset v-if="directory.canHandle && detail.status !== 'DONE'" :disabled="busy">
                 <label>处理备注<textarea v-model.trim="note" rows="2" maxlength="1200" placeholder="填写核实情况或处理说明"></textarea></label>
                 <div class="controls">
+                  <button v-if="!demo&&!detail.corrected&&!detail.followId" @click="emit('forward',detail)">转交跟进</button>
                   <button v-if="detail.status === 'NEW'" @click="handle('ACK')">确认报警</button>
                   <button :disabled="!note" @click="handle('NOTE')">添加备注</button>
-                  <button class="primary-action" @click="handle('DONE')">标记已处理</button>
+                  <a v-if="detail.followId" :href="'#/production?follow='+detail.followId">查看跟进</a><button v-else class="primary-action" @click="handle('DONE')">标记已处理</button>
                 </div>
               </fieldset>
             </div>
@@ -345,6 +354,9 @@ async function handle(action: Action) {
               <fieldset class="controls" :disabled="busy">
                 <label>下限 {{ metric.unit }}<input v-model.trim="low" inputmode="decimal" placeholder="可留空" /></label>
                 <label>上限 {{ metric.unit }}<input v-model.trim="high" inputmode="decimal" placeholder="可留空" /></label>
+                <label>严重下限<input v-model.trim="severeLow" inputmode="decimal" placeholder="不设置" /></label>
+                <label>严重上限<input v-model.trim="severeHigh" inputmode="decimal" placeholder="不设置" /></label>
+                <label v-if="!point">多次记录未更新（分钟）<input type="number" min="1" v-model="stale" placeholder="不设置" /></label>
                 <button type="submit" :disabled="!low && !high" class="primary-action">{{ current && !current.enabled ? '启用规则' : '保存规则' }}</button>
                 <button v-if="current?.enabled" type="button" @click="saveRule(false)">停用规则</button>
               </fieldset>
@@ -353,6 +365,8 @@ async function handle(action: Action) {
             <p v-if="!versions.length" class="hint">尚无规则版本</p>
             <article v-for="v in versions" :key="v.id" class="version">
               <strong>V{{ v.version }} · {{ v.enabled ? '启用' : '停用' }}</strong><span>{{ range(v) }}</span>
+              <span v-if="v.severeLow || v.severeHigh">严重 {{ v.severeLow ?? '—' }} / {{ v.severeHigh ?? '—' }}</span>
+              <span v-if="v.staleMinutes">未更新 {{ v.staleMinutes }} 分钟</span>
               <span>{{ v.author }}</span><small>{{ productionTime(v.validFrom) }} 至 {{ v.validUntil ? productionTime(v.validUntil) : '今' }}</small>
             </article>
           </template>
