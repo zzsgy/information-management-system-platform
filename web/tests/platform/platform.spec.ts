@@ -313,11 +313,52 @@ test("领导总览模拟转交、反馈与结束不写入正式业务", async ({
   await click("模拟主办人反馈");
   await wall.locator(".wall-case").click();
   await click("确认结束");
-  await expect(wall).toContainText("7 条 · 7 组");
+  await expect(wall).toContainText("7 条 · 6 组");
   await click("重置演示");
-  await expect(wall).toContainText("8 条 · 8 组");
+  await expect(wall).toContainText("8 条 · 7 组");
   await click("退出模拟");
-  await expect(wall).not.toContainText("HR-2612-006");
+  await expect(wall).not.toContainText("SIM-HR-006");
+  expect(writes).toEqual([]);
+});
+
+test("全流程模拟共享规则、录入、历史和跟进状态，退出后恢复只读范围", async ({ page }) => {
+  await signIn(page);
+  await page.goto("/#/production/dashboard");
+  const click = (name:string) => page.getByRole("button",{name,exact:true}).click();
+  await click("异常预警");
+  await click("查看模拟数据");
+  const panel = page.getByRole("region", {name:"异常预警", exact:true});
+  await expect(panel).toContainText("SIM-HR-006");
+  const writes:string[]=[];
+  page.on("request",req=>{
+    if(req.url().includes("/production/") && req.method()!=="GET") writes.push(req.url());
+  });
+  await click("阈值规则");
+  await page.getByLabel("上限 分",{exact:true}).fill("72");
+  await click("保存规则");
+  await expect(panel).toContainText("生效中 · V3");
+  await click("生产明细");
+  await page.getByLabel("搜索演示批次").fill("SIM-HR-006");
+  await page.getByRole("spinbutton").fill("74");
+  await click("模拟录入");
+  await expect(page.getByRole("main",{name:"全流程模拟批次"})).toContainText("普通预警 · 超上限");
+  await click("历史批次");
+  await expect(page.getByText("高于历史最高值 6 分",{exact:true})).toBeVisible();
+  await click("异常预警");
+  await expect(panel.getByRole("complementary")).toContainText("74 分");
+  await click("转交跟进");
+  await click("确认转交");
+  await click("异常预警");
+  await click("查看跟进");
+  await expect(page.getByRole("dialog")).toContainText("SIM-HR-006");
+  await click("关闭 ×");
+  await click("重置演示");
+  await click("异常预警");
+  await click("阈值规则");
+  await expect(panel).toContainText("生效中 · V2");
+  await click("退出模拟");
+  await expect(panel.getByRole("button",{name:"查看模拟数据"})).toBeVisible();
+  await expect(panel.getByRole("button",{name:"保存规则"})).toHaveCount(0);
   expect(writes).toEqual([]);
 });
 
@@ -332,6 +373,7 @@ test("平台 IT 只读查看两车间大屏与生产台账", async ({ page }) =>
   await tabs.getByRole("button", { name: "历史批次" }).click();
   await page.getByRole("button", { name: "查看模拟数据" }).click();
   await expect(page.getByText("↑ 偏高", { exact: true }).first()).toBeVisible();
+  await page.getByRole("button",{name:"退出模拟",exact:true}).click();
   await tabs.getByRole("button", { name: "异常预警" }).click();
   await page.getByRole("button", { name: "阈值规则" }).click();
   await expect(page.getByRole("button", { name: "阈值规则" })).toHaveAttribute("aria-pressed", "true");
@@ -355,7 +397,7 @@ test("异常预警演示可查详情和趋势，退出后恢复正式预警", as
   await page.getByRole("navigation", { name: "生产大屏视图" }).getByRole("button", { name: "异常预警" }).click();
   const panel = page.getByRole("region", { name: "异常预警", exact: true });
   const tabs = panel.getByRole("navigation", { name: "预警视图" });
-  const enter = panel.getByRole("button", { name: "查看模拟数据" });
+  const enter = panel.getByRole("button", { name: "专项示例" });
   await expect(panel.getByText("暂无待处理的预警")).toBeVisible();
   const queries: string[] = [];
   page.on("request", request => {
@@ -428,7 +470,7 @@ test("异常预警演示能确认、备注、处理和重置，退出丢弃操�
   const confirm = detail.getByRole("button", { name: "确认报警" });
   const addNote = detail.getByRole("button", { name: "添加备注" });
   const finish = detail.getByRole("button", { name: "标记已处理" });
-  const enter = panel.getByRole("button", { name: "查看模拟数据" });
+  const enter = panel.getByRole("button", { name: "专项示例" });
   await expect(panel.getByText("暂无待处理的预警")).toBeVisible();
   const calls: string[] = [];
   page.on("request", request => {

@@ -5,7 +5,8 @@ import { productionTime } from "./productionApi";
 import { batchWindow, compareBatches, isActive, type BatchRecord, type LeaderBatch } from "./productionBatchComparison";
 import ProductionBatchChart from "./ProductionBatchChart.vue";
 
-const props = defineProps<{ demo: boolean; refreshKey?: number }>();
+import type { DemoSession } from "./productionWallDemo";
+const props = defineProps<{ session?: DemoSession; demo: boolean; refreshKey?: number }>();
 const emit = defineEmits<{ denied: [] }>();
 const catalog = shallowRef<LeaderBatch[]>([]), records = shallowRef<BatchRecord[]>([]);
 const route = ref(""), anchorId = ref(""), selectedId = ref(""), metricId = ref("");
@@ -39,7 +40,7 @@ let request = 0;
 async function load(refreshCatalog: boolean) {
   const version = ++request;
   try {
-    const demo = props.demo ? await import("./productionBatchDemo") : null;
+    const demo = props.session ?? (props.demo ? await import("./productionBatchDemo") : null);
     if (refreshCatalog) {
       const items = demo?.demoBatches ?? (await api<{ items: LeaderBatch[] }>("/production/leader/batches", {}, false)).items;
       if (version !== request) return;
@@ -140,7 +141,7 @@ function showComparison(row: BatchRecord) {
           <p v-if="!historical.length" class="muted">{{ search ? "没有匹配的批号" : "暂无历史批次" }}</p>
           <button v-for="b in historical" :key="b.id" class="batch-link" :aria-pressed="selected.id === b.id" @click="chooseBatch(b)">
             <strong>{{ b.batchNo }}</strong>
-            <span v-if="demo" class="normal">正常</span>
+            <span v-if="demo && !session" class="normal">正常</span>
             <span v-else>{{ b.dataOrigin === 'ONLINE' ? '已入库' : b.dataOrigin === 'EXCEL' ? '导入' : '补录' }}</span>
             <small>{{ b.lastAt ? productionTime(b.lastAt).slice(0,10) : "实测时间未知" }}
               {{ batches.prior.includes(b) ? ' · 纳入对比' : '' }}</small>

@@ -4,24 +4,25 @@ import { api,can,ApiError } from "./api";
 import { productionWriter, type ProductionPerson } from "./productionApi";
 import { clock,day,duration,timing,prioritize,groupedAlerts,comparison,type WallAlert,type WallRow,type WallData,type Sample,type Follow } from "./productionWall";
 import { useProductionVoice } from "./productionVoice";
-const props=defineProps<{ offline?:boolean; transferRequest?:WallAlert }>();
+import { demoAction, type DemoSession } from "./productionWallDemo";
+const props=defineProps<{ session?:DemoSession; offline?:boolean; transferRequest?:WallAlert }>();
 const emit=defineEmits<{received:[];simulation:[boolean];analysis:[]; history:[]; alerts:[]; detail:[]}>();
-const demo=ref(!!props.offline), now=ref(Date.now()),last=ref(""),error=ref(""),message=ref("");
-const board=ref<WallData>({alerts:[],rows:[],follows:[]});
+const demo=ref(!!props.session), now=ref(Date.now()),last=ref(""),error=ref(""),message=ref("");
+const board=ref<WallData>(props.session?.board??{alerts:[],rows:[],follows:[]});
 const realWrite=productionWriter();
 const handle=computed(()=>demo.value||can("PLATFORM.PRODUCTION_HANDLE"));
 const manage=computed(()=>demo.value||can("PLATFORM.PRODUCTION_RULE"));
 const {enabled,volume,status,mutedUntil,enable,play,mute,off}=useProductionVoice();
 const shop=ref(""),person=ref("");
 const history=ref<{stats:{batches:number;average:number;shortest:number;longest:number};plans:{recordedAt:string;name:string;startOn?:string;finishOn?:string;stockOn?:string}[]}>();
-const people=ref<ProductionPerson[]>([]),sample=ref<Sample[]>([]);
+const people=ref<ProductionPerson[]>(props.session?.people??[]),sample=ref<Sample[]>([]);
 const page=ref(0),index=ref(0),trend=ref(0),followPage=ref(0),news=ref(0);
 const pinned=ref(""),pinUntil=ref(0);
 const dialog=ref<HTMLDialogElement>(),mode=ref(""),chosen=ref<WallAlert>(),row=ref<WallRow>(),follow=ref<Follow>();
 const busy=ref(false),owner=ref(""),advice=ref(""),helpers=ref<string[]>([]),copies=ref<string[]>([]),deadline=ref(""),append=ref("");
 const selected=ref<string[]>([]),note=ref(""),failure=ref("");
 const schedule=ref({startOn:"",finishOn:"",stockOn:"",workMinutes:"",waitMinutes:""});
-const logs=ref<Record<string,string[]>>({});
+const logs=ref<Record<string,string[]>>(props.session?.logs??{});
 const active=computed(()=>board.value.rows.filter(r=>r.stage!=="stored"));
 const alerts=computed(()=>prioritize(board.value.alerts));
 const groups=computed(()=>groupedAlerts(board.value.alerts));
@@ -86,26 +87,19 @@ async function load(){
     error.value="数据刷新失败，请检查权限或连接";
   }finally{loading=false;}
 }
-async function reset(value:boolean){
-  generation++;demo.value=value;emit("simulation",value);loaded=false;off();last.value=error.value=message.value=pinned.value="";
-  board.value={alerts:[],rows:[],follows:[]};logs.value={};people.value=[];
-  page.value=index.value=trend.value=followPage.value=news.value=ticks=0;
-  if(value){
-    const {demoWall,demoPeople}=await import("./productionWallDemo");
-    if(!demo.value)return;
-    board.value=demoWall(Date.now());people.value=demoPeople;
-    logs.value.case2=["员工 B · 已核对原始记录，请确认。"];
-  }else await load();
-}
 watch(()=>compare.value?.id,async ()=>{
   const a=compare.value;
   sample.value=[];
   if(!a)return;
   try{
-    const data=demo.value?(await import("./productionAlertDemo")).trends[a.metricId]:
+    const data=props.session?props.session.trends[a.metricId]:
       (await api<{items:Sample[]}>("/production/trends?metricId="+a.metricId,{},false)).items;
     if(compare.value?.id===a.id)sample.value=data;
   }catch{if(compare.value===a)sample.value=[];}
+},{immediate:true});
+if(props.session)watch(()=>groups.value.map(soundKey),(keys,old)=>{
+  const added=groups.value.filter(a=>!old.includes(soundKey(a)));
+  if(added.length)spotlight(added);
 });
 function tick(){
   now.value=Date.now();
@@ -122,15 +116,17 @@ function tick(){
   if(ticks%6===0 && !paused("events"))news.value++;
 }
 function receive(){
-  if(!props.transferRequest || demo.value)return;
-  void transfer(props.transferRequest);
+  if(!props.transferRequest)return;
+  const linked=props.session?.board.follows.find(f=>f.id===props.transferRequest?.followId);
+  if(linked)checkFollow(linked);
+  else void transfer(props.transferRequest);
   emit("received");
 }
 watch(()=>props.transferRequest,receive,{flush:"post"});
 onMounted(async ()=>{
   window.speechSynthesis?.getVoices();
   interval=window.setInterval(tick,1000);
-  await reset(demo.value);
+  await load();
   receive();
 });
 onUnmounted(()=>{generation++;clearInterval(interval);});
@@ -190,7 +186,10 @@ async function save(kind:string){
         }
         f.total+=selected.value.length;
         for(const a of alerts.value)if(selected.value.includes(a.id))a.followId=f.id;
-        (logs.value[f.id]??=[]).push("已转交 "+f.owner+" · "+selected.value.length+" 条记录");
+        const log=logs.value[f.id]??=[];
+        log.push("已转交 "+f.owner+" · "+selected.value.length+" 条记录");
+        if(!append.value&&helpers.value.length)log.push("协办 · "+helpers.value.map(roster).join("、"));
+        if(!append.value&&copies.value.length)log.push("抄送 · "+copies.value.map(roster).join("、"));
       }else await realWrite("/leader/transfer","POST",{alerts:selected.value,owner:owner.value,helpers:helpers.value,copies:copies.value,deadline:due,advice:advice.value,append:append.value||null});
     }else if(kind==="计划" || kind==="时限"){
       const r=row.value!,s=schedule.value;
@@ -199,7 +198,9 @@ async function save(kind:string){
       if(demo.value){
         const dates=[s.startOn,s.finishOn,s.stockOn].filter(Boolean);
         if(dates.some((d,i)=>i>0 && d<dates[i-1]))throw new Error("请核对计划日期顺序");
-        Object.assign(r,patch);
+        if(kind==="时限"){
+          for(const item of board.value.rows)if(item.productName===r.productName&&item.nodeKey===r.nodeKey)Object.assign(item,patch);
+        }else Object.assign(r,patch);
       }
       else await realWrite("/leader/schedule/"+r.id,"POST",{nodeKey:r.nodeKey,...patch});
     }else if(kind==="电话" || kind==="确认" || kind==="备注" || kind==="结束"){
@@ -207,8 +208,7 @@ async function save(kind:string){
       const action=kind==="结束"?"DONE":kind==="确认"?"ACK":"NOTE";
       const content=(kind==="电话"?"已电话联系。":"")+note.value;
       if(demo.value){
-        if(action!=="NOTE")a.status=action;
-        (logs.value[a.id]??=[]).push(kind+" · "+content);
+        demoAction(props.session!.alerts.find(item=>item.id===a.id)!,action,content);
       }else await realWrite("/leader/alerts/"+a.id+"/actions","POST",{action,version:a.version,note:content});
     }else{
       const f=follow.value!;
@@ -217,7 +217,7 @@ async function save(kind:string){
       if(kind==="要求补充")f.state="OPEN";
       if(kind==="确认结束"){
         f.state="DONE";
-        for(const a of board.value.alerts)if(a.followId===f.id)a.status="DONE";
+        for(const a of props.session!.alerts)if(a.followId===f.id)demoAction(a,"DONE",note.value||"领导确认结束");
       }
     }
     message.value=kind==="电话"?"电话联系已记录，未生成待办":kind==="转交"?"已转交 · 查看跟进事项":kind+"已完成";
@@ -236,15 +236,16 @@ async function testVoice(){
 <template>
   <main class="wall" :class="{simulation:demo}" aria-label="领导经营总览">
     <div class="wall-bar">
-      <span :class="demo||error?'gold':'teal'">●　{{demo?'模拟演示 · 不写入正式数据':error||('实时监控 · '+(last||'读取中'))}}</span>
+      <span :class="demo||error?'gold':'teal'">●　{{demo?'全流程模拟演示 · 不写入正式数据':error||('实时监控 · '+(last||'读取中'))}}</span>
       <span v-if="message" class="teal" role="status">{{message}}</span>
       <span class="wall-grow"></span>
       <span v-if="status" class="gold">{{status}}</span>
       <button @click="open('声音提醒')">{{ !enabled?'声音关闭':mutedUntil?'暂时静音':'声音开启' }}</button>
       <button v-if="demo" @click="testVoice">试听播报</button>
-      <button v-if="!offline" @click="reset(!demo)">{{demo?'退出模拟':'模拟演示'}}</button>
-      <button v-if="demo" @click="reset(true)">重置演示</button>
-      <button @click="emit('analysis')">经营分析 ↗</button>
+      <button v-if="!offline" @click="emit('simulation',!demo)">{{demo?'退出模拟':'模拟演示'}}</button>
+      <button v-if="demo" @click="emit('simulation',true)">重置演示</button>
+      <button v-if="!demo" @click="emit('analysis')">经营分析 ↗</button>
+      <button v-else @click="emit('detail')">批次与录入 · {{session?.demoBatches.length}} 批 ↗</button>
       <b>{{day(now)}}　{{clock(new Date(now).toISOString())}}</b>
     </div>
     <div class="wall-totals">
@@ -378,7 +379,7 @@ async function testVoice(){
             <p>实测 {{day(Date.parse(chosen.measuredAt))}} {{clock(chosen.measuredAt)}}　{{chosen.equipmentSnapshot}} {{chosen.pointTag}}</p>
             <template v-if="mode==='预警详情'">
               <p>车间负责人 · {{board.shops?.find(s=>s.workshop===chosen?.executionSite)?.name||'待指定'}}　岗位负责人 · {{board.rows.find(r=>r.batchNo===chosen?.batchNo)?.owner||'待核对'}}　{{chosen.status==='NEW'?'未确认':'已确认'}}</p>
-              <p v-for="log in logs[chosen.id]" :key="log">{{log}}</p>
+              <p v-for="entry in session?.alerts.find(a=>a.id===chosen?.id)?.actions" :key="entry.seq">{{entry.operator}} · {{entry.note || '已确认'}}</p>
               <template v-if="handle">
                 <textarea v-model.trim="note" placeholder="可填写核实建议或电话联系结果" rows="2"></textarea>
                 <div class="wall-bar">
@@ -411,7 +412,8 @@ async function testVoice(){
           </template>
           <template v-if="mode==='生产事项跟进'&&follow">
             <b>{{follow.owner}} · {{follow.advice}}</b>
-            <p v-for="log in logs[follow.id]" :key="log">{{log}}</p>
+            <p>{{board.alerts.filter(a=>a.followId===follow?.id).map(a=>a.batchNo).join('、')}}</p>
+            <p v-for="(log,i) in logs[follow.id]" :key="i">{{log}}</p>
             <textarea v-model.trim="note" rows="2" placeholder="模拟反馈或填写补充说明"></textarea>
             <div class="wall-bar" v-if="follow.state==='OPEN'"><button @click="save('催办')">催办</button><button class="wall-solid" :disabled="!note" @click="save('模拟反馈')">模拟主办人反馈</button></div>
             <div class="wall-bar" v-else><button :disabled="!note" @click="save('要求补充')">要求补充</button><button class="wall-solid" @click="save('确认结束')">确认结束</button></div>

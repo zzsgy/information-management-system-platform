@@ -6,34 +6,11 @@ import ProductionTrend from "./ProductionTrend.vue";
 import ProductionBatches from "./ProductionBatches.vue";
 
 /** 大屏顶部负责切换视图，此处只展示授权内容。 */
-const props = defineProps<{ history: boolean; embeddedDemo?:boolean }>();
-const emit=defineEmits<{forward:[alert:Alert]}>();
+const props = defineProps<{ history: boolean; session?:DemoSession }>();
+const emit=defineEmits<{forward:[alert:Alert];simulate:[]}>();
 
-/** 指标归属确定的路线版本，同名工序按显示序号和表单区分。 */
-interface Metric {
-  id: string; name: string; unit: string | null; nodeKey: string; executionSite: string;
-  displayNo: string; nodeName: string; formName: string; routeCode: string; productName: string; productVersion: number | null;
-}
-interface Point { id: string; routeCode: string; nodeKey: string; tag: string; deviceCode: string }
-interface Limits { severeLow?: string | null; severeHigh?: string | null; staleMinutes?: number | null; lowLimit: string | null; highLimit: string | null; unit: string | null }
-interface Rule extends Limits {
-  id: string; metricId: string; pointId: string | null; version: number; enabled: boolean; validFrom: string;
-  validUntil: string | null; author: string; tag: string | null; deviceCode: string | null;
-}
-interface Directory { metrics: Metric[]; points: Point[]; rules: Rule[]; canManage: boolean; canHandle: boolean }
-const actions = { ACK: "确认报警", NOTE: "添加备注", DONE: "标记已处理" };
-type Action = keyof typeof actions;
-/** 保留触发时的值和界限，当前值仅用于对照，不覆盖原始证据。 */
-interface Alert extends Limits {
-  severe?: boolean; followId?: string;
-  id: string; readingId: string; direction: "HIGH" | "LOW"; triggerValue: string; triggeredAt: string; status: "NEW" | "ACK" | "DONE";
-  version: number; batchNo: string; productName: string; executionSite: string; nodeName: string; displayNo: string;
-  metricId: string; metricName: string; formName: string; equipmentSnapshot: string | null; pointTag: string | null;
-  corrected: boolean; rev: number; ruleVersion: number; measuredAt: string; currentValue: string; currentRev: number;
-}
-interface Detail extends Alert {
-  actions: { seq: number; action: Action; note: string; actedAt: string; operator: string }[];
-}
+import { actions, type Action, type Directory, type Limits, type Detail, type Alert } from "./productionLeader";
+import type { DemoSession } from "./productionWallDemo";
 const tabs = ["待处理", "来源已更正", "已处理", "阈值规则", "历史趋势"] as const;
 type Tab = typeof tabs[number];
 const tab = ref<Tab>("待处理");
@@ -41,7 +18,7 @@ const directory = ref<Directory>(), pending = ref<Alert[]>([]), handled = ref<Al
 const detail = ref<Detail>(), note = ref(""), selected = ref("");
 const demo = defineModel<boolean>("demo", { required: true });
 /** 只改本次演示的副本。页签内切换保留操作，离开演示时随组件销毁。 */
-const demoAlerts = ref<Detail[]>([]);
+const demoAlerts = ref<Detail[]>(props.session?.alerts ?? []);
 const openAlerts = computed(() => demo.value ? demoAlerts.value.filter(a => a.status !== "DONE") : pending.value);
 const doneAlerts = computed(() => demo.value ? demoAlerts.value.filter(a => a.status === "DONE") : handled.value);
 const live = computed(() => openAlerts.value.filter(item => !item.corrected));
@@ -49,7 +26,7 @@ const corrected = computed(() => openAlerts.value.filter(item => item.corrected)
 const list = computed(() => tab.value === "待处理" ? live.value : tab.value === "来源已更正" ? corrected.value : doneAlerts.value);
 const monitor = computed(() => ["待处理", "来源已更正", "已处理"].includes(tab.value));
 /** 样例详情、规则和趋势始终来自同一组离线数据。 */
-const preview = shallowRef<typeof import("./productionAlertDemo")>();
+const preview = shallowRef<Pick<DemoSession,"directory"|"trends"> | typeof import("./productionAlertDemo") | undefined>(props.session);
 const historyRefresh = ref(0);
 const error = ref(""), success = ref(""), denied = ref(false), busy = ref(false);
 const last = ref(""), offline = ref(false);
@@ -131,9 +108,10 @@ onMounted(async () => {
   if (demo.value) {
     if (props.history) return;
     try {
-      preview.value = await import("./productionAlertDemo");
+      if(!props.session)preview.value = await import("./productionAlertDemo");
       await loadDirectory();
-      await resetDemo();
+      if(props.session)await changeTab("待处理");
+      else await resetDemo();
     } catch {
       error.value = "模拟数据加载失败，请退出演示后重试。";
     }
@@ -194,19 +172,23 @@ async function changeTab(t: Tab, target?: Alert) {
 }
 async function resetDemo() {
   // 动态导入的模块会被缓存，不能直接修改其中的处理流水。
-  demoAlerts.value = structuredClone(preview.value!.alerts);
+  demoAlerts.value = structuredClone((await import("./productionAlertDemo")).alerts);
   await changeTab("待处理");
 }
 async function saveRule(enabled: boolean) {
   busy.value = true;
   success.value = error.value = "";
   try {
-    await write("/leader/rules", "POST", {
+    const input = {
       metricId: metricId.value, pointId: point.value || null, version: current.value?.version || 0, enabled,
       severeLow: enabled ? severeLow.value : current.value?.severeLow, severeHigh: enabled ? severeHigh.value : current.value?.severeHigh,
       staleMinutes: enabled ? (stale.value === "" ? null : Number(stale.value)) : current.value?.staleMinutes,
-      lowLimit: enabled ? low.value : current.value?.lowLimit, highLimit: enabled ? high.value : current.value?.highLimit,
-    });
+      lowLimit: enabled ? low.value : current.value!.lowLimit, highLimit: enabled ? high.value : current.value!.highLimit,
+    };
+    if(props.session){
+      const { changeDemoRule }=await import("./productionWallDemo");
+      changeDemoRule(props.session.directory,input);
+    }else if(!demo.value)await write("/leader/rules","POST",input);
     await loadDirectory();
     success.value = enabled ? "规则已生效" : "规则已停用";
   } catch (e) { failure(e); }
@@ -215,10 +197,8 @@ async function saveRule(enabled: boolean) {
 async function handle(action: Action) {
   const item = detail.value!;
   if (demo.value) {
-    item.actions.unshift({
-      seq: item.version++, action, note: note.value, operator: "演示用户", actedAt: new Date().toISOString(),
-    });
-    if (action !== "NOTE") item.status = action;
+    const {demoAction}=await import("./productionWallDemo");
+    demoAction(item,action,note.value);
     note.value = "";
     if (action === "DONE") await selectAlert(list.value[0]?.id || "");
     success.value = item.batchNo + " · " + item.metricName + " · " +
@@ -249,22 +229,24 @@ async function handle(action: Action) {
       <div class="sync">
         <template v-if="demo">
           <span class="sample">模拟数据 · 退出后清空操作</span>
-          <button type="button" v-if="directory" @click="resetDemo">重置模拟数据</button>
+          <button type="button" v-if="directory && !session" @click="resetDemo">重置模拟数据</button>
         </template>
         <template v-else>
           <span :class="{lost: offline}">{{ offline ? '刷新中断 · 正在重试' : last ? '每 5 秒刷新' : '正在连接' }}</span>
           {{ last ? '最近更新 ' + last : '' }}
           <button type="button" :disabled="busy" @click="refresh">立即刷新</button>
         </template>
-        <button v-if="!embeddedDemo && (directory || demo)" type="button" class="demo-toggle" :aria-pressed="demo" :disabled="busy" @click="demo = !demo">
-          {{ demo ? "退出模拟演示" : "查看模拟数据" }}
+        <button v-if="!session && !demo" class="demo-toggle" @click="emit('simulate')">查看模拟数据</button>
+        <button v-if="!session && (directory || demo)" type="button" class="demo-toggle" :aria-pressed="demo" :disabled="busy" @click="demo = !demo">
+          {{ demo ? "退出模拟演示" : "专项示例" }}
         </button>
       </div>
     </div>
     <p v-if="denied" role="alert">请核对登录状态、领导查看权限和负责的车间范围。</p>
-    <ProductionBatches v-else-if="history" :key="String(demo)" :demo="demo" :refresh-key="historyRefresh" @denied="expire">
-      <button v-if="!embeddedDemo" class="demo-toggle" :aria-pressed="demo" @click="demo = !demo">
-        {{ demo ? "退出模拟演示" : "查看模拟数据" }}
+    <ProductionBatches v-else-if="history" :key="String(demo)" :demo="demo" :session="session" :refresh-key="historyRefresh" @denied="expire">
+      <button v-if="!session && !demo" class="demo-toggle" @click="emit('simulate')">查看模拟数据</button>
+      <button v-if="!session" class="demo-toggle" :aria-pressed="demo" @click="demo = !demo">
+        {{ demo ? "退出模拟演示" : "专项示例" }}
       </button>
       <button v-if="!demo" @click="refresh">立即刷新</button>
     </ProductionBatches>
@@ -313,10 +295,11 @@ async function handle(action: Action) {
               <fieldset v-if="directory.canHandle && detail.status !== 'DONE'" :disabled="busy">
                 <label>处理备注<textarea v-model.trim="note" rows="2" maxlength="1200" placeholder="填写核实情况或处理说明"></textarea></label>
                 <div class="controls">
-                  <button v-if="!demo&&!detail.corrected&&!detail.followId" @click="emit('forward',detail)">转交跟进</button>
+                  <button v-if="(!demo||session)&&!detail.corrected&&!detail.followId" @click="emit('forward',detail)">转交跟进</button>
                   <button v-if="detail.status === 'NEW'" @click="handle('ACK')">确认报警</button>
                   <button :disabled="!note" @click="handle('NOTE')">添加备注</button>
-                  <a v-if="detail.followId" :href="'#/production?follow='+detail.followId">查看跟进</a><button v-else class="primary-action" @click="handle('DONE')">标记已处理</button>
+                  <button v-if="session && detail.followId" @click="emit('forward',detail)">查看跟进</button>
+                  <a v-else-if="detail.followId" :href="'#/production?follow='+detail.followId">查看跟进</a><button v-else class="primary-action" @click="handle('DONE')">标记已处理</button>
                 </div>
               </fieldset>
             </div>
@@ -346,7 +329,7 @@ async function handle(action: Action) {
             </select></label>
           </fieldset>
           <ProductionTrend v-if="tab === '历史趋势' && metricId" :metric-id="metricId" :key="metricId"
-            :preview-samples="preview?.trends[metricId]" :preview-reading="previewReading" @denied="expire" />
+            :preview-samples="demo ? preview?.trends[metricId] ?? [] : undefined" :preview-reading="previewReading" @denied="expire" />
           <template v-else-if="metric">
             <h3>{{ metric.name }} · {{ current ? (current.enabled ? '生效中' : '已停用') + ' · V' + current.version : '未配置' }}</h3>
             <p class="hint">优先使用已启用的位号规则，其余按通用规则判定。等于界限视为正常。更改只影响后续新记录。</p>

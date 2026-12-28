@@ -32,6 +32,8 @@ import {
 } from "./productionBoardView";
 
 /** 仅在打开授权视图时加载，普通生产大屏不请求领导接口。 */
+import type { DemoSession } from "./productionWallDemo";
+const DemoLedger = defineAsyncComponent(() => import("./ProductionDemoLedger.vue"));
 const ProductionWall = defineAsyncComponent(() => import("./ProductionWall.vue"));
 const ProductionLeader = defineAsyncComponent(() => import("./ProductionLeader.vue"));
 const props = defineProps<{
@@ -84,9 +86,24 @@ function openWall(){
   view.value="wall";
 }
 // 由总览进入模拟的历史和预警时沿用同一演示来源，避免转到正式办理。
-const wallDemo=ref(!!props.offline);
+const session = ref<DemoSession>();
+const revision = ref(0);
 const monitoringDemo = ref(false);
-watch(view, () => { monitoringDemo.value = wallDemo.value; activity(); });
+async function simulate(enabled:boolean) {
+  stopTour();
+  if(enabled) {
+    const { demoSession } = await import("./productionWallDemo");
+    revision.value++;
+    session.value=demoSession();
+    wallLoaded.value=true;
+  } else {
+    session.value=undefined;
+    void refresh(true);
+  }
+  transferRequest.value=undefined;
+  monitoringDemo.value=enabled;
+}
+watch(view, () => { monitoringDemo.value = !!session.value; activity(); });
 const detail = computed(() => view.value === "detail");
 const monitoring = computed(() => wall.value || (canMonitor.value && (view.value === "history" || view.value === "alerts")));
 const shop = ref(""),
@@ -392,7 +409,7 @@ function toggleTour() {
 }
 /** 离线演示也经过同一个视图刷新入口。统计失败不能将趋势和入库量误报为零。 */
 async function refresh(manual = false) {
-  if (busy.value || (!manual && document.hidden)) return;
+  if (session.value || props.offline || busy.value || (!manual && document.hidden)) return;
   const request = new AbortController();
   pending = request;
   busy.value = true;
@@ -513,7 +530,8 @@ onMounted(() => {
   } catch {
     /* 禁用本地存储时使用深色 */
   }
-  void refresh(true);
+  if(props.offline)void simulate(true);
+  else void refresh(true);
   clock = setInterval(() => {
     now.value = Date.now();
   }, 30000);
@@ -535,14 +553,14 @@ onUnmounted(() => {
   <section
     ref="screen"
     class="production-board"
-    :class="{ day: !dark, details: detail, monitoring }"
+    :class="{ day: !dark, details: detail && !session, monitoring: monitoring || !!session }"
     @click="stopTour();activity()" @keydown="activity" @pointermove="activity"
   >
     <header class="heading">
       <div class="brand">
         <img :src="dark ? brandWhite : brand" alt="BIO-LINK 百林科" />
         <h1>生产经营总览</h1>
-        <span class="demo" v-if="!monitoring && (samples || simulated || previewData)"
+        <span class="demo" v-if="!session && !monitoring && (samples || simulated || previewData)"
           >{{ previewData ? "离线演示" : "含试用" }} {{ samples }} 批<template v-if="previewData"> · {{ simulated }} 条模拟报警</template></span
         >
       </div>
@@ -555,6 +573,12 @@ onUnmounted(() => {
         </template>
       </nav>
       <div class="tools">
+        <template v-if="session && !wall">
+          <span class="demo">全流程演示</span>
+          <button class="tour" @click="simulate(true)">重置演示</button>
+          <button v-if="!offline" class="tour" @click="simulate(false)">退出模拟</button>
+        </template>
+        <button v-else-if="canMonitor && !monitoring" class="tour" @click="simulate(true)">全流程演示</button>
         <button v-if="canMonitor && !monitoring && !detail" class="tour" @click="openWall">领导总览</button>
         <button
           v-if="previewData"
@@ -567,7 +591,7 @@ onUnmounted(() => {
           <Icon name="step" />模拟流转
         </button>
         <button
-          v-else-if="!monitoring"
+          v-else-if="!monitoring && !session"
           :title="
             lastRead
               ? '上次成功读取 ' + stamp(lastRead) + '，点击立即刷新'
@@ -588,7 +612,7 @@ onUnmounted(() => {
                   : "刷新"
           }}
         </button>
-        <button v-if="!monitoring" class="tour" :aria-pressed="touring" @click.stop="toggleTour">
+        <button v-if="!monitoring && !session" class="tour" :aria-pressed="touring" @click.stop="toggleTour">
           <Icon :name="touring ? 'pause' : 'flow'" />{{
             touring ? "暂停巡览" : "自动巡览"
           }}
@@ -620,7 +644,7 @@ onUnmounted(() => {
       </div>
     </header>
     <div
-      v-if="actionMessage || (!monitoring && (error || (data && !insights)))"
+      v-if="!session && (actionMessage || (!monitoring && (error || (data && !insights))))"
       class="board-error"
       role="alert"
     >
@@ -636,9 +660,10 @@ onUnmounted(() => {
         <button @click="actionMessage = ''">关闭</button></span
       >
     </div>
-    <ProductionWall v-if="wallLoaded && canMonitor" v-show="wall" :offline="offline" :transfer-request="transferRequest" @received="transferRequest=undefined"
-      @simulation="wallDemo=$event" @analysis="switchDetail(false)" @detail="switchDetail(true)" @alerts="view='alerts'" @history="view='history'" />
-    <ProductionLeader v-if="monitoring && !wall" :key="view + monitoringDemo" v-model:demo="monitoringDemo" :embedded-demo="wallDemo" @forward="forward" :history="view === 'history'" />
+    <ProductionWall v-if="wallLoaded && canMonitor && (!offline || session)" :key="session ? revision : 0" :session="session" v-show="wall" :offline="offline" :transfer-request="transferRequest" @received="transferRequest=undefined"
+      @simulation="simulate" @analysis="switchDetail(!!session)" @detail="switchDetail(true)" @alerts="view='alerts'" @history="view='history'" />
+    <ProductionLeader v-if="monitoring && !wall" :key="view + monitoringDemo + (session ? revision : 0)" v-model:demo="monitoringDemo" :session="session" @simulate="simulate(true)" @forward="forward" :history="view === 'history'" />
+    <DemoLedger v-else-if="session && !wall" :key="revision" :session="session" @alerts="view='alerts'" @wall="openWall" />
     <template v-else-if="data && !wall">
       <div class="metrics panel">
         <button
@@ -935,7 +960,7 @@ onUnmounted(() => {
       </div>
     </template>
     <p v-else-if="!wall && !error" role="status">正在读取生产批次…</p>
-    <dialog
+    <dialog v-if="!session"
       ref="modal"
       aria-labelledby="record-title"
       @click="$event.target === modal && modal?.close()"
