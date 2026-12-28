@@ -1,18 +1,19 @@
 <script setup lang="ts">
+import ConfirmedDateField from "../components/ConfirmedDateField.vue";
 import { ref, computed, onMounted, onUnmounted, watch } from "vue";
 import ExpenseDesk from "./ExpenseDesk.vue";
 import ExpenseForm from "./ExpenseForm.vue";
 import VehicleTeam from "./VehicleTeam.vue";
 import VehicleTripForm from "./VehicleTripForm.vue";
 import VehicleFleet from "./VehicleFleet.vue";
+import VehicleExport from "./VehicleExport.vue";
 import VehicleRecord from "./VehicleRecord.vue";
-import { api, can, type Page } from "./api";
+import { api, can } from "./api";
 import OfficeList from "./OfficeList.vue";
 import OfficeDialog from "./OfficeDialog.vue";
 import { saveOffice, type OfficeListRef } from "./office";
 import {
   actions,
-  withVisibleRoutes,
   carStates,
   stages,
   titles,
@@ -30,6 +31,17 @@ interface Vehicle {
   model: string;
   seats: number;
   state: keyof typeof carStates;
+  /** 保险周期与保养计划由车辆主管维护，历史关联保养支出。 */
+  insuranceFrom?: string;
+  insuranceTo?: string;
+  nextService?: string;
+  services?: {
+    id: string;
+    occurredOn: string;
+    note: string;
+    odometer?: number;
+    nextService?: string;
+  }[];
   version: number;
 }
 const manager = computed(() => can("PLATFORM.VEHICLE_MANAGE"));
@@ -39,13 +51,17 @@ const supervisor = computed(() => team.value.duties.includes("SUPERVISOR"));
 const direct = computed(
   () => supervisor.value || team.value.duties.includes("ADMIN"),
 );
+/** 车辆主管可登记本模块费用，不据此开放行政费用或流程人员设置。 */
+const costsAllowed = computed(() => manager.value || supervisor.value);
+const exported = ref<{ row?: Trip }>();
+const servicePlate = ref<string>();
 const page = ref("trips");
 const sections = computed(() => [
   { code: "trips", name: "用车调度" },
   { code: "pending", name: "待我办理" },
   { code: "vehicles", name: "车辆台账" },
   { code: "travel", name: "出行记录" },
-  ...(manager.value ? [{ code: "costs", name: "费用与保养" }] : []),
+  ...(costsAllowed.value ? [{ code: "costs", name: "费用与保养" }] : []),
 ]);
 /** 站内消息与工作台直接定位本单，不能通过链接扩大列表权限。 */
 const focusId =
@@ -53,6 +69,13 @@ const focusId =
 const ledger = computed(() => page.value === "vehicles");
 const list = ref<OfficeListRef>();
 const expense = ref<Trip>();
+/** 任职刷新后，及时关闭已无权使用的费用入口。 */
+watch(costsAllowed, (allowed) => {
+  if (allowed) return;
+  expense.value = undefined;
+  servicePlate.value = undefined;
+  if (page.value === "costs") page.value = "trips";
+});
 const fleet = ref<CarChoice[]>([]),
   fleetError = ref("");
 /** 逾期卡片置顶，台账行和行程同步使用最新状态。 */
@@ -64,32 +87,10 @@ const overduePlates = computed(
 );
 /** 逾期未归、未按时发车依次置顶。 */
 function urgency(v: CarChoice) {
-  return v.status === "OVERDUE" ? 2 : v.status === "BUSY" ? 1 : 0;
+  return v.status === "OVERDUE" ? 2 : v.status === "LATE_START" ? 1 : 0;
 }
 let ticker: number,
   revision = 0;
-/** 车辆状态接口不含人员资料。仅从当前员工有权查看的在途单据中补齐派车信息。 */
-async function attachRoutes(cars: CarChoice[], token: number) {
-  if (
-    !cars.some((v) =>
-      ["BUSY", "OUT", "OVERDUE", "BOOKED", "REVIEW"].includes(v.status),
-    )
-  )
-    return;
-  const routes: Trip[] = [];
-  // 只读取已派出的在途单，不遍历历史记录，离开调度页后停止翻页。
-  for (let n = 1; ; n++) {
-    const result = await api<Page<Trip>>(
-      "/office/trips?filter=DISPATCHED&page=" + n,
-      {},
-      false,
-    );
-    if (token !== revision || page.value !== "trips") return;
-    routes.push(...result.items);
-    if (!result.hasNext || !result.items.length) break;
-  }
-  fleet.value = withVisibleRoutes(cars, routes);
-}
 /** 每分钟刷新车辆状态及可用岗位，不重置已打开的表单。 */
 async function refreshCars() {
   const token = ++revision;
@@ -102,21 +103,11 @@ async function refreshCars() {
       fleet.value = data.sort((a, b) => urgency(b) - urgency(a));
       team.value = roles;
       fleetError.value = "";
-      if (page.value === "trips" && !focusId) {
-        try {
-          await attachRoutes(fleet.value, token);
-        } catch {
-          /* 详情不可用时保留本次最新车况，不沿用上次人员资料。 */
-        }
-      }
     }
   } catch (e) {
     if (token === revision) fleetError.value = (e as Error).message;
   }
 }
-watch(page, (value) => {
-  if (value === "trips") void refreshCars();
-});
 onMounted(() => {
   void refreshCars();
   ticker = window.setInterval(() => {
@@ -143,13 +134,33 @@ function edit(item?: Vehicle) {
       };
 }
 function saveCar() {
-  const { plate, model, seats, state, id, version } = car.value!;
+  const {
+    plate,
+    model,
+    seats,
+    state,
+    id,
+    version,
+    insuranceFrom,
+    insuranceTo,
+    nextService,
+  } = car.value!;
+  const care = supervisor.value
+    ? {
+        insuranceFrom: insuranceFrom || null,
+        insuranceTo: insuranceTo || null,
+        nextService: nextService || null,
+      }
+    : undefined;
+  if (!manager.value)
+    return saveOffice("/office/vehicles/" + id + "/care", { version, ...care });
   return saveOffice("/office/vehicles/" + id, {
     plate,
     model,
     seats,
     state,
     version,
+    ...care,
   });
 }
 /** 新建用车或台账回到第一页，处理后保留查询条件。 */
@@ -165,7 +176,10 @@ function saved() {
 </script>
 
 <template>
-  <ExpenseDesk v-if="page === 'costs' && manager" vehicle
+  <ExpenseDesk
+    v-if="page === 'costs' && costsAllowed"
+    vehicle
+    :supervisor="supervisor"
     ><div class="office-tabs travel-tabs">
       <button
         v-for="tab in sections"
@@ -204,6 +218,13 @@ function saved() {
       >
         刷新
       </button>
+      <button
+        v-if="!focusId && (page === 'trips' || page === 'travel')"
+        class="secondary"
+        @click="exported = {}"
+      >
+        批量导出
+      </button>
       <template v-if="!focusId && page === 'trips'">
         <button
           v-if="manager"
@@ -239,22 +260,57 @@ function saved() {
       <VehicleFleet v-if="page === 'trips'" :cars="fleet" :error="fleetError" />
     </template>
     <template #default="{ row }">
-      <template v-if="'model' in row">
-        <div class="office-main">
-          <div class="office-heading">
-            <strong>{{ row.plate }}</strong
-            ><span class="office-meta"
-              >{{ row.model }} · {{ row.seats }} 座</span
-            >
-            <span v-if="row.state !== 'ACTIVE'" class="office-tag quiet">{{
-              carStates[row.state]
-            }}</span>
-          </div>
+      <section class="ledger" v-if="'model' in row">
+        <div class="office-heading">
+          <strong>{{ row.plate }}</strong
+          ><span class="office-meta">{{ row.model }} · {{ row.seats }} 座</span>
+          <span v-if="row.state !== 'ACTIVE'" class="office-tag quiet">{{
+            carStates[row.state]
+          }}</span>
         </div>
-        <button v-if="manager" class="secondary" @click="edit(row)">
-          编辑车辆
-        </button>
-      </template>
+        <div class="schedule">
+          <small>保险有效期</small
+          ><span>{{
+            row.insuranceFrom
+              ? row.insuranceFrom + " 至 " + row.insuranceTo
+              : "未登记"
+          }}</span>
+        </div>
+        <div class="schedule">
+          <small>下次保养</small><span>{{ row.nextService || "未登记" }}</span>
+        </div>
+        <div class="office-actions">
+          <button
+            v-if="supervisor"
+            class="secondary"
+            @click="servicePlate = row.plate"
+          >
+            登记保养
+          </button>
+          <button
+            v-if="manager || supervisor"
+            class="secondary"
+            @click="edit(row)"
+          >
+            {{ manager ? "编辑车辆" : "维护档案" }}
+          </button>
+        </div>
+        <details v-if="row.services?.length">
+          <summary>
+            保养记录 · {{ row.services.length }} 次　最近
+            {{ row.services[0].occurredOn }}
+          </summary>
+          <div v-for="entry in row.services" :key="entry.id" class="service">
+            <b>{{ entry.occurredOn }}</b
+            ><span>{{ entry.note || "保养" }}</span
+            ><span v-if="entry.odometer != null">{{ entry.odometer }} 公里</span
+            ><span v-if="entry.nextService"
+              >下次保养 {{ entry.nextService }}</span
+            >
+          </div>
+        </details>
+        <small v-else-if="row.services">暂无保养记录</small>
+      </section>
       <VehicleRecord
         v-else
         :row="row"
@@ -295,15 +351,21 @@ function saved() {
           </button>
         </template>
         <button
-          v-if="manager && row.departedAt"
+          v-if="costsAllowed && row.departedAt"
           class="secondary"
           @click="expense = row"
         >
           登记费用
         </button>
+        <button class="secondary" @click="exported = { row }">导出表单</button>
       </VehicleRecord>
     </template>
   </OfficeList>
+  <VehicleExport
+    v-if="exported"
+    :row="exported.row"
+    @close="exported = undefined"
+  />
   <VehicleTripForm
     v-if="form"
     v-bind="form"
@@ -318,24 +380,29 @@ function saved() {
     @saved="saved"
   />
   <ExpenseForm
-    v-if="expense"
+    v-if="expense || servicePlate"
+    :service-plate="servicePlate"
     vehicle
     :trip="expense"
-    @close="expense = undefined"
+    @close="
+      expense = undefined;
+      servicePlate = undefined;
+    "
     @saved="
       expense = undefined;
+      servicePlate = undefined;
       list?.refresh();
     "
   />
   <OfficeDialog
     v-if="car"
-    :title="car.version ? '编辑车辆' : '登记车辆'"
+    :title="!manager ? '维护车辆档案' : car.version ? '编辑车辆' : '登记车辆'"
     :action="car.version ? '保存修改' : '登记车辆'"
     :save="saveCar"
     @close="car = undefined"
     @saved="saved"
   >
-    <div class="flow-dialog-fields">
+    <div v-if="manager" class="flow-dialog-fields">
       <label
         >车牌号<input
           v-model.trim="car.plate"
@@ -362,11 +429,84 @@ function saved() {
         </select></label
       >
     </div>
+    <strong v-else>{{ car.plate }} · {{ car.model }}</strong>
+    <template v-if="supervisor">
+      <strong>保险与保养</strong>
+      <div class="flow-dialog-fields">
+        <label
+          >保险开始日期<ConfirmedDateField
+            time-zone="Asia/Shanghai"
+            v-model="car.insuranceFrom"
+            type="date"
+            :required="!!car.insuranceTo"
+            :max="car.insuranceTo || undefined"
+        /></label>
+        <label
+          >保险结束日期<ConfirmedDateField
+            time-zone="Asia/Shanghai"
+            v-model="car.insuranceTo"
+            type="date"
+            :required="!!car.insuranceFrom"
+            :min="car.insuranceFrom || undefined"
+        /></label>
+        <label
+          >下次保养日期<ConfirmedDateField
+            time-zone="Asia/Shanghai"
+            v-model="car.nextService"
+            type="date"
+        /></label>
+      </div>
+    </template>
   </OfficeDialog>
 </template>
 <style scoped>
 .travel-tabs {
   flex-wrap: wrap;
   gap: 0 20px;
+}
+.ledger {
+  width: 100%;
+  display: grid;
+  grid-template-columns: 1.1fr 1fr 0.7fr auto;
+  align-items: center;
+  gap: 12px 20px;
+  font-size: 14px;
+}
+.ledger small {
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+.ledger details {
+  grid-column: 1/-1;
+  font-size: 13px;
+}
+.ledger summary {
+  width: fit-content;
+  cursor: pointer;
+  color: var(--brand);
+  padding-block: 4px;
+}
+.schedule {
+  display: grid;
+  gap: 6px;
+}
+.service {
+  display: flex;
+  gap: 8px 24px;
+  padding: 10px;
+  background: var(--surface-muted);
+  border-bottom: 1px solid var(--line);
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
+}
+@container (max-width:1000px) {
+  .ledger {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+@container (max-width:600px) {
+  .ledger {
+    grid-template-columns: 1fr;
+  }
 }
 </style>

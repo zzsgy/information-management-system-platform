@@ -3,11 +3,14 @@ import { computed, nextTick, ref } from "vue";
 import { vehicleItems, money } from "./expenses";
 import { chargeTotal, type TripCharge } from "./vehicleCosts";
 
-/** 司机收车可不登记费用，按需增减明细行。 */
+/** 收车允许零笔费用，专用费用表至少保留一行。 */
+defineProps<{ standalone?: boolean }>();
 const costs = defineModel<TripCharge[]>({ required: true });
 const body = ref<HTMLTableSectionElement>();
-/** 金额逐行换算成分后汇总，输入无效时提示核对。 */
-const total = computed(() => chargeTotal(costs.value));
+/** 新行还没填写时先计零，提交仍要求逐行填写实际金额。 */
+const total = computed(() =>
+  chargeTotal(costs.value.map(({ amount }) => ({ amount: amount || "0" }))),
+);
 /** 新增后把焦点留在新行，长清单不需要滚回顶部。 */
 async function add() {
   costs.value.push({ item: "加油", amount: "", note: "" });
@@ -19,9 +22,13 @@ async function add() {
 }
 </script>
 <template>
-  <section class="trip-charges" aria-label="随车费用">
+  <section
+    class="trip-charges"
+    :aria-label="standalone ? '费用明细' : '随车费用'"
+  >
     <header>
-      <strong>随车费用</strong><span>{{ costs.length }} 笔</span>
+      <strong>{{ standalone ? "费用明细" : "随车费用" }}</strong
+      ><span>{{ costs.length }} 笔</span>
     </header>
     <table v-if="costs.length">
       <colgroup>
@@ -71,10 +78,16 @@ async function add() {
                 type="button"
                 class="text-button"
                 :aria-label="'删除第' + (index + 1) + '笔费用'"
+                :disabled="standalone && costs.length === 1"
                 @click="costs.splice(index, 1)"
               >
                 删除
               </button>
+            </td>
+          </tr>
+          <tr v-if="standalone && line.item === '保养'">
+            <td colspan="4">
+              <slot name="maintenance" :line="line" :index="index" />
             </td>
           </tr>
         </template>

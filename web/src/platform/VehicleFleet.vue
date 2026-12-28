@@ -10,8 +10,9 @@ const available = computed(
 );
 const alerts = computed(
   () =>
-    props.cars.filter((v) => v.status === "OVERDUE" || v.status === "BUSY")
-      .length,
+    props.cars.filter(
+      (v) => v.status === "OVERDUE" || v.status === "LATE_START",
+    ).length,
 );
 </script>
 <template>
@@ -118,7 +119,8 @@ const alerts = computed(
   --tone: #19784e;
   background: color-mix(in srgb, #33c878 13%, var(--surface));
 }
-.BOOKED {
+.BOOKED,
+.BUSY {
   --tone: #2562b6;
 }
 .OUT {
@@ -127,7 +129,7 @@ const alerts = computed(
 .REVIEW {
   --tone: #13727b;
 }
-.BUSY {
+.LATE_START {
   --tone: #a55208;
   background: color-mix(in srgb, #ffa927 21%, var(--surface));
 }

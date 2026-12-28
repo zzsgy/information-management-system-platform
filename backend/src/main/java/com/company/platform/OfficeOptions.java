@@ -38,21 +38,22 @@ public class OfficeOptions {
                 ApiController.requestId(request));
     }
 
-    /** 车辆使用者只看状态，无任何行程个人信息。获权调度人员指定待派申请时核对时段和座位。 */
+    /** 车辆使用者查看车况，行程摘要只对该单有权者可见。获权调度人员指定待派申请时核对时段和座位。 */
     @GetMapping("/fleet")
     public Object fleet(@RequestParam(required=false) UUID trip,HttpServletRequest request) {
         Actor actor=OfficeWorkController.actor(request);
-        OfficeArea.VEHICLE.access(actor);
+        boolean manage=OfficeArea.VEHICLE.access(actor);
         // 无派车职责只可查看状态，不提供车表读数或他人的计划冲突信息。
-        boolean dispatch=db.count("SELECT count(*) FROM portal.vehicle_staff WHERE user_id=? AND duty IN ('ADMIN','SUPERVISOR','DISPATCHER')",actor.userId())>0;
+        boolean dispatch=db.count("SELECT count(*) FROM portal.vehicle_staff WHERE user_id=? AND duty IN ('ADMIN','SUPERVISOR')",actor.userId())>0;
         if(trip!=null && db.count("SELECT count(*) FROM portal.trip_handler WHERE id=? AND stage='DISPATCH' AND user_id=?",trip,actor.userId())==0)
             throw ApiFault.denied();
         if(trip!=null) db.required("SELECT id FROM portal.office_trip WHERE id=? AND state='PENDING'",trip);
         var rows=db.rows("""
             SELECT v.plate,v.model,v.seats,CASE WHEN ? THEN m.km END AS "previousKm",
+              visible.rider,visible.destination,visible.ends_at AS "endsAt",
               CASE WHEN v.state<>'ACTIVE' THEN v.state
                    WHEN busy.overdue THEN 'OVERDUE' WHEN busy.review THEN 'REVIEW' WHEN busy.driving THEN 'OUT'
-                   WHEN busy.occupied THEN 'BUSY' WHEN busy.reserved THEN 'BOOKED' ELSE 'ACTIVE' END AS status,
+                   WHEN busy.occupied THEN 'LATE_START' WHEN busy.reserved THEN 'BOOKED' ELSE 'ACTIVE' END AS status,
               CASE WHEN plan.id IS NULL THEN NULL WHEN v.state<>'ACTIVE' THEN '不可调度'
                    WHEN plan.ends_at<=now() THEN '申请已过期'
                    WHEN plan.passengers>=v.seats THEN '座位不足'
@@ -66,8 +67,16 @@ public class OfficeOptions {
                      bool_or(t.starts_at<=now()) AS occupied,bool_or(t.starts_at>now()) AS reserved,
                      bool_or(t.ends_at<=now() OR (least(t.starts_at,t.departed_at)<plan.ends_at AND t.ends_at>plan.starts_at)) AS conflict
               FROM portal.office_trip t WHERE t.vehicle_id=v.id AND t.state='DISPATCHED'
-            ) busy ON true ORDER BY v.plate
-            """,dispatch,trip);
+            ) busy ON true
+            -- 先确定这辆车实际展示的行程，再核权。不能用可见的下一笔预约替代不可见的当前行程。
+            CROSS JOIN (SELECT ?::uuid AS viewer,?::boolean AS manager) q
+            LEFT JOIN LATERAL (
+              SELECT coalesce(t.rider,u.name) AS rider,t.destination,t.ends_at
+              FROM (SELECT * FROM portal.office_trip
+                    WHERE vehicle_id=v.id AND state='DISPATCHED'
+                    ORDER BY (departed_at IS NOT NULL) DESC,starts_at,id LIMIT 1) t
+              JOIN iam.user_account u ON u.id=t.applicant_id
+            """+OfficeLists.TRIP_VISIBILITY+") visible ON true ORDER BY v.plate",dispatch,trip,actor.userId(),manage);
         return ApiController.envelope("OK","读取成功",rows,ApiController.requestId(request));
     }
 }

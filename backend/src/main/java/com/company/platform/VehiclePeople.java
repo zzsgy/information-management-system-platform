@@ -23,7 +23,12 @@ public class VehiclePeople {
         this.notices=notices;
     }
 
-    /** 车辆账号只读本人职责；派车岗额外获得驾驶员名单，管理者可查看四项完整配置。 */
+    /** 仅在任、有效的具名车辆主管可以维护车险和保养计划。写操作先锁定岗位配置。 */
+    static boolean supervisor(Sql db,UUID user) {
+        return db.count("SELECT count(*) FROM portal.vehicle_staff WHERE user_id=? AND duty='SUPERVISOR'",user)>0;
+    }
+
+    /** 车辆账号只读本人职责；派车岗额外获得驾驶员名单，管理者可查看三项完整配置。 */
     @GetMapping
     @Transactional(readOnly=true,isolation=org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
     public Object team(HttpServletRequest request) {
@@ -55,7 +60,7 @@ public class VehiclePeople {
         return ApiController.envelope("OK","读取成功",people,ApiController.requestId(request));
     }
 
-    /** 只允许车辆管理员提交版本和四类人员。并发变更拒绝覆盖；需先补任再撤掉未完节点最后一人。 */
+    /** 只允许车辆管理员提交版本和三类人员。并发变更拒绝覆盖；需先补任再撤掉未完节点最后一人。 */
     @PutMapping
     @Transactional
     public Object save(@RequestBody Map<String,Object> body,HttpServletRequest request) {
@@ -70,7 +75,7 @@ public class VehiclePeople {
         db.update("DELETE FROM portal.vehicle_duty");
         for(var p:people){
             Inputs.only(p,"id","duty");
-            String duty=Inputs.choice(p.get("duty"),"ADMIN","SUPERVISOR","DISPATCHER","DRIVER");
+            String duty=Inputs.choice(p.get("duty"),"ADMIN","SUPERVISOR","DRIVER");
             if(db.update("""
                 INSERT INTO portal.vehicle_duty(user_id,duty) SELECT id,? FROM portal.vehicle_person
                 WHERE id=? ON CONFLICT DO NOTHING

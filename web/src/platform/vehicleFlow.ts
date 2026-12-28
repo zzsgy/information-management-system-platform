@@ -1,8 +1,7 @@
-/** 车辆模块内四项职责，与后台的使用、管理任职相互独立。 */
+/** 车辆模块内三项职责，与后台的使用、管理任职相互独立。 */
 export const dutyNames = {
   ADMIN: "行政经理",
   SUPERVISOR: "车辆主管",
-  DISPATCHER: "派车人",
   DRIVER: "司机",
 };
 export type Duty = keyof typeof dutyNames;
@@ -72,8 +71,9 @@ export const statuses = {
   ...carStates,
   OVERDUE: "逾期未归",
   OUT: "已出车",
-  BUSY: "超时未出车",
+  BUSY: "已派车",
   BOOKED: "派出待出行",
+  LATE_START: "超时未出车",
   REVIEW: "待核对收车",
 };
 export interface CarChoice {
@@ -129,42 +129,6 @@ export interface Trip {
   /** 费用按行返回，偏差选择绑定流水编号，重复项目不合并。 */
   costs?: { id: string; item: string; amount: number; note: string }[];
   events: { action: Action; name: string; createdAt: string }[];
-}
-/** 状态取自车队查询。同车多次预约时优先显示实际行驶或待核对的一单，其余按计划时间先后匹配。
- * 看不到当前行程时不拿其他预约替代，车辆状态不依赖客户端推算。 */
-export function withVisibleRoutes(
-  cars: CarChoice[],
-  trips: Trip[],
-  now = Date.now(),
-): CarChoice[] {
-  const active = new Map<string, Trip>();
-  for (const trip of trips) {
-    if (!trip.plate || trip.state !== "DISPATCHED") continue;
-    const kind = trip.arrivedAt
-      ? "REVIEW"
-      : trip.departedAt
-        ? trip.overdue
-          ? "OVERDUE"
-          : "OUT"
-        : Date.parse(trip.startsAt) <= now
-          ? "BUSY"
-          : "BOOKED";
-    const key = trip.plate + ":" + kind;
-    const earlier = active.get(key);
-    if (!earlier || Date.parse(earlier.startsAt) > Date.parse(trip.startsAt))
-      active.set(key, trip);
-  }
-  return cars.map((car) => {
-    const row = active.get(car.plate + ":" + car.status);
-    return row
-      ? {
-          ...car,
-          rider: row.rider || row.applicant,
-          destination: row.destination,
-          endsAt: row.endsAt,
-        }
-      : car;
-  });
 }
 /** 车库核对字段及缺少费用项的兜底选项。 */
 export const reviewFields: Record<string, string> = {

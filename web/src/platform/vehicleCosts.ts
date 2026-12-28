@@ -6,6 +6,9 @@ export interface TripCharge {
   amount: string;
   /** 具体用途或票据说明。 */
   note: string;
+  /** 仅主管单独登记保养时可附加里程和下次保养日期。 */
+  odometer?: string;
+  nextService?: string;
 }
 
 /** 逐笔换算成整数分后再汇总；未填或超精度的行不能计入已确认总额。 */

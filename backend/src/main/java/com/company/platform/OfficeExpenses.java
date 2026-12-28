@@ -23,10 +23,11 @@ public class OfficeExpenses {
         this.db=db; this.identity=identity; this.audit=audit;
     }
 
-    /** 车辆管理员仅可办理车辆费用，费用统计使用者只允许查询。 */
-    private static boolean cars(Actor actor,String section,boolean write) {
+    /** 车辆主管和车辆管理员可办理本模块费用，不会因此获得行政费用入口。 */
+    private boolean cars(Actor actor,String section,boolean write) {
         boolean cars=section.equals("car-costs");
         boolean manager=(cars?OfficeArea.VEHICLE:OfficeArea.EXPENSE).access(actor);
+        if(cars && !manager) manager=VehiclePeople.supervisor(db,actor.userId());
         if ((cars || write) && !manager) throw ApiFault.denied();
         return cars;
     }
@@ -39,7 +40,7 @@ public class OfficeExpenses {
     }
 
     /** 业务日期不使用服务器所在时区转换。 */
-    private static LocalDate day(Object value) {
+    static LocalDate day(Object value) {
         if (value==null || "".equals(value)) return null;
         try {
             LocalDate result=LocalDate.parse(value.toString());
@@ -60,7 +61,7 @@ public class OfficeExpenses {
         return condition;
     }
 
-    /** 车辆管理员或费用使用者按所授权的范围查账。列表、分类金额和总计共用筛选，隐藏列不影响查询。 */
+    /** 车辆管理员、主管或费用使用者按所授权的范围查账。列表、分类金额和总计共用筛选，隐藏列不影响查询。 */
     @GetMapping("/{section:expenses|car-costs}")
     @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
     public Object list(@PathVariable String section,@RequestParam Map<String,String> params,HttpServletRequest request) {
@@ -123,8 +124,43 @@ public class OfficeExpenses {
     @Transactional
     public Object save(@PathVariable String section,@PathVariable UUID id,@RequestBody Map<String,Object> body,HttpServletRequest request) {
         Actor actor=OfficeWorkController.actor(request);
-        boolean car=cars(actor,section,true);
         identity.lockActor(actor);
+        if(section.equals("car-costs")) db.required("SELECT singleton FROM portal.vehicle_policy FOR SHARE");
+        boolean car=cars(actor,section,true);
+        // 主管岗位只新增登记能力，更正原流水仍需原管理权限。
+        if(car && body.containsKey("version") && !OfficeArea.VEHICLE.access(actor)) throw ApiFault.denied();
+        UUID trace=ApiController.requestId(request);
+        recordExpense(actor,car,id,body,trace);
+        return ApiController.envelope("OK","登记成功",Sql.map("id",id),trace);
+    }
+
+    /** 车辆管理员和主管按同车、同日、同部门提交 1 至 50 笔。单据及流水任一校验失败，整批回滚。
+     * 批次号用作首笔主键，网络重试冲突时不再落账。每笔流水仍可沿用原入口更正。 */
+    @PutMapping("/car-costs/batch/{id}")
+    @Transactional
+    public Object batch(@PathVariable UUID id,@RequestBody Map<String,Object> body,HttpServletRequest request) {
+        Actor actor=OfficeWorkController.actor(request);
+        identity.lockActor(actor);
+        db.required("SELECT singleton FROM portal.vehicle_policy FOR SHARE");
+        cars(actor,"car-costs",true);
+        Inputs.only(body,"plate","department","occurredOn","tripId","lines");
+        var lines=Inputs.objects(body.get("lines"),50);
+        if(lines.isEmpty()) throw ApiFault.invalid("请至少登记一笔费用");
+        UUID trace=ApiController.requestId(request);
+        for(int i=0;i<lines.size();i++) {
+            var line=lines.get(i);
+            Inputs.only(line,"item","amount","note","odometer","nextService");
+            var data=new HashMap<>(body);
+            data.remove("lines");
+            data.put("category","车辆费用");
+            data.putAll(line);
+            recordExpense(actor,true,i==0?id:UUID.randomUUID(),data,trace);
+        }
+        return ApiController.envelope("OK","登记成功",Sql.map("id",id,"count",lines.size()),trace);
+    }
+
+    /** 单笔与按行登记共用来源、关联车次、金额、版本校验及逐笔审计。 */
+    private void recordExpense(Actor actor,boolean car,UUID id,Map<String,Object> body,UUID trace) {
         Inputs.only(body,"category","item","department","amount","occurredOn","plate","tripId","odometer","nextService","note","version");
         String category=Inputs.choice(body.get("category"),CATEGORIES);
         boolean vehicle=category.equals("车辆费用");
@@ -168,8 +204,15 @@ public class OfficeExpenses {
                 UPDATE portal.office_expense SET occurred_on=?,category=?,item=?,amount=?,department=?,note=?,vehicle_id=?,
                     odometer=?,next_service=?,editor_id=?,updated_at=now(),version=version+1 WHERE id=?
                 """,date,category,item,amount,dept,note,vid,meter,next,actor.userId(),id);
-        UUID trace=ApiController.requestId(request);
+        // 只有最新一次保养的计划才写入台账。补录历史费用不会覆盖新计划，未填日期保留原设定。
+        if(maintenance && next!=null && VehiclePeople.supervisor(db,actor.userId())) {
+            db.required("SELECT id FROM portal.office_vehicle WHERE id=? FOR UPDATE",vid);
+            db.update("""
+                UPDATE portal.office_vehicle SET next_service=?,version=version+1
+                WHERE id=? AND next_service IS DISTINCT FROM ? AND NOT EXISTS (
+                    SELECT 1 FROM portal.office_expense WHERE vehicle_id=? AND item='保养' AND occurred_on>?)
+                """,next,vid,next,vid,date);
+        }
         audit.event(actor.userId(),"PLATFORM","OFFICE_EXPENSE",id,edit?"OFFICE_EXPENSE_EDIT":"OFFICE_EXPENSE_CREATE","SUCCEEDED",trace);
-        return ApiController.envelope("OK","登记成功",Sql.map("id",id),trace);
     }
 }

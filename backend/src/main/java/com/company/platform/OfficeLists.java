@@ -4,6 +4,8 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import java.util.*;
+import java.time.*;
+import java.util.function.Consumer;
 
 /** 行政与党建台账按账号先限制可见行，再统计、分页和读取关联记录。 */
 @Service
@@ -15,6 +17,18 @@ public class OfficeLists {
 
     /** 注入平台数据访问。 */
     public OfficeLists(Sql db) { this.db = db; }
+
+    /** 车队卡片、用车列表及导出共用行权限。费用和回厂详情还需通过 detail 判定。 */
+    static final String TRIP_VISIBILITY = """
+                    CROSS JOIN LATERAL (
+                        SELECT h.id IS NOT NULL AS handler, q.manager OR t.driver_id=q.viewer OR
+                           EXISTS(SELECT 1 FROM portal.vehicle_staff a WHERE a.user_id=q.viewer
+                                  AND a.duty IN ('ADMIN','SUPERVISOR')) AS detail
+                        FROM (SELECT 1) x LEFT JOIN portal.trip_handler h ON h.id=t.id AND h.user_id=q.viewer
+                    ) access
+                    WHERE (access.detail OR access.handler OR t.applicant_id=q.viewer OR t.dept_by=q.viewer
+                       OR t.admin_by=q.viewer OR t.dispatched_by=q.viewer)
+                    """;
 
     /** 每项固定对外字段、数据范围、排序和筛选值。范围与总数使用同一快照。 */
     private record Listing(String columns, String source, String order, Set<String> filters) {}
@@ -30,7 +44,7 @@ public class OfficeLists {
     /** 路径命中固定台账，用户输入只作为绑定参数。关键字按字面包含匹配，百分号不会扩大范围。 */
     private static Listing listing(String section, boolean manage) {
         return switch (section) {
-            case "vehicles" -> new Listing("v.id,v.plate,v.model,v.seats,v.state,v.version", """
+            case "vehicles" -> new Listing("v.id,v.plate,v.model,v.seats,v.state,v.version,v.insurance_from,v.insurance_to,v.next_service", """
                     portal.office_vehicle v
                     WHERE (q.category='' OR q.category=v.state)
                       AND strpos(lower(concat_ws(' ',v.plate,v.model)),q.kw)>0
@@ -52,14 +66,7 @@ public class OfficeLists {
                     JOIN portal.trip_stage s ON s.id=t.id
                     LEFT JOIN portal.office_vehicle v ON v.id=t.vehicle_id
                     LEFT JOIN portal.vehicle_meter meter ON meter.id=v.id
-                    CROSS JOIN LATERAL (
-                        SELECT h.id IS NOT NULL AS handler, q.manager OR t.driver_id=q.viewer OR
-                           EXISTS(SELECT 1 FROM portal.vehicle_staff a WHERE a.user_id=q.viewer
-                                  AND a.duty IN ('ADMIN','SUPERVISOR')) AS detail
-                        FROM (SELECT 1) x LEFT JOIN portal.trip_handler h ON h.id=t.id AND h.user_id=q.viewer
-                    ) access
-                    WHERE (access.detail OR access.handler OR t.applicant_id=q.viewer OR t.dept_by=q.viewer
-                       OR t.admin_by=q.viewer OR t.dispatched_by=q.viewer)
+                    """+TRIP_VISIBILITY+"""
                       AND (q.category='' OR q.category=s.stage OR q.category=t.state OR
                         (q.category='TODO' AND access.handler) OR (q.category='TRAVEL' AND t.vehicle_id IS NOT NULL))
                       AND (t.id::text=q.kw OR strpos(lower(concat_ws(' ',t.destination,t.purpose,v.plate,t.rider,t.department,t.driver)),q.kw)>0)
@@ -127,6 +134,7 @@ public class OfficeLists {
         if (!items.isEmpty() && (section.equals("development") || section.equals("members")))
             history(items,actor,section.equals("members"));
         if (section.equals("trips") && !items.isEmpty()) tripDetails(items);
+        if (section.equals("vehicles") && !items.isEmpty()) maintenance(items,manage || VehiclePeople.supervisor(db,actor.userId()));
         var result = Sql.map("items",items,"page",page,"pageSize",SIZE,"total",total,"hasNext",page*SIZE<total);
         if (section.equals("development") || section.equals("members")) {
             // 名册始终先脱敏，完整字段仅由管理编辑接口按单人返回。
@@ -134,6 +142,65 @@ public class OfficeLists {
             result.put("columns",PartyRoster.COLUMNS);
         }
         return result;
+    }
+
+    /** 用车人员可查看保养日期和里程，费用备注仅向车辆管理者、主管展示，不下发金额或经办人。 */
+    private void maintenance(List<Map<String,Object>> items,boolean detail) {
+        Map<Object,List<Map<String,Object>>> history=new LinkedHashMap<>();
+        for(var item:items) {
+            var records=new ArrayList<Map<String,Object>>();
+            history.put(item.get("id"),records);
+            item.put("services",records);
+        }
+        String slots=String.join(",",Collections.nCopies(history.size(),"?"));
+        var args=new ArrayList<Object>();
+        args.add(detail);
+        args.addAll(history.keySet());
+        for(var row:db.rows("""
+                SELECT vehicle_id,id,occurred_on,odometer,next_service,CASE WHEN ? THEN note END AS note
+                FROM portal.office_expense WHERE item='保养' AND vehicle_id IN (
+                """+slots+") ORDER BY occurred_on DESC,updated_at DESC,id DESC",args.toArray()))
+            history.get(row.get("vehicle_id")).add(Sql.view(row,"id,occurred_on,odometer,next_service,note"));
+    }
+
+    /** 导出沿用列表行权限及明细裁剪。调用方持有只读一致快照，按单号或北京自然日范围分段读取，不限于网页当前页。 */
+    void exportTrips(Actor actor,UUID id,LocalDate from,LocalDate to,Consumer<Map<String,Object>> output) {
+        boolean manage=OfficeArea.VEHICLE.access(actor);
+        Listing list=listing("trips",manage);
+        // 按单号导出不可见的记录时统一返回 404。范围含结束当天，避免遗漏最后一秒的小数部分。
+        var args=new ArrayList<Object>(List.of(actor.userId(),manage));
+        String sql="SELECT "+list.columns+" FROM (SELECT ?::uuid viewer, ?::boolean manager,''::text kw,''::text category) q CROSS JOIN "+list.source;
+        if(id!=null) {
+            sql+=" AND t.id=?";
+            args.add(id);
+        } else {
+            var zone=ZoneId.of("Asia/Shanghai");
+            sql+=" AND t.starts_at>=? AND t.starts_at<?";
+            args.add(from.atStartOfDay(zone).toOffsetDateTime());
+            args.add(to.plusDays(1).atStartOfDay(zone).toOffsetDateTime());
+        }
+        // 起始时刻可重复，游标必须同时包含单号。每组一起读取办理轨迹和费用，避免逐单往返。
+        final int batchSize=256;
+        Map<String,Object> last=null;
+        while(true) {
+            var values=new ArrayList<>(args);
+            String cursor="";
+            if(last!=null) {
+                cursor=" AND (t.starts_at,t.id)>(?,?)";
+                values.add(OffsetDateTime.parse(last.get("startsAt").toString()));
+                values.add(last.get("id"));
+            }
+            var rows=db.rows(sql+cursor+" ORDER BY t.starts_at,t.id LIMIT "+batchSize,values.toArray());
+            if(rows.isEmpty()) {
+                if(id!=null) throw ApiFault.hidden();
+                return;
+            }
+            var items=rows.stream().map(row->Sql.view(row,String.join(",",row.keySet()))).toList();
+            tripDetails(items);
+            items.forEach(output);
+            if(items.size()<batchSize) return;
+            last=items.getLast();
+        }
     }
 
     /** 仅授权过的本页申请查询办理轨迹。司机、主管、行政经理及台账管理者可看逐笔随车费用。 */
@@ -154,9 +221,9 @@ public class OfficeLists {
             history.get(row.get("trip_id")).add(Sql.view(row,"action,name,created_at"));
         if(costs.isEmpty()) return;
         String slots=String.join(",",Collections.nCopies(costs.size(),"?"));
-        for(var row:db.rows("SELECT trip_id,id,item,amount,note FROM portal.office_expense "+
+        for(var row:db.rows("SELECT trip_id,id,item,amount,note,occurred_on,department FROM portal.office_expense "+
                 "WHERE trip_id IN ("+slots+") ORDER BY updated_at,id",costs.keySet().toArray()))
-            costs.get(row.get("trip_id")).add(Sql.view(row,"id,item,amount,note"));
+            costs.get(row.get("trip_id")).add(Sql.view(row,"id,item,amount,note,occurred_on,department"));
     }
 
     /** 仅按本页已授权档案编号批量读取历程，不接受外部传入任意人员编号。 */

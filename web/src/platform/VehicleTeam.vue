@@ -13,8 +13,8 @@ const draft = ref([...(props.team.people || [])]);
 const selected = ref<Duty>("ADMIN");
 const hints: Record<Duty, string> = {
   ADMIN: "审批部门已通过的申请，可直接派车，接收派车、出车、逾期及回厂消息。",
-  SUPERVISOR: "办理派车、首次里程登记和收车核对，可直接派车，接收逾期提醒。",
-  DISPATCHER: "只能为审批通过的申请派车，不可跳过审批。",
+  SUPERVISOR:
+    "可直接派车，办理首次里程、收车核对及费用登记，维护保险与保养记录。",
   DRIVER: "办理指派给本人的出车检查、回厂登记和随车费用填写。",
 };
 /** 仅从已具备车辆访问权限的具名账号中选择。 */
@@ -145,7 +145,7 @@ function save() {
 }
 .roles {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(3, 1fr);
   background: var(--surface-muted);
   padding: 4px;
   border-radius: 10px;
@@ -206,8 +206,9 @@ function save() {
   margin-top: 4px;
 }
 @media (max-width: 540px) {
-  .roles {
-    grid-template-columns: 1fr 1fr;
+  .roles button {
+    padding: 9px 3px;
+    font-size: 12px;
   }
 }
 </style>

@@ -3,9 +3,8 @@ import { chargeTotal } from "../../src/platform/vehicleCosts";
 import {
   actions,
   stages,
-  withVisibleRoutes,
-  type Trip,
-  type CarChoice,
+  dutyNames,
+  statuses,
 } from "../../src/platform/vehicleFlow";
 
 /** 覆盖费用输入中的金额精度和不同节点的页面入口。 */
@@ -22,41 +21,10 @@ describe("用车办理", () => {
     for (const amount of ["", "-1", "0.001", "5e2", "10000000000"])
       expect(chargeTotal([{ amount }])).toBeNull();
   });
-  it("同车多单只显示对应状态的可见行程，待出行先展示最近一次", () => {
-    const car: CarChoice = {
-      plate: "验收01",
-      model: "轿车",
-      seats: 5,
-      status: "BOOKED",
-    };
-    const now = Date.parse("2026-12-28T08:00:00+08:00");
-    const upcoming = {
-      plate: car.plate,
-      state: "DISPATCHED",
-      applicant: "申请人",
-      destination: "新区",
-      startsAt: "2026-12-29T08:00:00+08:00",
-      endsAt: "2026-12-29T10:00:00+08:00",
-    } as Trip;
-    const later = {
-      ...upcoming,
-      rider: "后一单",
-      startsAt: "2026-12-30T09:00:00+08:00",
-    };
-    const late = {
-      ...upcoming,
-      startsAt: "2026-12-28T07:00:00+08:00",
-      rider: "待出发",
-    };
-    const trips = [later, late, upcoming];
-    expect(withVisibleRoutes([car], trips, now)[0].rider).toBe("申请人");
-    expect(
-      withVisibleRoutes([{ ...car, status: "BUSY" }], trips, now)[0].rider,
-    ).toBe("待出发");
-    expect(
-      withVisibleRoutes([{ ...car, status: "OUT" }], trips, now)[0],
-    ).not.toHaveProperty("rider");
-    expect(withVisibleRoutes([car], [], now)).toEqual([car]);
+  it("岗位仅保留经理、主管和司机，出发与回厂超时状态分别提示", () => {
+    expect(Object.keys(dutyNames)).toEqual(["ADMIN", "SUPERVISOR", "DRIVER"]);
+    expect(statuses.LATE_START).toBe("超时未出车");
+    expect(statuses.OVERDUE).toBe("逾期未归");
   });
   it("司机登记与主管确认分开，已结束单据没有办理入口", () => {
     expect(actions.RETURN).toBe("return");

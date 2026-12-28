@@ -207,10 +207,11 @@ async function main() {
   await grant(member.id, ["VEHICLE_USE", "VEHICLE_MANAGE"], 400);
   await request(member, "/office/vehicles");
   console.log("独立分项任职、跨项拒绝、双选回滚通过");
-  // 车辆管理者只维护四种模块职责，部门负责人来自公司现有任职。
+  // 车辆管理者只维护三种模块职责，部门负责人来自公司现有任职。
   const dept = await employee(5, ["VEHICLE_USE"]),
     am = await employee(6, ["VEHICLE_USE"]),
-    driver = await employee(7, ["VEHICLE_USE"]);
+    driver = await employee(7, ["VEHICLE_USE"]),
+    deputy = await employee(8, ["VEHICLE_USE"]);
   const deptId = it.user.departmentId;
   const org = (
     await request(admin, "/admin/organization-duties")
@@ -239,7 +240,7 @@ async function main() {
     { id: am.id, duty: "ADMIN" },
     { id: manager.id, duty: "SUPERVISOR" },
     { id: driver.id, duty: "DRIVER" },
-    { id: peer.id, duty: "DISPATCHER" },
+    { id: deputy.id, duty: "SUPERVISOR" },
   ];
   // 匹配当前实际登录人的待办，不读取其他账号的任务列表。
   const waiting = async (s, route) =>
@@ -253,6 +254,16 @@ async function main() {
     });
   await request(driver, team, { people, version: 1 }, 403);
   await setupTeam(people);
+  await request(
+    manager,
+    team,
+    {
+      version: (await request(manager, team)).version,
+      people: [...people, { id: peer.id, duty: "DISPATCHER" }],
+    },
+    400,
+  );
+  assert.deepEqual((await request(peer, team)).duties, []);
   // 并发调度：同车同时段只能成功一笔，冲突后保留原状态，归还后释放车辆。
   const plate = "验" + suffix.toUpperCase(),
     car = "/office/vehicles/" + randomUUID();
@@ -308,7 +319,7 @@ async function main() {
     403,
   );
   const results = await Promise.all(
-    [manager, peer].map(async (s, i) => {
+    [manager, deputy].map(async (s, i) => {
       const r = await s.ctx.request.put(
         origin + "/api/v1" + trips[i] + "/dispatch",
         { headers: { Origin: origin, "X-CSRF-Token": s.csrf }, data: dispatch },
@@ -332,8 +343,19 @@ async function main() {
     "/office/fleet?trip=" + pending.split("/").pop(),
   );
   assert.equal(cars.find((v) => v.plate === plate).reason, "时段冲突");
-  // 派车人不能代替主管填首读数，司机不得绕过入库值指定公里数。
+  // 台账管理员不能代替主管填首读数，司机不得绕过入库值指定公里数。
   assert.ok(await waiting(manager, done));
+  assert.ok(await waiting(deputy, done));
+  const waitingCar = (await request(manager, "/office/fleet")).find(
+    (v) => v.plate === plate,
+  );
+  assert.equal(waitingCar.status, "LATE_START");
+  assert.equal(waitingCar.destination, schedule.destination);
+  assert.equal(
+    (await request(driver, "/office/fleet")).find((v) => v.plate === plate)
+      .rider,
+    "分项验收2",
+  );
   await request(manager, done + "/meter", { version: 4, initialKm: "1020.4" });
   assert.ok(await waiting(driver, done));
   const departure = {
@@ -531,7 +553,87 @@ async function main() {
     reason: "行程变更",
   });
   await request(member, trips[2] + "/cancel", { version: 1 });
-  await request(manager, car, { ...vehicle, seats: 4, version: 1 });
+  await request(manager, car, { ...vehicle, seats: 4, version: 2 });
+  // 主管仅有车辆使用权，也能单独维护车险和保养，不得修改基础车辆或获取行政费用权限。
+  const care = {
+    version: 3,
+    insuranceFrom: "2026-01-01",
+    insuranceTo: "2026-12-31",
+    nextService: "2027-02-01",
+  };
+  const ledgerRow = async (s) =>
+    (await request(s, "/office/vehicles?keyword=" + encodeURIComponent(plate)))
+      .items[0];
+  assert.equal((await ledgerRow(deputy)).nextService, "2027-06-01");
+  await request(driver, car + "/care", care, 403);
+  await request(deputy, car, { ...vehicle, version: 3 }, 403);
+  await request(
+    deputy,
+    car + "/care",
+    { ...care, insuranceTo: "2025-01-01" },
+    400,
+  );
+  await request(deputy, car + "/care", { ...care, model: "越权" }, 400);
+  await request(deputy, car + "/care", care);
+  await request(deputy, car + "/care", care, 409);
+  await request(deputy, "/office/expenses", undefined, 403);
+  assert.equal((await ledgerRow(manager)).insuranceFrom, care.insuranceFrom);
+  // 测试费用失败、重试、带单号的费用隔离。两类费用入口均按车牌汇总新增金额。
+  const batchPath = "/office/car-costs/batch/" + randomUUID();
+  const batch = {
+    plate,
+    department: "测试费用",
+    occurredOn: "2026-12-20",
+    lines: [
+      { item: "停车费", amount: "12.50", note: "临时停车" },
+      {
+        item: "保养",
+        amount: "0",
+        note: "轮胎检查",
+        nextService: "2027-07-31",
+        odometer: "1051.8",
+      },
+    ],
+  };
+  const carCosts = async () =>
+    await request(
+      deputy,
+      "/office/car-costs?plate=" + encodeURIComponent(plate),
+    );
+  await request(driver, batchPath, batch, 403);
+  await request(deputy, batchPath, { ...batch, lines: [] }, 400);
+  await request(
+    deputy,
+    batchPath,
+    { ...batch, lines: [batch.lines[0], { item: "加油", amount: "1.001" }] },
+    400,
+  );
+  assert.equal((await carCosts()).total, 2);
+  await request(deputy, batchPath, batch);
+  await request(deputy, batchPath, batch, 409);
+  assert.equal((await carCosts()).total, 4);
+  // 仅获主管岗位不能更正已入账的历史流水。
+  await request(
+    deputy,
+    batchPath.replace("/batch/", "/"),
+    {
+      plate,
+      department: batch.department,
+      occurredOn: batch.occurredOn,
+      category: "车辆费用",
+      item: "停车费",
+      amount: "50",
+      version: 1,
+    },
+    403,
+  );
+  const registered = await ledgerRow(deputy);
+  assert.equal(registered.services.length, 2);
+  assert.equal(registered.services[0].note, "轮胎检查");
+  assert.equal(registered.nextService, "2027-07-31");
+  assert.equal((await ledgerRow(driver)).services[0].note, null);
+  console.log("主管车险与保养、重复提交防护、批量费用回滚和权限隔离通过");
+
   const extra = "/office/trips/" + randomUUID();
   await request(manager, extra, { ...schedule, destination: "行政服务中心" });
   await request(dept, extra + "/approve", { version: 1 });
@@ -808,7 +910,7 @@ async function main() {
         "/office/candidates?scope=development&keyword=" + suffix,
       )
     ).items.length,
-    7,
+    8, // 含仅有车辆使用权的第二名主管。
   );
   const members = await request(member, "/office/members");
   assert.equal(members.total, 1);
@@ -912,10 +1014,72 @@ async function main() {
     m.locator(".trip-record .charge").filter({ hasText: "停车" + suffix }),
   ).toContainText("停车费");
   await shot(m, "trip-detail");
+  // 单据与按日期下载都经原账号重新鉴权。列表只命中一条时批量结果仍应覆盖其他页。
+  const report = "/office/trip-export?";
+  const startDay = new Date(Date.parse(schedule.startsAt) + 8 * 3600000)
+    .toISOString()
+    .slice(0, 10);
+  const savedTrip = log.items[0].id;
+  await request(
+    driver,
+    report + "id=" + extra.split("/").pop(),
+    undefined,
+    404,
+  );
+  await request(reader, report + "id=" + savedTrip, undefined, 403);
+  await request(
+    manager,
+    report + "id=" + savedTrip + "&from=" + startDay,
+    undefined,
+    400,
+  );
+  await request(
+    manager,
+    report + "from=2026-12-03&to=2026-12-01",
+    undefined,
+    400,
+  );
+  const sample = await member.ctx.request.get(
+    origin + "/api/v1" + report + "id=" + savedTrip,
+  );
+  assert.equal(sample.status(), 200);
+  assert.match(sample.headers()["cache-control"], /no-store/);
+  if (out) fs.writeFileSync(path.join(out, "rider.xlsx"), await sample.body());
+  for (const [name, file] of [
+    ["导出表单", "trip.xlsx"],
+    ["批量导出", "trips.xlsx"],
+  ]) {
+    await button(m, name).click();
+    const download = m.waitForEvent("download");
+    await button(win, "导出 Excel").click();
+    const workbook = await download;
+    assert.match(workbook.suggestedFilename(), /\.xlsx$/);
+    if (out) await workbook.saveAs(path.join(out, file));
+    await expect(win).toHaveCount(0);
+  }
+  await button(m, "车辆台账").click();
+  await m.locator(".office-tools input").fill(plate);
+  await button(m, "查询").click();
+  const vehicleRow = m.locator(".office-row").filter({ hasText: plate });
+  await expect(vehicleRow).toContainText("2027-07-31");
+  await vehicleRow.locator("summary").click();
+  await expect(vehicleRow).toContainText("轮胎检查");
+  await expect(m.getByText("导出 Excel成功", { exact: true })).toHaveCount(0);
+  await shot(m, "insurance");
+  await button(vehicleRow, "登记保养").click();
+  await expect(win.getByLabel("费用项目")).toHaveValue("保养");
+  await button(win, "＋ 新增费用").click();
+  await expect(win.locator(".trip-charges thead tr")).toHaveCount(1);
+  await win.getByLabel("金额（元）").first().fill("0");
+  await win.getByLabel("金额（元）").last().fill("15.00");
+  await expect(win.locator(".trip-charges footer")).toContainText("15.00");
+  await shot(m, "supervisor-charge");
+  await button(win, "取消").click();
+  console.log("单据下载、批量导出、不可见记录隔离、台账保养和主管费用表通过");
   await button(m, "费用与保养").click();
   await m.locator(".cost-keyword input").fill(suffix);
   await button(m, "查询").click();
-  await expect(m.locator(".total")).toContainText("196.03");
+  await expect(m.locator(".total")).toContainText("208.53");
   await expect(m.locator(".ledger th").first()).toHaveText("车牌号");
   await expect(m.getByText("保存记录成功", { exact: true })).toHaveCount(0);
   await m.mouse.move(5, 5);
@@ -927,7 +1091,7 @@ async function main() {
   await expect(m.locator(".cost-page h1")).toHaveText("费用统计");
   await m.locator(".cost-keyword input").fill(suffix);
   await button(m, "查询").click();
-  await expect(m.locator(".total")).toContainText("455.93");
+  await expect(m.locator(".total")).toContainText("468.43");
   await m.mouse.move(5, 5);
   await expect(m.getByText("保存记录成功", { exact: true })).toHaveCount(0);
   await shot(m, "expenses");
@@ -963,6 +1127,14 @@ async function main() {
     .toBe(1);
   assert.equal((await lateNotices(am)).length, 1);
   assert.equal((await lateNotices(peer)).length, 0);
+  assert.equal((await lateNotices(deputy)).length, 1);
+  // 与本趟行程无关的普通使用者只能看到超时状态。
+  const publicCard = (await request(member, "/office/fleet")).find(
+    (v) => v.plate === plate,
+  );
+  assert.equal(publicCard.status, "OVERDUE");
+  for (const key of ["rider", "destination", "endsAt"])
+    assert.equal(publicCard[key], null);
   const latePage = await open(manager, "vehicles");
   await expect(
     latePage.locator(".fleet-card.late").filter({ hasText: plate }),

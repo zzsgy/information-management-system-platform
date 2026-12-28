@@ -27,17 +27,17 @@ public class OfficeService {
         this.trips = trips;
     }
 
-    /** 行程由节点服务单独授权，其他写入除本人签到外要求管理权。请求编号只用于审计追踪。 */
+    /** 行程由节点服务单独授权，车辆主管可单独维护档案，其他写入除本人签到外要求管理权。请求编号只用于审计追踪。 */
     @Transactional
     public void write(Actor actor, String section, UUID id, String action, Map<String,Object> body, UUID request) {
         boolean manage = OfficeArea.of(section).access(actor);
-        boolean personal = section.equals("trips")
+        boolean personal = section.equals("trips") || section.equals("vehicles") && action.equals("care")
                 || section.equals("events") && action.equals("attend");
         if (!personal && !manage) throw ApiFault.denied();
         identity.lockActor(actor);
         UUID user = actor.userId();
         switch (section) {
-            case "vehicles" -> vehicle(id,action,body);
+            case "vehicles" -> vehicle(id,action,body,user);
             case "trips" -> trips.handle(id,action,body,user);
             case "events" -> event(id,action,body,user);
             case "development" -> development(id,action,body,user,"{}");
@@ -91,10 +91,34 @@ public class OfficeService {
         return value;
     }
 
-    /** 仅车辆管理员登记或编辑。锁车后检查未归还用车单，避免与派车并发破坏座位和可用状态。 */
-    private void vehicle(UUID id, String action, Map<String,Object> body) {
-        if (!action.isEmpty()) throw ApiFault.hidden();
-        Inputs.only(body,"plate","model","seats","state","version");
+    /** 基础车辆仍由车辆管理员登记。主管可独立维护保险和保养日期，不能通过档案入口变更基础信息。 */
+    private void vehicle(UUID id,String action,Map<String,Object> body,UUID user) {
+        boolean careOnly=action.equals("care");
+        if(!careOnly && !action.isEmpty()) throw ApiFault.hidden();
+        if(careOnly) Inputs.only(body,"version","insuranceFrom","insuranceTo","nextService");
+        else Inputs.only(body,"plate","model","seats","state","version","insuranceFrom","insuranceTo","nextService");
+        boolean dates=careOnly || body.containsKey("insuranceFrom") || body.containsKey("insuranceTo") || body.containsKey("nextService");
+        if(dates) {
+            db.required("SELECT singleton FROM portal.vehicle_policy FOR SHARE");
+            if(!VehiclePeople.supervisor(db,user)) throw ApiFault.denied();
+        }
+        if(!careOnly) saveVehicle(id,body);
+        else checkVersion(db.required("SELECT version FROM portal.office_vehicle WHERE id=? FOR UPDATE",id),body);
+        if(!dates) return;
+        // 车型修改和档案维护共用一个版本，单独维护才需要再递增。日期组显式提交，空值表示清除。
+        if(!body.keySet().containsAll(Set.of("insuranceFrom","insuranceTo","nextService")))
+            throw ApiFault.invalid("请一并提交车辆保险和下次保养日期");
+        var start=OfficeExpenses.day(body.get("insuranceFrom"));
+        var end=OfficeExpenses.day(body.get("insuranceTo"));
+        var next=OfficeExpenses.day(body.get("nextService"));
+        if((start==null)!=(end==null) || start!=null && start.isAfter(end))
+            throw ApiFault.invalid("保险起止日期须成对填写，结束日期不能早于开始日期");
+        db.update("UPDATE portal.office_vehicle SET insurance_from=?,insurance_to=?,next_service=?,version=version+? WHERE id=?",
+            start,end,next,careOnly?1:0,id);
+    }
+
+    /** 锁车后检查未归还用车单，避免与派车并发破坏座位和可用状态。 */
+    private void saveVehicle(UUID id, Map<String,Object> body) {
         String plate = plate(body), model = Inputs.text(body,"model",60);
         String state = Inputs.choice(body.get("state"),"ACTIVE","SERVICE","INACTIVE");
         int seats = number(body,"seats",2,100);

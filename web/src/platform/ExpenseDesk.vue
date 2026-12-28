@@ -6,9 +6,13 @@ import { api, can, query, profile } from "./api";
 import { money, categories, vehicleItems, type Expense } from "./expenses";
 import ExpenseForm from "./ExpenseForm.vue";
 /** 车辆管理显示车费明细；独立费用菜单展示获授权的全部分类。 */
-const props = defineProps<{ vehicle?: boolean }>();
+const props = defineProps<{ vehicle?: boolean; supervisor?: boolean }>();
 const manage = computed(() =>
   can(props.vehicle ? "PLATFORM.VEHICLE_MANAGE" : "PLATFORM.EXPENSE_MANAGE"),
+);
+/** 主管可新增费用，更正已有记录沿用原管理权限。 */
+const register = computed(
+  () => manage.value || (props.vehicle && props.supervisor),
 );
 interface Book {
   page: number;
@@ -188,7 +192,7 @@ function saved() {
           }}
         </p>
       </div>
-      <button v-if="manage" class="primary" @click="edit()">
+      <button v-if="register" class="primary" @click="edit()">
         <Icon name="plus" :size="16" />{{
           vehicle ? "登记费用或保养" : "登记费用"
         }}

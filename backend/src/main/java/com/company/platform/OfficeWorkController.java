@@ -3,6 +3,8 @@ package com.company.platform;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.web.bind.annotation.*;
 import java.util.*;
+import org.springframework.http.*;
+import org.springframework.transaction.annotation.*;
 
 /** 行政与党建业务接口。沿用平台会话、CSRF、请求跟踪和统一错误响应。 */
 @RestController
@@ -25,7 +27,27 @@ public class OfficeWorkController {
         return ApiController.envelope("OK","查询成功",data,ApiController.requestId(request));
     }
 
-    /** UUID 标识单据。行程按当前节点验权，其他业务除签到外要求本项管理权；越权 403、不可见 404、版本或状态冲突 409。 */
+    /** 仅导出当前车辆账号可见的单据。传 id 下载单张表单，或传 from、to 导出计划出发区间。
+     * 参数冲突、日期不完整返回 400，无权限返回 403，不可见的单号返回 404。 */
+    @GetMapping("/trip-export")
+    @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
+    public ResponseEntity<byte[]> export(@RequestParam Map<String,String> params,HttpServletRequest request) {
+        Actor viewer=actor(request);
+        OfficeArea.VEHICLE.access(viewer);
+        Inputs.only(params,"id","from","to");
+        UUID id=params.containsKey("id")?Inputs.uuid(params.get("id")):null;
+        var from=OfficeExpenses.day(params.get("from"));
+        var to=OfficeExpenses.day(params.get("to"));
+        if(id!=null ? params.size()!=1 : from==null || to==null || from.isAfter(to))
+            throw ApiFault.invalid("请指定单据，或选择完整有效的计划出发日期范围");
+        byte[] data=VehicleWorkbook.build(id!=null,output->lists.exportTrips(viewer,id,from,to,output));
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+            .header(HttpHeaders.CONTENT_DISPOSITION,"attachment; filename=\""+(id==null?"vehicle-trips":"vehicle-form")+".xlsx\"")
+            .contentType(MediaType.parseMediaType("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))
+            .body(data);
+    }
+
+    /** UUID 标识单据。行程按当前节点验权，车辆主管仅能单独维护保险和保养，其他业务除签到外要求本项管理权；越权 403、不可见 404、版本或状态冲突 409。 */
     @PutMapping({"/{section:vehicles|trips|development|events|briefs}/{id}", "/{section:vehicles|trips|development|events|briefs}/{id}/{action}"})
     public Object save(@PathVariable String section, @PathVariable UUID id,
                        @PathVariable(required=false) String action, @RequestBody Map<String,Object> body,
