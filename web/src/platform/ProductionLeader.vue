@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from "vue";
+import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from "vue";
 import { api, ApiError } from "./api";
 import { productionWriter, productionTime } from "./productionApi";
 import ProductionTrend from "./ProductionTrend.vue";
@@ -24,7 +24,7 @@ const actions = { ACK: "确认报警", NOTE: "添加备注", DONE: "标记已处
 type Action = keyof typeof actions;
 /** 保留触发时的值和界限，当前值仅用于对照，不覆盖原始证据。 */
 interface Alert extends Limits {
-  id: string; direction: "HIGH" | "LOW"; triggerValue: string; triggeredAt: string; status: "NEW" | "ACK" | "DONE";
+  id: string; readingId: string; direction: "HIGH" | "LOW"; triggerValue: string; triggeredAt: string; status: "NEW" | "ACK" | "DONE";
   version: number; batchNo: string; productName: string; executionSite: string; nodeName: string; displayNo: string;
   metricId: string; metricName: string; formName: string; equipmentSnapshot: string | null; pointTag: string | null;
   corrected: boolean; rev: number; ruleVersion: number; measuredAt: string; currentValue: string; currentRev: number;
@@ -41,7 +41,9 @@ const live = computed(() => pending.value.filter(item => !item.corrected));
 const corrected = computed(() => pending.value.filter(item => item.corrected));
 const list = computed(() => tab.value === "待处理" ? live.value : tab.value === "来源已更正" ? corrected.value : handled.value);
 const monitor = computed(() => ["待处理", "来源已更正", "已处理"].includes(tab.value));
-const demo = ref(false);
+const demo = defineModel<boolean>("demo", { required: true });
+/** 样例详情、规则和趋势始终来自同一组离线数据。 */
+const preview = shallowRef<typeof import("./productionAlertDemo")>();
 const historyRefresh = ref(0);
 const error = ref(""), success = ref(""), denied = ref(false), busy = ref(false);
 const last = ref(""), offline = ref(false);
@@ -70,6 +72,10 @@ async function selectAlert(id: string) {
     error.value = "";
   }
   if (!id) return;
+  if (preview.value) {
+    detail.value = preview.value.alerts.find(a => a.id === id);
+    return;
+  }
   try {
     const data = await api<Detail>("/production/leader/alerts/" + id, {}, false);
     if (selected.value === id && !denied.value) detail.value = data;
@@ -78,7 +84,7 @@ async function selectAlert(id: string) {
   }
 }
 async function loadDirectory() {
-  const data = await api<Directory>("/production/leader/rules", {}, false);
+  const data: Directory = preview.value?.directory ?? await api<Directory>("/production/leader/rules", {}, false);
   if (denied.value) return;
   directory.value = data;
   if (!products.value.has(route.value)) route.value = data.metrics[0]?.routeCode || "";
@@ -89,7 +95,7 @@ async function loadDirectory() {
 async function refresh() {
   if (loading || denied.value || busy.value) return;
   if (props.history) {
-    if (!demo.value) historyRefresh.value++;
+    historyRefresh.value++;
     return;
   }
   loading = true;
@@ -114,7 +120,20 @@ async function refresh() {
     if (e instanceof ApiError && [401, 403].includes(e.status)) expire();
   } finally { loading = false; }
 }
-onMounted(() => {
+onMounted(async () => {
+  if (demo.value) {
+    if (props.history) return;
+    try {
+      preview.value = await import("./productionAlertDemo");
+      await loadDirectory();
+      pending.value = preview.value.alerts.filter(a => a.status !== "DONE");
+      handled.value = preview.value.alerts.filter(a => a.status === "DONE");
+      await selectAlert(live.value[0].id);
+    } catch {
+      error.value = "模拟数据加载失败，请退出演示后重试。";
+    }
+    return;
+  }
   if (!props.history) void refresh();
   poll = window.setInterval(refresh, 5000);
 });
@@ -144,15 +163,22 @@ function resetLimits() {
 }
 watch(metricId, () => { point.value = ""; resetLimits(); success.value = error.value = ""; });
 watch(point, () => { resetLimits(); success.value = error.value = ""; });
-async function changeTab(t: Tab, target?: string) {
+// 同一指标可能有多个批次或多次记录，演示趋势先选中触发预警的那次实测。
+const previewReading = ref("");
+async function changeTab(t: Tab, target?: Alert) {
+  previewReading.value = demo.value && target ? target.readingId : "";
   tab.value = t;
   await selectAlert("");
   success.value = error.value = "";
   try {
-    if (monitor.value) { await refresh(); return; }
+    if (monitor.value) {
+      if (preview.value) await selectAlert(list.value[0]?.id || "");
+      else await refresh();
+      return;
+    }
     await loadDirectory();
     if (target) {
-      const found = directory.value?.metrics.find(m => m.id === target);
+      const found = directory.value?.metrics.find(m => m.id === target.metricId);
       if (found) { route.value = found.routeCode; metricId.value = found.id; }
     }
   } catch (e) { failure(e); }
@@ -190,12 +216,19 @@ async function handle(action: Action) {
       <nav aria-label="预警视图">
         <button v-for="t in tabs" :key="t" :aria-pressed="t === tab" :disabled="busy || !directory" @click="changeTab(t)">
           {{ t }} <b v-if="t === '待处理'">{{ live.length }}</b><b v-if="t === '来源已更正'">{{ corrected.length }}</b>
+          <b v-if="demo && t === '已处理'">{{ handled.length }}</b>
         </button>
       </nav>
       <div class="sync">
-        <span :class="{lost: offline}">{{ offline ? '刷新中断 · 正在重试' : last ? '每 5 秒刷新' : '正在连接' }}</span>
-        {{ last ? '最近更新 ' + last : '' }}
-        <button type="button" :disabled="busy" @click="refresh">立即刷新</button>
+        <span v-if="demo" class="sample">模拟数据 · 仅供查看，不产生正式报警</span>
+        <template v-else>
+          <span :class="{lost: offline}">{{ offline ? '刷新中断 · 正在重试' : last ? '每 5 秒刷新' : '正在连接' }}</span>
+          {{ last ? '最近更新 ' + last : '' }}
+          <button type="button" :disabled="busy" @click="refresh">立即刷新</button>
+        </template>
+        <button v-if="directory || demo" type="button" class="demo-toggle" :aria-pressed="demo" :disabled="busy" @click="demo = !demo">
+          {{ demo ? "退出模拟演示" : "查看模拟数据" }}
+        </button>
       </div>
     </div>
     <p v-if="denied" role="alert">请核对登录状态、领导查看权限和负责的车间范围。</p>
@@ -205,12 +238,14 @@ async function handle(action: Action) {
       </button>
       <button v-if="!demo" @click="refresh">立即刷新</button>
     </ProductionBatches>
+    <p v-else-if="demo && error" role="alert">{{ error }}</p>
+    <p v-else-if="demo && !directory">正在加载模拟数据…</p>
     <p v-else-if="!directory">{{ offline ? '暂时无法加载，正在重新连接…' : '正在读取授权范围…' }}</p>
     <template v-else>
       <p v-if="error" role="alert">{{ error }}</p>
       <p v-if="success" role="status">{{ success }}</p>
-      <div v-if="monitor" class="inbox">
-        <section class="panel queue">
+      <div v-if="monitor" :key="demo ? tab : undefined" class="inbox">
+        <section class="panel queue" :class="{ 'demo-queue': demo }">
           <div class="section-title">
             <h2>{{ tab }} <strong>{{ list.length }}</strong></h2>
             <span v-if="tab !== '已处理'">未确认 {{ list.filter(a => a.status === 'NEW').length }} · 已确认 {{ list.filter(a => a.status === 'ACK').length }}</span>
@@ -228,8 +263,8 @@ async function handle(action: Action) {
               <small>{{ productionTime(a.triggeredAt) }}</small><small v-if="a.corrected">来源已更正</small></div>
           </button>
         </section>
-        <aside class="panel">
-          <div class="section-title"><h2>预警详情</h2><button :disabled="busy" v-if="detail" @click="changeTab('历史趋势', detail.metricId)">查看趋势 ↗</button></div>
+        <aside :key="demo ? selected : undefined" class="panel">
+          <div class="section-title"><h2>预警详情</h2><button :disabled="busy" v-if="detail" @click="changeTab('历史趋势', detail)">查看趋势 ↗</button></div>
           <template v-if="detail">
             <h3>{{ detail.metricName }} · {{ detail.batchNo }}</h3>
             <div class="values">
@@ -277,7 +312,8 @@ async function handle(action: Action) {
               <option value="">通用规则</option><option v-for="[id, name] in points" :key="id" :value="id">{{ name }}</option>
             </select></label>
           </fieldset>
-          <ProductionTrend v-if="tab === '历史趋势' && metricId" :metric-id="metricId" :key="metricId" @denied="expire" />
+          <ProductionTrend v-if="tab === '历史趋势' && metricId" :metric-id="metricId" :key="metricId"
+            :preview-samples="preview?.trends[metricId]" :preview-reading="previewReading" @denied="expire" />
           <template v-else-if="metric">
             <h3>{{ metric.name }} · {{ current ? (current.enabled ? '生效中' : '已停用') + ' · V' + current.version : '未配置' }}</h3>
             <p class="hint">优先使用已启用的位号规则，其余按通用规则判定。等于界限视为正常。更改只影响后续新记录。</p>

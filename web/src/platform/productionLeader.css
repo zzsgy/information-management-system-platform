@@ -28,6 +28,7 @@
 .sync { margin-left: auto; }
 .sync span, .leader [role=status] { color: var(--jade); }
 .sync span::before { display: inline-block; content: ""; margin-right: 8px; background: currentColor; width: 8px; height: 8px; border-radius: 50%; }
+.sync span.sample { color: var(--orange); font-weight: 600; }
 .sync span.lost, .leader [role=alert] { color: var(--red); }
 .leader > p { margin: 16px 0; }
 .leader :deep(button), .leader :deep(input), .leader :deep(textarea), .leader :deep(select) {
@@ -83,6 +84,7 @@ dl { display: grid; grid-template-columns: 5.2em 1fr; gap: 9px; }
 @media (max-width: 1100px) {
   .inbox { grid-template-columns: 1fr; }
   .inbox .panel { min-height: auto; max-height: none; }
+  .inbox .demo-queue { max-height: 48dvh; }
   .sync { margin: 0; }
 }
 @media (max-width: 670px) {

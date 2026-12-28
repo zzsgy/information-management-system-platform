@@ -58,6 +58,9 @@ const full = ref(false);
 const scene = ref<BoardScene>("all"), touring = ref(false);
 const canMonitor = computed(() => !props.previewData && can("PLATFORM.PRODUCTION_LEADER_VIEW"));
 const view = ref<"overview" | "detail" | "history" | "alerts">(props.openAlerts && canMonitor.value ? "alerts" : "overview");
+// 切换大屏视图时回到正式数据。切换数据来源时重建子页，避免轮询响应和表单草稿串入演示。
+const monitoringDemo = ref(false);
+watch(view, () => { monitoringDemo.value = false; });
 const detail = computed(() => view.value === "detail");
 const monitoring = computed(() => canMonitor.value && (view.value === "history" || view.value === "alerts"));
 const shop = ref(""),
@@ -605,7 +608,7 @@ onUnmounted(() => {
         <button @click="actionMessage = ''">关闭</button></span
       >
     </div>
-    <ProductionLeader v-if="monitoring" :key="view" :history="view === 'history'" />
+    <ProductionLeader v-if="monitoring" :key="view + monitoringDemo" v-model:demo="monitoringDemo" :history="view === 'history'" />
     <template v-else-if="data">
       <div class="metrics panel">
         <button

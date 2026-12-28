@@ -9,10 +9,14 @@ interface Sample {
   value: string | null; unit: string | null; measuredAt: string | null; recordedAt: string | null;
   occurrence: number | null; rev: number | null; pointTag: string | null; readingId: string | null;
 }
-const props = defineProps<{ metricId: string; batchId?: string }>();
+const props = defineProps<{
+  metricId: string; batchId?: string;
+  /** 模拟指标切换时按指标重建图表，不向业务接口传递模拟编号。 */
+  previewSamples?: Sample[]; previewReading?: string;
+}>();
 const emit = defineEmits<{ denied: [] }>();
-const samples = ref<Sample[]>([]), batch = ref(props.batchId || ""), equipment = ref("");
-const loading = ref(false), error = ref(""), selected = ref("");
+const samples = ref<Sample[]>(props.previewSamples ?? []), batch = ref(props.batchId || ""), equipment = ref("");
+const loading = ref(false), error = ref(""), selected = ref(props.previewReading || "");
 async function load() {
   loading.value = true;
   error.value = "";
@@ -24,7 +28,7 @@ async function load() {
     if (e instanceof ApiError && [401, 403].includes(e.status)) emit("denied");
   } finally { loading.value = false; }
 }
-onMounted(load);
+onMounted(() => { if (!props.previewSamples) void load(); });
 const batches = computed(() => new Map(samples.value.map(s => [s.batchId, s.batchNo])));
 const devices = computed(() => [...new Set(samples.value.map(s => s.equipmentSnapshot).filter(Boolean))]);
 const visible = computed(() => samples.value.filter(s => (!batch.value || batch.value === s.batchId)
@@ -70,7 +74,7 @@ const active = computed(() => valid.value.find(s => s.readingId === selected.val
         <option value="">全部设备</option>
         <option v-for="d in devices" :key="d!" :value="d">{{ d }}</option>
       </select></label>
-      <button type="button" class="secondary" :disabled="loading" @click="load">刷新趋势</button>
+      <button v-if="!previewSamples" type="button" class="secondary" :disabled="loading" @click="load">刷新趋势</button>
     </div>
     <p v-if="error" role="alert">{{ error }}</p>
     <p v-else-if="loading">正在读取记录…</p>
