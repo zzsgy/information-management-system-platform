@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ConfirmedDateField from "../components/ConfirmedDateField.vue";
 import { computed, ref, watch, onMounted } from "vue";
 import Icon from "../preview/PlatformIcon.vue";
 import { api, can, query, profile } from "./api";
@@ -196,9 +197,18 @@ function saved() {
     <div class="panel cost-panel">
       <slot />
       <form class="cost-filter" @submit.prevent="load()">
-        <label>开始日期<input type="date" v-model="filters.from" /></label>
         <label
-          >结束日期<input type="date" v-model="filters.to" :min="filters.from"
+          >开始日期<ConfirmedDateField
+            time-zone="Asia/Shanghai"
+            type="date"
+            v-model="filters.from"
+        /></label>
+        <label
+          >结束日期<ConfirmedDateField
+            time-zone="Asia/Shanghai"
+            type="date"
+            v-model="filters.to"
+            :min="filters.from"
         /></label>
         <label
           >{{ vehicle ? "费用项目" : "费用类别"
@@ -317,10 +327,12 @@ function saved() {
             </div>
             <div class="range" role="group" aria-label="下次保养日期">
               下次保养日期<span
-                ><input
+                ><ConfirmedDateField
+                  time-zone="Asia/Shanghai"
                   aria-label="保养开始日期"
                   type="date"
-                  v-model="filters.serviceFrom" />至<input
+                  v-model="filters.serviceFrom" />至<ConfirmedDateField
+                  time-zone="Asia/Shanghai"
                   aria-label="保养结束日期"
                   type="date"
                   :min="filters.serviceFrom"

@@ -72,8 +72,8 @@ export const statuses = {
   ...carStates,
   OVERDUE: "逾期未归",
   OUT: "已出车",
-  BUSY: "已派车",
-  BOOKED: "有预约",
+  BUSY: "超时未出车",
+  BOOKED: "派出待出行",
   REVIEW: "待核对收车",
 };
 export interface CarChoice {
@@ -81,6 +81,10 @@ export interface CarChoice {
   model: string;
   seats: number;
   status: keyof typeof statuses;
+  /** 仅对有权查阅本次用车单的人员展示。 */
+  rider?: string;
+  destination?: string;
+  endsAt?: string;
   /** 选车时的冲突原因、上次读数或首次登记值。 */
   reason?: string;
   previousKm?: number;
@@ -125,6 +129,42 @@ export interface Trip {
   /** 费用按行返回，偏差选择绑定流水编号，重复项目不合并。 */
   costs?: { id: string; item: string; amount: number; note: string }[];
   events: { action: Action; name: string; createdAt: string }[];
+}
+/** 状态取自车队查询。同车多次预约时优先显示实际行驶或待核对的一单，其余按计划时间先后匹配。
+ * 看不到当前行程时不拿其他预约替代，车辆状态不依赖客户端推算。 */
+export function withVisibleRoutes(
+  cars: CarChoice[],
+  trips: Trip[],
+  now = Date.now(),
+): CarChoice[] {
+  const active = new Map<string, Trip>();
+  for (const trip of trips) {
+    if (!trip.plate || trip.state !== "DISPATCHED") continue;
+    const kind = trip.arrivedAt
+      ? "REVIEW"
+      : trip.departedAt
+        ? trip.overdue
+          ? "OVERDUE"
+          : "OUT"
+        : Date.parse(trip.startsAt) <= now
+          ? "BUSY"
+          : "BOOKED";
+    const key = trip.plate + ":" + kind;
+    const earlier = active.get(key);
+    if (!earlier || Date.parse(earlier.startsAt) > Date.parse(trip.startsAt))
+      active.set(key, trip);
+  }
+  return cars.map((car) => {
+    const row = active.get(car.plate + ":" + car.status);
+    return row
+      ? {
+          ...car,
+          rider: row.rider || row.applicant,
+          destination: row.destination,
+          endsAt: row.endsAt,
+        }
+      : car;
+  });
 }
 /** 车库核对字段及缺少费用项的兜底选项。 */
 export const reviewFields: Record<string, string> = {

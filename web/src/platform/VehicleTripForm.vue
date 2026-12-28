@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ConfirmedDateField from "../components/ConfirmedDateField.vue";
 import { computed, reactive, ref, onMounted } from "vue";
 import { api, dateTime } from "./api";
 import { localMinute, money } from "./expenses";
@@ -193,13 +194,15 @@ async function save() {
               required
           /></label>
           <label
-            >出发时间<input
+            >出发时间<ConfirmedDateField
+              time-zone="Asia/Shanghai"
               type="datetime-local"
               v-model="draft.startsAt"
               required
           /></label>
           <label
-            >预计归还时间<input
+            >预计归还时间<ConfirmedDateField
+              time-zone="Asia/Shanghai"
               type="datetime-local"
               v-model="draft.endsAt"
               required
@@ -275,7 +278,11 @@ async function save() {
       <div class="flow-dialog-fields">
         <label
           >{{ mode === "depart" ? "实际出车时间" : "实际收车时间"
-          }}<input type="datetime-local" v-model="draft.time" required
+          }}<ConfirmedDateField
+            time-zone="Asia/Shanghai"
+            type="datetime-local"
+            v-model="draft.time"
+            required
         /></label>
         <template v-if="mode === 'depart'">
           <label>出车前公里数<input readonly :value="trip.previousKm" /></label>

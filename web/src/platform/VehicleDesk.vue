@@ -1,21 +1,21 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted } from "vue";
+import { ref, computed, onMounted, onUnmounted, watch } from "vue";
 import ExpenseDesk from "./ExpenseDesk.vue";
 import ExpenseForm from "./ExpenseForm.vue";
 import VehicleTeam from "./VehicleTeam.vue";
 import VehicleTripForm from "./VehicleTripForm.vue";
-import { money } from "./expenses";
-import { api, can, dateTime } from "./api";
+import VehicleFleet from "./VehicleFleet.vue";
+import VehicleRecord from "./VehicleRecord.vue";
+import { api, can, type Page } from "./api";
 import OfficeList from "./OfficeList.vue";
 import OfficeDialog from "./OfficeDialog.vue";
 import { saveOffice, type OfficeListRef } from "./office";
 import {
   actions,
+  withVisibleRoutes,
   carStates,
   stages,
-  statuses,
   titles,
-  issueLabel,
   type Action,
   type Team,
   type CarChoice,
@@ -62,8 +62,34 @@ const overduePlates = computed(
       fleet.value.filter((v) => v.status === "OVERDUE").map((v) => v.plate),
     ),
 );
+/** 逾期未归、未按时发车依次置顶。 */
+function urgency(v: CarChoice) {
+  return v.status === "OVERDUE" ? 2 : v.status === "BUSY" ? 1 : 0;
+}
 let ticker: number,
   revision = 0;
+/** 车辆状态接口不含人员资料。仅从当前员工有权查看的在途单据中补齐派车信息。 */
+async function attachRoutes(cars: CarChoice[], token: number) {
+  if (
+    !cars.some((v) =>
+      ["BUSY", "OUT", "OVERDUE", "BOOKED", "REVIEW"].includes(v.status),
+    )
+  )
+    return;
+  const routes: Trip[] = [];
+  // 只读取已派出的在途单，不遍历历史记录，离开调度页后停止翻页。
+  for (let n = 1; ; n++) {
+    const result = await api<Page<Trip>>(
+      "/office/trips?filter=DISPATCHED&page=" + n,
+      {},
+      false,
+    );
+    if (token !== revision || page.value !== "trips") return;
+    routes.push(...result.items);
+    if (!result.hasNext || !result.items.length) break;
+  }
+  fleet.value = withVisibleRoutes(cars, routes);
+}
 /** 每分钟刷新车辆状态及可用岗位，不重置已打开的表单。 */
 async function refreshCars() {
   const token = ++revision;
@@ -73,17 +99,24 @@ async function refreshCars() {
       api<Team>("/office/vehicle-team", {}, false),
     ]);
     if (token === revision) {
-      fleet.value = data.sort(
-        (a, b) =>
-          Number(b.status === "OVERDUE") - Number(a.status === "OVERDUE"),
-      );
+      fleet.value = data.sort((a, b) => urgency(b) - urgency(a));
       team.value = roles;
       fleetError.value = "";
+      if (page.value === "trips" && !focusId) {
+        try {
+          await attachRoutes(fleet.value, token);
+        } catch {
+          /* 详情不可用时保留本次最新车况，不沿用上次人员资料。 */
+        }
+      }
     }
   } catch (e) {
     if (token === revision) fleetError.value = (e as Error).message;
   }
 }
+watch(page, (value) => {
+  if (value === "trips") void refreshCars();
+});
 onMounted(() => {
   void refreshCars();
   ticker = window.setInterval(() => {
@@ -203,177 +236,72 @@ function saved() {
           {{ tab.name }}
         </button>
       </div>
-      <div v-if="page !== 'travel'" class="fleet">
-        <div class="fleet-title">
-          <strong>车辆状态</strong
-          ><span
-            >{{ fleet.length }} 辆 · 暂无安排
-            {{ fleet.filter((v) => v.status === "ACTIVE").length }} 辆</span
-          >
-          <b v-if="overduePlates.size" class="overdue"
-            >{{ overduePlates.size }} 辆逾期未归</b
-          >
-        </div>
-        <div v-if="fleetError" role="alert">{{ fleetError }}</div>
-        <div v-else-if="fleet.length" class="fleet-grid">
-          <div
-            v-for="v in fleet"
-            :key="v.plate"
-            class="fleet-card"
-            :class="{ late: v.status === 'OVERDUE' }"
-          >
-            <strong>{{ v.plate }}</strong
-            ><span :class="v.status">{{ statuses[v.status] }}</span>
-            <small>{{ v.model }} · {{ v.seats }} 座</small>
-          </div>
-        </div>
-        <small v-else>尚未登记车辆</small>
-      </div>
+      <VehicleFleet v-if="page === 'trips'" :cars="fleet" :error="fleetError" />
     </template>
     <template #default="{ row }">
       <template v-if="'model' in row">
         <div class="office-main">
           <div class="office-heading">
             <strong>{{ row.plate }}</strong
-            ><span
-              class="office-tag"
-              :class="{
-                quiet: row.state !== 'ACTIVE',
-                overdue: overduePlates.has(row.plate),
-              }"
-              >{{
-                statuses[
-                  fleet.find((v) => v.plate === row.plate)?.status ?? row.state
-                ]
-              }}</span
+            ><span class="office-meta"
+              >{{ row.model }} · {{ row.seats }} 座</span
             >
+            <span v-if="row.state !== 'ACTIVE'" class="office-tag quiet">{{
+              carStates[row.state]
+            }}</span>
           </div>
-          <div class="office-meta">{{ row.model }} · {{ row.seats }} 座</div>
         </div>
         <button v-if="manager" class="secondary" @click="edit(row)">
           编辑车辆
         </button>
       </template>
-      <template v-else>
-        <div class="office-main">
-          <div class="office-heading">
-            <strong>{{ row.destination }}</strong
-            ><span class="office-tag" :class="{ quiet: !actions[row.stage] }">{{
-              stages[row.stage]
-            }}</span>
-            <span v-if="row.direct" class="office-tag quiet">直接派车</span>
-            <span
-              v-if="
-                row.overdue ||
-                (row.state === 'DISPATCHED' &&
-                  row.departedAt &&
-                  !row.arrivedAt &&
-                  row.plate &&
-                  overduePlates.has(row.plate))
-              "
-              class="overdue"
-              >逾期未归</span
-            >
-          </div>
-          <div class="office-meta">
-            <span
-              >{{ row.rider || row.applicant }} · {{ row.department }} ·
-              {{ row.passengers }} 人</span
-            >
-            <span
-              >{{ dateTime(row.startsAt) }} 至 {{ dateTime(row.endsAt) }}</span
-            >
-          </div>
-          <span>{{ row.purpose }}</span>
-          <div v-if="row.plate || row.dispatchNote" class="office-meta">
-            <span v-if="row.plate"
-              >{{ row.plate }} · 驾驶员 {{ row.driver }}</span
-            >
-            <span>{{ row.dispatchNote }}</span>
-          </div>
-          <div v-if="row.departedAt" class="travel-log">
-            <span
-              >出车　{{ dateTime(row.departedAt) }} · {{ row.outKm }} 公里</span
-            >
-            <span v-if="row.arrivedAt || row.returnedAt"
-              >回厂　{{ dateTime((row.arrivedAt || row.returnedAt)!) }} ·
-              {{ row.inKm }} 公里</span
-            >
-            <strong v-if="row.distance != null"
-              >行驶 {{ row.distance }} 公里</strong
-            >
-            <small
-              >出车检查　{{ row.carCheck }}　{{ row.cleanCheck }}　{{
-                row.checkNote
-              }}</small
-            >
-            <small v-if="row.parking"
-              >停放位置　{{ row.parking }}　回厂车况　{{
-                row.returnCheck
-              }}</small
-            >
-            <span class="trip-amount" v-for="cost in row.costs" :key="cost.id"
-              >{{ cost.item }} {{ money(cost.amount) }} {{ cost.note }}</span
-            >
-            <small v-if="row.differences?.length" class="overdue"
-              >信息偏差　{{
-                row.differences.map((key) => issueLabel(row, key)).join("、")
-              }}　{{ row.differenceNote }}</small
-            >
-            <small v-else-if="row.checkedAt && row.differences"
-              >相关信息核对无误</small
-            >
-          </div>
-          <div v-else-if="row.returnedAt" class="office-meta">
-            {{ dateTime(row.returnedAt) }} 归还 · 历史记录未登记公里数
-          </div>
-          <span v-if="row.reason" class="office-meta"
-            >驳回原因　{{ row.reason }}</span
-          >
-          <details v-if="row.events.length" class="history">
-            <summary>办理记录 · {{ row.events.length }}</summary>
-            <div v-for="(event, index) in row.events" :key="index">
-              {{ dateTime(event.createdAt) }}　{{ event.name }} ·
-              {{ titles[event.action] }}
-            </div>
-          </details>
-        </div>
-        <div class="office-actions">
+      <VehicleRecord
+        v-else
+        :row="row"
+        :focused="!!focusId"
+        :late="
+          !!(
+            row.overdue ||
+            (row.stage === 'RETURN' &&
+              row.plate &&
+              overduePlates.has(row.plate))
+          )
+        "
+      >
+        <button
+          v-if="row.mine && row.state === 'PENDING'"
+          class="text-button"
+          @click="open('cancel', row)"
+        >
+          取消申请
+        </button>
+        <button
+          v-if="supervisor && row.state === 'DISPATCHED' && !row.departedAt"
+          class="text-button"
+          @click="open('void', row)"
+        >
+          撤销派车
+        </button>
+        <template v-if="row.handler && actions[row.stage]">
           <button
-            v-if="row.mine && row.state === 'PENDING'"
-            class="text-button"
-            @click="open('cancel', row)"
-          >
-            取消申请
-          </button>
-          <button
-            v-if="supervisor && row.state === 'DISPATCHED' && !row.departedAt"
-            class="text-button"
-            @click="open('void', row)"
-          >
-            撤销派车
-          </button>
-          <template v-if="row.handler && actions[row.stage]">
-            <button
-              v-if="row.state === 'PENDING'"
-              class="secondary"
-              @click="open('reject', row)"
-            >
-              驳回
-            </button>
-            <button class="primary" @click="open(actions[row.stage]!, row)">
-              {{ titles[actions[row.stage]!] }}
-            </button>
-          </template>
-          <button
-            v-if="manager && row.departedAt"
+            v-if="row.state === 'PENDING'"
             class="secondary"
-            @click="expense = row"
+            @click="open('reject', row)"
           >
-            登记费用
+            驳回
           </button>
-        </div>
-      </template>
+          <button class="primary" @click="open(actions[row.stage]!, row)">
+            {{ titles[actions[row.stage]!] }}
+          </button>
+        </template>
+        <button
+          v-if="manager && row.departedAt"
+          class="secondary"
+          @click="expense = row"
+        >
+          登记费用
+        </button>
+      </VehicleRecord>
     </template>
   </OfficeList>
   <VehicleTripForm
@@ -437,118 +365,8 @@ function saved() {
   </OfficeDialog>
 </template>
 <style scoped>
-.history {
-  font-size: 13px;
-  color: var(--text-secondary);
-  line-height: 1.8;
-}
-.history summary {
-  cursor: pointer;
-  width: fit-content;
-  color: var(--brand);
-}
-.fleet-card.late,
-.office-heading .office-tag.overdue,
-.overdue {
-  color: var(--danger);
-  background: var(--danger-soft);
-  border-color: var(--danger);
-}
-.overdue {
-  padding: 4px 8px;
-  border-radius: 6px;
-  font-size: 13px;
-}
-.fleet-card.late span,
-.travel-log small.overdue {
-  color: var(--danger);
-  font-weight: 650;
-}
-.trip-amount {
-  font-size: 13px;
-  color: var(--brand);
-  font-weight: 550;
-}
 .travel-tabs {
   flex-wrap: wrap;
   gap: 0 20px;
-}
-.fleet {
-  padding: 18px 0;
-  border-bottom: 1px solid var(--line);
-}
-.fleet-title {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 14px;
-  align-items: baseline;
-  margin-bottom: 12px;
-}
-.fleet-title span,
-.fleet-card small {
-  font-size: 13px;
-  color: var(--text-secondary);
-}
-.fleet-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(214px, 100%), 1fr));
-  gap: 10px;
-  max-height: 195px;
-  overflow: auto;
-}
-.fleet-card {
-  background: var(--surface-muted);
-  border-radius: 10px;
-  border: 1px solid var(--line);
-  padding: 14px;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 8px;
-  align-items: center;
-  overflow-wrap: anywhere;
-}
-.fleet-card small {
-  grid-column: 1/-1;
-}
-.fleet-card span {
-  font-size: 12px;
-  color: var(--text-secondary);
-  display: flex;
-  align-items: center;
-  gap: 5px;
-}
-.fleet-card span::before {
-  content: "";
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: currentColor;
-}
-.fleet-card .ACTIVE::before {
-  background: #23926d;
-}
-.fleet-card :is(.BUSY, .OUT, .BOOKED) {
-  color: var(--brand);
-}
-.fleet-card .SERVICE::before {
-  background: #e48e21;
-}
-.travel-log {
-  display: flex;
-  align-items: center;
-  gap: 8px 20px;
-  flex-wrap: wrap;
-  padding: 10px 14px;
-  background: var(--surface-muted);
-  border-radius: 8px;
-  font-size: 13px;
-}
-.travel-log strong {
-  color: var(--brand);
-}
-.travel-log small {
-  width: 100%;
-  font-size: 13px;
-  color: var(--text-secondary);
 }
 </style>

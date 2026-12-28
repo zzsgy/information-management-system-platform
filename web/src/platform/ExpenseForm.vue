@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ConfirmedDateField from "../components/ConfirmedDateField.vue";
 import { ref, onMounted, computed } from "vue";
 import { api } from "./api";
 import { saveOffice } from "./office";
@@ -112,7 +113,13 @@ async function save() {
           <option v-for="v in plates" :key="v.plate">{{ v.plate }}</option>
         </select></label
       >
-      <label>发生日期<input v-model="day" type="date" required /></label>
+      <label
+        >发生日期<ConfirmedDateField
+          time-zone="Asia/Shanghai"
+          v-model="day"
+          type="date"
+          required
+      /></label>
       <label
         >金额（元）<input
           v-model="amount"
@@ -134,7 +141,11 @@ async function save() {
             placeholder="选填"
         /></label>
         <label
-          >下次保养日期<input type="date" v-model="next" :min="day"
+          >下次保养日期<ConfirmedDateField
+            time-zone="Asia/Shanghai"
+            type="date"
+            v-model="next"
+            :min="day"
         /></label>
       </template>
     </div>

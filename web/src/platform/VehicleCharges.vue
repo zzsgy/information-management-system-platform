@@ -1,56 +1,95 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, nextTick, ref } from "vue";
 import { vehicleItems, money } from "./expenses";
 import { chargeTotal, type TripCharge } from "./vehicleCosts";
 
-/** 行数据由收车表单持有，取消时一并丢弃。 */
+/** 司机收车可不登记费用，按需增减明细行。 */
 const costs = defineModel<TripCharge[]>({ required: true });
-/** 草稿合计只供预览，实际入账金额由服务器按行检查。 */
+const body = ref<HTMLTableSectionElement>();
+/** 金额逐行换算成分后汇总，输入无效时提示核对。 */
 const total = computed(() => chargeTotal(costs.value));
+/** 新增后把焦点留在新行，长清单不需要滚回顶部。 */
+async function add() {
+  costs.value.push({ item: "加油", amount: "", note: "" });
+  await nextTick();
+  body.value
+    ?.querySelectorAll("select")
+    .item(costs.value.length - 1)
+    ?.focus();
+}
 </script>
 <template>
   <section class="trip-charges" aria-label="随车费用">
     <header>
-      <strong>随车费用</strong>
+      <strong>随车费用</strong><span>{{ costs.length }} 笔</span>
+    </header>
+    <table v-if="costs.length">
+      <colgroup>
+        <col class="kind" />
+        <col class="amount" />
+        <col />
+        <col class="remove" />
+      </colgroup>
+      <thead>
+        <tr>
+          <th scope="col">费用项目</th>
+          <th scope="col">金额（元）</th>
+          <th scope="col">备注</th>
+          <th scope="col">操作</th>
+        </tr>
+      </thead>
+      <tbody ref="body">
+        <template v-for="(line, index) in costs" :key="index">
+          <tr>
+            <td>
+              <select aria-label="费用项目" v-model="line.item">
+                <option v-for="item in vehicleItems" :key="item">
+                  {{ item }}
+                </option>
+              </select>
+            </td>
+            <td>
+              <input
+                aria-label="金额（元）"
+                v-model.trim="line.amount"
+                inputmode="decimal"
+                required
+                maxlength="13"
+                placeholder="0.00"
+              />
+            </td>
+            <td>
+              <input
+                aria-label="备注"
+                v-model.trim="line.note"
+                maxlength="500"
+                :placeholder="line.item === '保养' ? '保养内容' : '选填'"
+              />
+            </td>
+            <td>
+              <button
+                type="button"
+                class="text-button"
+                :aria-label="'删除第' + (index + 1) + '笔费用'"
+                @click="costs.splice(index, 1)"
+              >
+                删除
+              </button>
+            </td>
+          </tr>
+        </template>
+      </tbody>
+    </table>
+    <small v-else>未产生费用可直接提交</small>
+    <footer>
       <button
         type="button"
         class="secondary"
         :disabled="costs.length >= 50"
-        @click="costs.push({ item: '加油', amount: '', note: '' })"
+        @click="add"
       >
         ＋ 新增费用
       </button>
-    </header>
-    <div v-for="(line, index) in costs" :key="index" class="charge-line">
-      <label
-        >项目<select v-model="line.item">
-          <option v-for="item in vehicleItems" :key="item">{{ item }}</option>
-        </select></label
-      >
-      <label
-        >金额（元）<input
-          v-model.trim="line.amount"
-          inputmode="decimal"
-          maxlength="13"
-          placeholder="0.00"
-          required
-      /></label>
-      <label class="note"
-        >备注<input v-model.trim="line.note" maxlength="500" placeholder="选填"
-      /></label>
-      <button
-        type="button"
-        class="text-button"
-        :aria-label="'删除第' + (index + 1) + '笔费用'"
-        @click="costs.splice(index, 1)"
-      >
-        删除
-      </button>
-    </div>
-    <footer>
-      <span>{{
-        costs.length ? costs.length + " 笔费用" : "本次未发生费用可直接提交"
-      }}</span>
       <strong aria-live="polite">{{
         total == null ? "请核对金额，最多两位小数" : "合计 " + money(total)
       }}</strong>
@@ -59,36 +98,66 @@ const total = computed(() => chargeTotal(costs.value));
 </template>
 <style scoped>
 .trip-charges {
+  min-width: 0;
   display: grid;
-  gap: 12px;
+  gap: 10px;
+  padding-top: 12px;
   border-top: 1px solid var(--line);
-  padding-top: 14px;
 }
 .trip-charges :is(header, footer) {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  gap: 10px;
   flex-wrap: wrap;
 }
-.charge-line {
-  display: grid;
-  grid-template-columns:
-    minmax(104px, 1fr) minmax(110px, 1fr) minmax(0, 1.5fr)
-    auto;
-  align-items: end;
-  gap: 10px;
-}
-.charge-line button {
-  color: var(--danger);
-  min-height: 40px;
-}
-.trip-charges footer {
+.trip-charges header span,
+.trip-charges small {
   font-size: 13px;
   color: var(--text-secondary);
+}
+.trip-charges table {
+  border-collapse: collapse;
+  table-layout: fixed;
+  width: 100%;
+  min-width: 0;
+}
+.kind {
+  width: 24%;
+}
+.amount {
+  width: 22%;
+}
+.remove {
+  width: 52px;
+}
+.trip-charges :is(th, td) {
+  padding: 5px;
+  text-align: left;
+  border: 0;
+  white-space: normal;
+}
+.trip-charges th {
+  font-size: 12px;
+  color: var(--text-secondary);
   background: var(--surface-muted);
-  border-radius: 8px;
-  padding: 12px;
+  padding-block: 9px;
+}
+.trip-charges td :is(input, select) {
+  box-sizing: border-box;
+  min-width: 0;
+  width: 100%;
+  height: 38px;
+  padding: 6px 8px;
+  font-size: 13px;
+}
+.trip-charges td button {
+  color: var(--danger);
+  padding: 6px 0;
+  font-size: 13px;
+  white-space: nowrap;
+}
+.trip-charges footer {
+  justify-content: space-between;
 }
 .trip-charges footer strong {
   font-size: 15px;
@@ -96,17 +165,21 @@ const total = computed(() => chargeTotal(costs.value));
   font-variant-numeric: tabular-nums;
 }
 @media (max-width: 580px) {
-  .charge-line {
-    grid-template-columns: 1fr 1fr auto;
-    border-bottom: 1px solid var(--line);
-    padding-bottom: 12px;
+  .trip-charges :is(th, td) {
+    padding: 5px 2px;
   }
-  .charge-line .note {
-    grid-column: 1/3;
-    grid-row: 2;
+  .kind {
+    width: 30%;
   }
-  .charge-line button {
-    grid-row: 2;
+  .amount {
+    width: 26%;
+  }
+  .remove {
+    width: 34px;
+  }
+  .trip-charges td :is(input, select) {
+    padding: 4px;
+    font-size: 12px;
   }
 }
 </style>

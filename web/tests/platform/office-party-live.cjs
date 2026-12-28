@@ -894,7 +894,10 @@ async function main() {
   );
   await shot(m, "dispatch");
   await button(win, "取消").click();
-  await button(m, "出行记录").click();
+  for (const tab of ["待我办理", "车辆台账", "出行记录"]) {
+    await button(m, tab).click();
+    await expect(m.locator(".fleet")).toHaveCount(0);
+  }
   await filter(m);
   await expect(m.locator(".travel-log")).toContainText("31.4 公里");
   await button(m, "登记费用").click();
@@ -903,7 +906,12 @@ async function main() {
   await win.getByLabel("备注").fill("停车" + suffix);
   await button(win, "保存记录").click();
   await expect(win).toHaveCount(0);
-  await expect(m.locator(".travel-log")).toContainText("停车费");
+  // 列表展示合计，展开后才能看到逐笔费用。
+  await m.locator(".trip-record summary").click();
+  await expect(
+    m.locator(".trip-record .charge").filter({ hasText: "停车" + suffix }),
+  ).toContainText("停车费");
+  await shot(m, "trip-detail");
   await button(m, "费用与保养").click();
   await m.locator(".cost-keyword input").fill(suffix);
   await button(m, "查询").click();
@@ -959,7 +967,31 @@ async function main() {
   await expect(
     latePage.locator(".fleet-card.late").filter({ hasText: plate }),
   ).toContainText("逾期未归");
+  const visibleCar = latePage
+    .locator(".fleet-card.late")
+    .filter({ hasText: plate });
+  await expect(visibleCar).toContainText(schedule.destination);
+  await expect(visibleCar).toContainText("预计收车");
   await latePage.close();
+  // 按真实司机权限从单号直达回厂，点输入框左侧应打开时间选择器。取消草稿不写账。
+  const driverPage = await open(driver, "vehicles?trip=" + lateId);
+  await button(driverPage, "登记回厂").click();
+  const returnForm = driverPage.locator("dialog.office-dialog");
+  await returnForm
+    .getByLabel("实际收车时间")
+    .click({ position: { x: 9, y: 16 } });
+  await button(driverPage.locator(".time-selection-dialog"), "确定").click();
+  for (const value of ["5.60", "136.70"]) {
+    await button(returnForm, "＋ 新增费用").click();
+    await returnForm.getByLabel("金额（元）").last().fill(value);
+  }
+  await expect(returnForm.locator(".trip-charges thead tr")).toHaveCount(1);
+  await expect(returnForm.locator(".trip-charges footer")).toContainText(
+    "142.30",
+  );
+  await shot(driverPage, "driver-charge");
+  await button(returnForm, "取消").click();
+  await driverPage.close();
   await request(driver, late + "/return", {
     ...arrival,
     time: new Date().toISOString(),
