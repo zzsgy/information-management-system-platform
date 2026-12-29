@@ -1,3 +1,4 @@
+import { productionLocal } from "./productionApi";
 import { minutesBetween } from "./productionExecution";
 import { maxtarSamples } from "./productionMaxtarDemo";
 import type { BatchRecord, LeaderBatch } from "./productionBatchComparison";
@@ -266,8 +267,14 @@ export function addDemoReading(s: DemoSession, b: DemoBatch, value: number, at =
 /** 这批演示纸单只在历史目录和趋势中可见，不进入在产队列或在线预警。 */
 function appendMaxtarHistory(session: DemoSession) {
   const product = { routeCode: "HPR35", productName: "MaXtar 35 HPR", productVersion: 1, executionSite: "B33" };
-  const timers = ["升温至92℃", "反应", "降温"];
-  const viscosity = ["92℃粘度（在线）", "92℃粘度（手动）", "溶解结束粘度（在线）", "降温结束粘度", "反应结束粘度"];
+  // 按原次序追加模拟子项，保留既有纸单的指标 ID、默认前三条曲线及其配色。
+  const timers = [
+    "升温至92℃", "反应", "降温", "加水至28℃", "升温前等待", "溶解", "加料", "调节pH", "乙酸搅拌", "静置", "转移",
+  ];
+  const viscosity = [
+    "92℃粘度（在线）", "92℃粘度（手动）", "溶解结束粘度（在线）", "降温结束粘度", "反应结束粘度",
+    "溶解结束粘度（手动）", "加NaOH+AGE后粘度", "加60%乙酸后粘度",
+  ];
   const sugar = { nodeKey: "SUGAR", displayNo: "01", nodeName: "溶糖", formName: "溶糖过程记录" };
   const emulsion = { nodeKey: "EMULSIFY", displayNo: "02", nodeName: "乳化", formName: "乳化过程记录" };
   // 趋势根据最近批次定位到这组样本，原演示的规则维护和录入顺序保持不变。
@@ -290,10 +297,10 @@ function appendMaxtarHistory(session: DemoSession) {
   metric(emulsion, "D2", "粒径", "粒径2", "μm");
 
   for (const sample of maxtarSamples) {
-    const { no: id, slots } = sample;
+    const { no: id, slots, vis } = sample;
     // 沿用原模拟纸单的测量时点。偏移量以分钟计，跨日仍按北京时间计算。
     const at = (time: string, offset = 0) => new Date(Date.parse(time + "+08:00") + offset * 60000).toISOString();
-    const [[start, heated], [, reacted], [, cooled]] = slots;
+    const [[start, heated], [reactionStart, reacted], [, cooled]] = slots;
     const firstAt = at(start), lastAt = at(cooled, 81);
     const batch: DemoBatch = {
       ...product, id, batchNo: id, dataOrigin: "MANUAL", stored: false, createdAt: firstAt, firstAt, lastAt,
@@ -306,7 +313,22 @@ function appendMaxtarHistory(session: DemoSession) {
       },
     };
     session.demoBatches.push(batch);
-    slots.forEach(([startTime, endTime], i) => {
+    // 仅在演示中按样本时刻生成可复现的分段，分段可与升温、降温总时段重叠，不参与累计。
+    // 起止字段与原纸单一样使用北京时间，记录时刻才转成 UTC。
+    const shift = (time: string, minutes: number) => productionLocal(at(time, minutes)).slice(0, 16);
+    const seed = Number(start.slice(-2));
+    const watered = shift(start, 11 + seed % 15);
+    const dissolved = shift(heated, 4);
+    const adjusted = shift(reacted, 10 + seed % 7);
+    const rested = shift(cooled, 8 + seed % 3);
+    const intervals = [
+      ...slots,
+      [start, watered], [watered, shift(watered, 14 + seed % 5)],
+      [shift(dissolved, -(125 + seed % 11)), dissolved], [shift(reactionStart, -(1 + seed % 2)), reactionStart],
+      [reacted, adjusted], [adjusted, shift(adjusted, 5 + seed % 6)],
+      [cooled, rested], [rested, shift(rested, 8 + seed % 5)],
+    ];
+    intervals.forEach(([startTime, endTime], i) => {
       const duration = record(session, batch, "T" + i, String(minutesBetween(startTime, endTime)), at(endTime), null);
       duration.startTime = startTime;
       duration.endTime = endTime;
@@ -319,8 +341,9 @@ function appendMaxtarHistory(session: DemoSession) {
         });
       }
     });
-    const measured = [at(heated), at(heated, 1), at(heated, 4), at(cooled), at(reacted)];
-    sample.vis.forEach((v, i) => record(session, batch, "V" + i, String(v), measured[i], null));
+    const measured = [heated, shift(heated, 1), dissolved, cooled, reacted, dissolved, reactionStart, adjusted];
+    const readings = [...vis, vis[2] - 10 - seed % 7, vis[2] + 3 + seed % 5, vis[4] + 12 + seed % 6];
+    readings.forEach((v, i) => record(session, batch, "V" + i, String(v), at(measured[i]), null));
     sample.temps.forEach((v, i) => record(session, batch, "TEMP", String(v), at(heated, i * 3 - 6), null, i + 1));
     record(session, batch, "WEIGHT", String(sample.material), firstAt, null);
     record(session, batch, "SAMPLE", String(sample.sample), at(cooled, 1), null);

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, shallowRef, watch } from "vue";
 import { api, ApiError, profile } from "./api";
+import Icon from "./ProductionBoardIcon.vue";
 import { productionTime } from "./productionApi";
 import { processLabel, processDeviation } from "./productionStandards";
 import type { TraceTarget } from "./productionTrace";
@@ -20,6 +21,7 @@ const groups = computed(()=>monitorGroups(directory.value?.metrics || []));
 const groupKey = ref(""), ids = ref<string[]>([]);
 const group = computed(()=>groups.value.find(g=>g.key===groupKey.value));
 const available = computed(()=>group.value?.metrics || []);
+const defaults = computed(()=>defaultTrendIds(available.value));
 const lines = computed(()=>ids.value.map(id=>available.value.find(m=>m.id===id)).filter((m):m is Metric=>!!m));
 const route = computed(()=>group.value?.route);
 const products = computed(()=>[...new Map(groups.value.map(g=>[g.route,g.metrics[0]])).values()]
@@ -478,19 +480,47 @@ onUnmounted(()=>{request?.abort();catalogRequest?.abort();window.clearInterval(t
         </div>
       </template>
     </template>
-    <dialog ref="picker" class="pm-dialog" aria-label="选择监测子项" @click.self="picker?.close()">
+    <dialog ref="picker" class="pm-dialog pm-picker" aria-label="选择监测子项" @click.self="picker?.close()">
       <form @submit.prevent="apply(choices)">
-        <h2>选择监测子项 <small>{{choices.length}} / {{available.length}}</small></h2>
-        <span class="pm-info">同一工序、同一项目和单位。可单独查看一项，最多选择 20 项。</span>
-        <div class="pm-list">
-          <label v-for="m in available" :key="m.id">
-            <input type="checkbox" v-model="choices" :value="m.id" :disabled="!choices.includes(m.id)&&choices.length>=20"/>
-            <span><i :style="{'--ink-line':trendColor(m,available)}"></i>{{name(m)}}<small>{{m.operationName || m.formName}} · {{methodLabel(m)}}{{m.trendDefault?' · 默认':''}}</small></span>
-            <button type="button" class="pm-link" @click="apply([m.id])">只看此项</button>
-          </label>
+        <div class="pm-picker-head">
+          <h2>选择监测子项</h2>
+          <span class="pm-context">{{group?.metrics[0].nodeName}} · {{group?.project}}<template v-if="group?.unit">（{{group.unit}}）</template></span>
+          <button type="button" aria-label="关闭选择窗口" @click="picker?.close()"><Icon name="close"/></button>
+        </div>
+        <div class="pm-picker-list">
+          <table aria-label="可选监测子项">
+            <thead>
+              <tr>
+                <th scope="col">
+                  <label>
+                    <input v-if="available.length<=20" type="checkbox" aria-label="全选子项"
+                      :checked="choices.length===available.length" :indeterminate="choices.length>0 && choices.length<available.length"
+                      @change="choices=choices.length===available.length ? [] : available.map(m=>m.id)"/>
+                    <span>监测子项</span>
+                  </label>
+                </th>
+                <th scope="col">曲线颜色</th>
+                <th scope="col">操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="m in available" :key="m.id" :class="{chosen:choices.includes(m.id)}">
+                <td>
+                  <label :title="[m.operationName,m.formName,methodLabel(m)].filter(Boolean).join(' · ')">
+                    <input type="checkbox" v-model="choices" :value="m.id" :aria-label="name(m)" :disabled="!choices.includes(m.id)&&choices.length>=20"/>
+                    <span>{{name(m)}}<span v-if="m.mode==='MULTI'" class="pm-method"> · {{methodLabel(m)}}</span></span>
+                    <span v-if="defaults.includes(m.id)" class="pm-default">默认</span>
+                  </label>
+                </td>
+                <td><span class="pm-swatch" :style="{'--ink-line':trendColor(m,available)}"></span></td>
+                <td><button type="button" class="pm-link" @click="apply([m.id])">只看此项</button></td>
+              </tr>
+            </tbody>
+          </table>
         </div>
         <div class="pm-tools">
-          <button type="button" class="pm-link" @click="choices=defaultTrendIds(available)">恢复默认</button>
+          <span role="status" class="pm-count">已选 <b>{{choices.length}}</b> / {{available.length}} 项<template v-if="available.length>20">（最多 20 项）</template></span>
+          <button type="button" class="pm-link" @click="choices=[...defaults]"><Icon name="reset"/>恢复默认</button>
           <span class="pm-grow"></span>
           <button type="button" class="pm-btn" @click="picker?.close()">取消</button>
           <button class="pm-btn emphasis" :disabled="!choices.length">应用选择</button>

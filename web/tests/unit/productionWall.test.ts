@@ -32,7 +32,7 @@ describe("领导经营总览", () => {
     expect(new Set(s.demoBatches.map((b) => b.id)).size).toBe(98);
     expect(s.board.rows.filter((b) => b.stage !== "stored")).toHaveLength(34);
     expect(s.board.rows.filter((b) => b.stage === "stored")).toHaveLength(2);
-    expect(s.directory.metrics).toHaveLength(26);
+    expect(s.directory.metrics).toHaveLength(37);
     expect(s.directory.rules.filter((r) => !r.validUntil && r.enabled)).toHaveLength(14);
     for (const code of ["HR", "MM", "AF", "HP"]) {
       const { prior, current } = batchWindow(s.demoBatches, code, "");

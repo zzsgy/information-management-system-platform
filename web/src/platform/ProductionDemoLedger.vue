@@ -28,6 +28,11 @@ const visible = computed(() =>
 );
 const batch = computed(() => visible.value.find((b) => b.id === selected.value) ?? visible.value[0]);
 const readings = computed(() => props.session.demoRecords.filter((r) => r.batchId === batch.value?.id));
+// 模拟纸单同时留有时长和两条起止原文，明细将三条合在一行展示。
+const durations = computed(() => readings.value
+  .filter((r) => r.startTime && r.valueType === "NUMBER")
+  .sort((a, b) => a.startTime!.localeCompare(b.startTime!)));
+const measurements = computed(() => readings.value.filter((r) => !r.startTime));
 const alarms = computed(() => props.session.alerts.filter((a) => a.batchNo === batch.value?.batchNo));
 const tasks = computed(() =>
   props.session.board.follows.filter((f) => alarms.value.some((a) => a.followId === f.id)),
@@ -105,28 +110,49 @@ function submit() {
         <button @click="$emit('alerts')">异常预警 ↗</button><button @click="$emit('wall')">经营总览 ↗</button>
         <small>仅在本次演示中生效，重置或退出后清空</small>
       </div>
-      <h3>批次记录</h3>
-      <table>
+      <template v-if="durations.length">
+        <h3>工序时长 <small>{{ durations.length }} 项 · 部分时段与升温、降温重叠</small></h3>
+        <table aria-label="工序时长">
+          <thead>
+            <tr>
+              <th>工序 / 子项</th>
+              <th>时长</th>
+              <th>开始时间</th>
+              <th>结束时间</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="r in durations" :key="r.readingId">
+              <td><span class="node">{{ r.nodeName }}</span>{{ r.metricName }}</td>
+              <td><b>{{ r.value }}</b> {{ r.unit }}</td>
+              <td>{{ r.startTime?.replace("T", " ").replaceAll("-", "/") }}</td>
+              <td>{{ r.endTime?.replace("T", " ").replaceAll("-", "/") }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </template>
+      <h3>{{ durations.length ? "其他检测记录" : "批次记录" }} <small>{{ measurements.length }} 条</small></h3>
+      <table v-if="measurements.length" :aria-label="durations.length ? '其他检测记录' : '批次记录'">
         <thead>
           <tr>
-            <th>表单 / 指标</th>
+            <th>工序 / 指标</th>
             <th>读数或结论</th>
             <th>位号 / 轮次</th>
             <th>记录时间</th>
           </tr>
         </thead>
         <tbody>
-          <tr v-for="(r, i) in readings" :key="i">
-            <td>{{ r.nodeName }} · {{ r.metricName || r.testName }}</td>
+          <tr v-for="(r, i) in measurements" :key="i">
+            <td><span class="node">{{ r.nodeName }}</span>{{ r.metricName || r.testName }}</td>
             <td>
-              {{ r.value ?? r.conclusion ?? "待报告" }} {{ r.unit }} {{ (r.rev ?? 1) > 1 ? "· 已更正" : "" }}
+              <b>{{ r.value ?? r.conclusion ?? "待报告" }}</b> {{ r.unit }} {{ (r.rev ?? 1) > 1 ? "· 已更正" : "" }}
             </td>
             <td>{{ r.testName ? "第 " + r.roundNo + " 轮" : r.pointTag || (r.mode === "MULTI" ? "第 " + r.occurrence + " 次" : "—") }}</td>
             <td>{{ r.measuredAt ? productionTime(r.measuredAt) : "—" }}</td>
           </tr>
         </tbody>
       </table>
-      <p v-if="!readings.length">该批次尚未开始现场记录。</p>
+      <p v-if="!measurements.length && !durations.length">该批次尚未开始现场记录。</p>
       <h3 v-if="alarms.length">预警与跟进</h3>
       <p v-for="a in alarms" :key="a.id">
         <strong
@@ -176,9 +202,6 @@ h2 {
   font-size: 1.3rem;
   margin: 0;
 }
-h3 {
-  margin: 1.4rem 0 0.6rem;
-}
 small,
 th {
   color: var(--sub);
@@ -204,6 +227,7 @@ ol {
   min-width: 8rem;
   cursor: text;
 }
+.sheet .links { margin-top: 0.85rem; }
 .demo-ledger .entries button {
   display: grid;
   width: 100%;
@@ -264,15 +288,60 @@ h2 small {
   color: var(--bg);
   font-weight: bold;
 }
-table {
-  width: 100%;
-  text-align: left;
-  border-collapse: collapse;
+.sheet h3 {
+  display: flex;
+  align-items: center;
+  gap: 0.7em;
+  margin: 1.25rem 0 0.6rem;
 }
-td,
-th {
-  padding: 0.6rem;
-  border-bottom: 1px solid var(--line);
+.sheet h3 small {
+  color: var(--muted);
+  font-size: 0.84em;
+  font-weight: 400;
+}
+.sheet table {
+  border: 1px solid var(--line);
+  border-radius: 0.7rem;
+  border-spacing: 0;
+  border-collapse: separate;
+  font-size: 0.96rem;
+}
+.sheet table :is(th, td) {
+  padding: 0.43em 1em;
+  height: 2.55em;
+  color: var(--sub);
+  font-weight: 400;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.sheet table th {
+  position: sticky;
+  top: -1.3rem;
+  background: var(--raised);
+  font-weight: 500;
+}
+.sheet table th:first-child { border-top-left-radius: 0.65rem; }
+.sheet table th:last-child { border-top-right-radius: 0.65rem; }
+.sheet table :is(th, td):first-child { width: 33%; color: var(--text); }
+.sheet table th:nth-child(2) { width: 19%; }
+.sheet table th:nth-child(n+3) { width: 24%; }
+.sheet table td:nth-child(2) b { color: var(--text); }
+.sheet table tr { cursor: default; }
+.sheet table tr:last-child td { border-bottom: 0; }
+.sheet tbody tr:nth-child(even) { background: var(--route); }
+.sheet tbody tr:hover { background: var(--soft); }
+.sheet .node {
+  display: inline-block;
+  color: var(--accent);
+  background: var(--soft);
+  border-radius: 0.32em;
+  padding: 0.06em 0.5em;
+  margin-right: 0.85em;
+  font-size: 0.88em;
+}
+@media (max-width: 540px) {
+  .sheet table :is(th,td) { padding-inline: 0.4em; }
+  .sheet .node { display: block; width: fit-content; margin-bottom: 0.18em; }
 }
 @media (max-width: 850px) {
   .demo-ledger {

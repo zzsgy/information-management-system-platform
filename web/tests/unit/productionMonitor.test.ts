@@ -1,5 +1,6 @@
 import {describe, expect, it, vi} from "vitest";
 import type {Metric} from "../../src/platform/productionLeader";
+import {minutesBetween} from "../../src/platform/productionExecution";
 import {changeDemoRule, demoSession} from "../../src/platform/productionWallDemo";
 import {
   defaultTrendIds, demoTrend, isTrendView, loadTrendPreferences, methodLabel, monitorGroups, historicalBand, referenceLines, trendAxis,
@@ -94,7 +95,7 @@ describe("领导大屏跨批次趋势",()=>{
     const batches=session.demoBatches.filter(b=>b.productName==="MaXtar 35 HPR");
     const ids=new Set(batches.map(b=>b.id));
     expect(ids.size).toBe(40);
-    expect(session.demoRecords.filter(r=>ids.has(r.batchId))).toHaveLength(880);
+    expect(session.demoRecords.filter(r=>ids.has(r.batchId))).toHaveLength(1960);
     expect(session.board.rows.some(b=>ids.has(b.id))).toBe(false);
     expect(session.alerts.some(a=>ids.has(a.batchNo))).toBe(false);
     expect(metrics.every(m=>m.historyOnly)).toBe(true);
@@ -109,6 +110,23 @@ describe("领导大屏跨批次趋势",()=>{
       .toMatchObject([{value:"92.9",count:3},{value:"69",count:1}]);
     expect(groups.filter(g=>g.project==="重量").map(g=>g.unit)).toEqual(["kg","g"]);
     expect(demoTrend(session,metrics,{...range,source:"ONLINE",from:"",to:""})).toEqual([]);
+  });
+  it("溶糖各批可选 11 个时长和 8 个粘度，默认仍只展示原来的前三项",()=>{
+    const session=demoSession();
+    const groups=monitorGroups(session.directory.metrics.filter(m=>m.routeCode==="HPR35" && m.nodeName==="溶糖"));
+    const timers=groups.find(g=>g.project==="时长")!.metrics;
+    const viscosity=groups.find(g=>g.project==="粘度")!.metrics;
+    expect(timers).toHaveLength(11);
+    expect(viscosity).toHaveLength(8);
+    expect(defaultTrendIds(timers)).toEqual(["HPR35T0","HPR35T1","HPR35T2"]);
+    expect(defaultTrendIds(viscosity)).toEqual(["HPR35V0","HPR35V1","HPR35V2"]);
+    const range={source:"HISTORY" as const,limit:40,from:"",to:"",batchId:""};
+    for(const group of [timers,viscosity]){
+      const rows=demoTrend(session,group,range);
+      expect(trendBatches(rows)).toHaveLength(40);
+      expect(rows.every(row=>row.value!==null && row.count===1)).toBe(true);
+      if(group===timers)expect(rows.every(r=>Number(r.value)>0 && Number(r.value)===minutesBetween(r.startTime!,r.endTime!))).toBe(true);
+    }
   });
   it("演示可选择历史、在线及全部来源，历史导入不生成预警",()=>{
     const s=demoSession(), metrics=[s.directory.metrics[0]], range={limit:30,from:"",to:"",batchId:""};

@@ -351,6 +351,10 @@ test("领导总览模拟演示可查看 MaXtar 35 HPR 的 40 批历史记录和�
   await expect(columns).toHaveCount(40);
   await expect(columns.first()).toHaveAccessibleName("查看批次 SIM-261011");
   const plot = trend.locator(".pm-plot-window");
+  const openPicker = () => trend.getByRole("button",{name:/选择子项/}).click();
+  const picker = page.getByRole("dialog",{name:"选择监测子项"});
+  const items = picker.locator("tbody");
+  const extra = items.getByRole("checkbox",{checked:false}).first();
   // 调整宽度后等图表完成重排，再检查所有批次可见且间隔显示的批号不相交。
   for (const [width,height] of [[1366,768],[1920,1080]]) {
     await page.setViewportSize({width,height});
@@ -372,6 +376,22 @@ test("领导总览模拟演示可查看 MaXtar 35 HPR 的 40 批历史记录和�
     })).toEqual({overflow:0,visible:40,points:120,spaced:true});
     await expect(columns.first().locator(".pm-x")).toContainText("SIM-261011");
     await expect(columns.last().locator(".pm-x")).toContainText("SIM-261228");
+    await openPicker();
+    await expect(items.getByRole("checkbox")).toHaveCount(11);
+    await expect(items.getByRole("checkbox",{checked:true})).toHaveCount(3);
+    // 复选框和单项按钮同行，表格和弹窗都不需要横向滚动。
+    expect(await picker.evaluate(el=>{
+      const table=el.querySelector("table")!;
+      return el.scrollWidth<=el.clientWidth && table.offsetWidth<=table.parentElement!.clientWidth &&
+        Array.from(table.tBodies[0].rows).every(row=>{
+          const box=row.querySelector("input")!.getBoundingClientRect();
+          const action=row.querySelector("button")!.getBoundingClientRect();
+          return row.offsetHeight<=64 && box.right<action.left && box.top<action.bottom && action.top<box.bottom;
+        });
+    })).toBe(true);
+    await extra.check();
+    await click("取消");
+    await expect(plot.locator(".pm-dot")).toHaveCount(120);
   }
   const unlabelled=columns.filter({hasNot:page.locator(".pm-x")}).first();
   const name=(await unlabelled.getAttribute("aria-label"))!;
@@ -379,8 +399,33 @@ test("领导总览模拟演示可查看 MaXtar 35 HPR 的 40 批历史记录和�
   await expect(trend.locator(".pm-number b")).toHaveText(name.replace("查看批次 ",""));
   await click("跟随最新");
   await expect(trend.locator(".pm-number b")).toHaveText("SIM-261228");
+  await openPicker();
+  await extra.check();
+  await click("应用选择");
+  await expect(plot.locator(".pm-dot")).toHaveCount(160);
+  await openPicker();
+  await items.getByRole("button",{name:"只看此项"}).first().click();
+  await expect(plot.locator(".pm-dot")).toHaveCount(40);
+  await openPicker();
+  await click("恢复默认");
+  await click("应用选择");
+  await expect(plot.locator(".pm-dot")).toHaveCount(120);
   await trend.getByLabel("监测项目").selectOption({label:"粘度（cP）"});
   await expect(trend.getByRole("img",{name:"粘度随批次的变化趋势"})).toBeVisible();
+  await openPicker();
+  await expect(items.getByRole("checkbox")).toHaveCount(8);
+  const selectAll=picker.getByRole("checkbox",{name:"全选子项"});
+  await selectAll.click();
+  await expect(items.getByRole("checkbox",{checked:true})).toHaveCount(8);
+  await click("应用选择");
+  await expect(plot.locator(".pm-dot")).toHaveCount(320);
+  const values=trend.locator(".pm-values");
+  await expect(values.getByRole("button")).toHaveCount(8);
+  expect(await values.evaluate(el=>el.scrollWidth===el.clientWidth && el.scrollHeight===el.clientHeight)).toBe(true);
+  await openPicker();
+  await selectAll.click();
+  await expect(picker.getByRole("button",{name:"应用选择"})).toBeDisabled();
+  await click("取消");
   await trend.getByLabel("生产工序").selectOption({label:"02 乳化 · B33"});
   await trend.getByLabel("监测项目").selectOption({label:"粒径（μm）"});
   await expect(trend.getByRole("img",{name:"粒径随批次的变化趋势"}).locator("path")).toHaveCount(2);
@@ -389,6 +434,12 @@ test("领导总览模拟演示可查看 MaXtar 35 HPR 的 40 批历史记录和�
   const ledger = page.getByRole("main",{name:"全流程模拟批次"});
   await expect(ledger).toContainText("40 / 98 批");
   await expect(ledger).toContainText("SIM-261011");
+  const times=ledger.getByRole("table",{name:"工序时长"});
+  await expect(times.locator("tbody tr")).toHaveCount(11);
+  await expect(times.getByRole("row",{name:/升温至92℃/}).locator("td")).toHaveText([
+    /升温至92℃/,"467 min","2026/10/11 07:31","2026/10/11 15:18",
+  ]);
+  await expect(ledger.getByRole("table",{name:"其他检测记录"}).locator("tbody tr")).toHaveCount(16);
   await click("返回监控");
   await click("退出模拟");
   await expect(columns).toHaveCount(0);

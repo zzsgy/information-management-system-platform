@@ -71,7 +71,10 @@ export function defaultTrendIds(metrics: Metric[]) {
 }
 
 /** 配色保持工艺目录顺序。移除某条曲线，不会改变剩余曲线的颜色。 */
-const palette = ["var(--accent)","var(--amber-line)","var(--azure-line)","var(--lilac-line)","var(--rose-line)","var(--lime-line)"];
+const palette = [
+  "var(--accent)","var(--amber-line)","var(--azure-line)","var(--lilac-line)","var(--rose-line)","var(--lime-line)",
+  "var(--sky-line)","var(--coral-line)","var(--violet-line)","var(--gold-line)","var(--mint-line)",
+];
 export function trendColor(metric: Metric, available: Metric[]) {
   const index = available.findIndex(m => m.id === metric.id);
   return metric.trendColor || palette[index % palette.length];
