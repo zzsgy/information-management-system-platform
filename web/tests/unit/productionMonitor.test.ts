@@ -3,7 +3,7 @@ import type {Metric} from "../../src/platform/productionLeader";
 import {changeDemoRule, demoSession} from "../../src/platform/productionWallDemo";
 import {
   defaultTrendIds, demoTrend, isTrendView, loadTrendPreferences, methodLabel, monitorGroups, historicalBand, referenceLines, trendAxis,
-  trendBatches, trendColor, trendPath, trendView, viewGroup, type TrendSample,
+  trendBatches, trendColor, trendPath, trendTicks, trendView, viewGroup, type TrendSample,
 } from "../../src/platform/productionMonitor";
 
 const metric:Metric={id:"online",productId:"hpr",productName:"HPR",productVersion:1,routeCode:"r1",
@@ -22,6 +22,19 @@ describe("领导大屏跨批次趋势",()=>{
     expect(result).toHaveLength(5);
     expect(result[0].metrics.map(m=>m.id)).toEqual(["online","manual"]);
     expect(result[1].metrics[0].nodeName).toBe("乳化");
+  });
+  it("批次少时标出每批，密集时保留首末批且批号间距足够",()=>{
+    expect([...trendTicks(0,84,7.4)]).toEqual([]);
+    expect([...trendTicks(1,84,7.4)]).toEqual([0]);
+    expect(trendTicks(10,84,7.4).size).toBe(10);
+    for (const count of [30,40]) {
+      const ticks=[...trendTicks(count,84,7.4)];
+      expect(ticks[0]).toBe(0);
+      expect(ticks.at(-1)).toBe(count-1);
+      expect(ticks.length).toBeGreaterThan(2);
+      expect(ticks.slice(1).every((t,i)=>(t-ticks[i])*84/count>=7.4)).toBe(true);
+      expect(trendTicks(count,45,7.4).size).toBeLessThan(ticks.length);
+    }
   });
   it("按接口返回的批次顺序保留批号和缺测，零值可绘制，缺口不连线",()=>{
     const batches=trendBatches([sample,{...sample,metricId:"manual",value:"1"},

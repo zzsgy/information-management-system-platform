@@ -8,7 +8,7 @@ import type { Directory, Metric } from "./productionLeader";
 import type { DemoSession } from "./productionWallDemo";
 import {
   batchOrigins, defaultTrendIds, demoTrend, loadTrendPreferences, methodLabel, monitorGroups, historicalBand, referenceLines, type ReferenceMode,
-  trendAxis, trendBatches, trendColor, trendPath, trendSources, trendView, viewGroup,
+  trendAxis, trendBatches, trendColor, trendPath, trendSources, trendTicks, trendView, viewGroup,
   type MonitorGroup, type TrendRange, type TrendSample, type TrendTarget, type TrendView,
 } from "./productionMonitor";
 
@@ -35,7 +35,21 @@ const anchor = ref(""), selected = ref(""), hovered = ref(""), marked = ref(fals
 const rows = shallowRef<TrendSample[]>([]);
 const batches = computed(()=>trendBatches(rows.value));
 const histories = computed(()=>batches.value.filter(b=>b.dataOrigin!=="ONLINE").length);
-const plot = ref<HTMLDivElement>();
+const grid = ref<HTMLDivElement>();
+const widthEm = ref(0), heightEm = ref(0);
+watch(grid,(el,_,cleanup)=>{
+  if (!el) return;
+  const observer = new ResizeObserver(([entry])=>{
+    const em = parseFloat(getComputedStyle(el).fontSize);
+    widthEm.value=entry.contentRect.width/em;
+    heightEm.value=entry.contentRect.height/em;
+  });
+  observer.observe(el);
+  cleanup(()=>observer.disconnect());
+});
+// 仅控制批号的可见性，折线、数据点和可点选的批次列始终使用完整数据。
+const ticks = computed(()=>trendTicks(batches.value.length,widthEm.value,7.4));
+const dense = computed(()=>ticks.value.size < batches.value.length);
 const index = computed(()=>{
   const found=batches.value.findIndex(b=>b.id===(hovered.value||selected.value));
   return found===-1 ? batches.value.length-1 : found;
@@ -75,26 +89,48 @@ const series = computed(()=>lines.value.map(m=>{
   return {m, values, raw, sample, prior, delta, history, deviation, color:trendColor(m,available.value),
     path:axis.value.length?trendPath(raw,bottom.value,top.value):""};
 }));
-/** 同一批的多个数值按高低分到点的两侧。用图表的最小高度计算相邻标注的间距，实际点位和曲线不移动。 */
+const valueTicks = computed(()=>{
+  const chars = Math.max(0,...rows.value.map(s=>(s.value?.length ?? 0)+(abnormal(s)?2:0)));
+  return trendTicks(batches.value.length,widthEm.value,chars*.5+.4);
+});
 const plotHeight = computed(()=>Math.max(11.3,Math.ceil(lines.value.length/2)*1.4));
 const annotations = computed(()=>batches.value.map((_,i)=>{
-  const labels = series.value.flatMap(l=>{
+  const placed = new Map<string,{left?:boolean;offset?:string}>();
+  const markColumn = marked.value ? !dense.value || valueTicks.value.has(i) : lines.value.length===1 && index.value===i;
+  const height = dense.value ? heightEm.value : plotHeight.value;
+  const points = series.value.flatMap(l=>{
     const value=l.raw[i];
-    return value==null || (!marked.value && !abnormal(l.values[i])) ? [] :
-      [{id:l.m.id,y:(top.value-value)/(top.value-bottom.value)*plotHeight.value}];
+    return value==null ? [] :
+      [{id:l.m.id,y:(top.value-value)/(top.value-bottom.value)*height,risk:abnormal(l.values[i])}];
   }).sort((a,b)=>a.y-b.y);
-  const placed = new Map<string,{left:boolean;offset:string}>();
-  if(labels.length<2)return placed;
+  const labels = points.filter(p=>markColumn || p.risk);
+  if (dense.value) {
+    // 窄列只能在点的上方或下方排字。优先标超限值，过密的普通值在下方批次详情查看。
+    const occupied:number[]=[];
+    for (const {id,y,risk} of labels.sort((a,b)=>Number(b.risk)-Number(a.risk))) {
+      const shift = [-1.2,1.2,-2.5,2.5].find(d=>
+        y+d>=-.7 && y+d<=height+.7 && points.every(p=>Math.abs(y+d-p.y)>1.05)
+        && occupied.every(at=>Math.abs(y+d-at)>1.2));
+      if (shift==null && !risk) continue;
+      const at = shift ?? -1.2;
+      placed.set(id,{offset:at/.85+"em"});
+      occupied.push(y+at);
+    }
+    return placed;
+  }
+  if(labels.length===1)return placed.set(labels[0].id,{});
   const next = [0,0];
   labels.forEach(({id,y},j)=>{
     const side=j%2;
     const remaining=Math.ceil((labels.length-j)/2);
-    const at=Math.min(Math.max(y,next[side]),plotHeight.value-(remaining-1)*1.4);
+    const at=Math.min(Math.max(y,next[side]),height-(remaining-1)*1.4);
     placed.set(id,{left:side===1,offset:(at-y)/.85+"em"});
     next[side]=at+1.4;
   });
   return placed;
 }));
+const partialLabels = computed(()=>marked.value && dense.value &&
+  annotations.value.some((labels,i)=>labels.size<series.value.filter(l=>l.raw[i]!=null).length));
 /** 同名检测值用所属详细步骤与表名消歧。 */
 function name(m:Metric) {
   if (available.value.filter(a=>a.name===m.name).length===1) return m.name;
@@ -270,12 +306,6 @@ watch(query,value=>{
   }
   void load();
 });
-watch([()=>batches.value.at(-1)?.id,selected,()=>props.visible],()=>{
-  const el=plot.value;
-  if(el && el.scrollWidth>el.clientWidth && batches.value.length){
-    el.scrollLeft=(index.value+.5)*el.scrollWidth/batches.value.length-el.clientWidth/2;
-  }
-},{flush:"post"});
 watch([()=>props.visible,()=>props.target],([visible,target],old)=>{
   if(visible && old[0] && !target)return;
   if(visible) {
@@ -355,6 +385,8 @@ onUnmounted(()=>{request?.abort();catalogRequest?.abort();window.clearInterval(t
         <span class="pm-info" v-if="!pending || batches.length">近 {{range.limit}} 批 · 实际 {{batches.length}} 批
           <template v-if="histories && range.source==='ALL'">（含历史 {{histories}} 批）</template>
           <span v-if="count" class="pm-risk"> · {{count}} 个超限点</span>
+          <template v-if="dense"> · 批号间隔显示</template>
+          <template v-if="partialLabels"> · 密集处省略数值标注</template>
         </span>
       </div>
       <div class="pm-legend">
@@ -384,9 +416,9 @@ onUnmounted(()=>{request?.abort();catalogRequest?.abort();window.clearInterval(t
         <p v-if="!pending && !problem">可更换工艺版本、数据来源或批次日期。历史记录须与所选工艺版本对应。</p>
       </div>
       <template v-else>
-        <div class="pm-plot-window" ref="plot">
+        <div class="pm-plot-window">
           <div class="pm-plot" :style="{'--batches':batches.length}">
-            <div class="pm-grid" :style="{minHeight:plotHeight+'em'}">
+            <div ref="grid" class="pm-grid" :class="{'pm-dense':dense}" :style="{minHeight:plotHeight+'em'}">
               <div class="pm-band" :style="{left:(index/batches.length*100)+'%'}"></div>
               <span v-for="value in axis" :key="value" class="pm-tick" :style="{top:percent(value)}"><b>{{value}}</b></span>
               <span v-if="referenceMode==='history' && references.length" class="pm-limit pm-range"
@@ -408,12 +440,12 @@ onUnmounted(()=>{request?.abort();catalogRequest?.abort();window.clearInterval(t
                   <template v-for="l in series" :key="l.m.id">
                     <span v-if="l.raw[i]!=null" class="pm-dot" :class="{risk:abnormal(l.values[i]),ordinary:abnormal(l.values[i]) && !l.values[i]?.severe}"
                       :style="{'--ink-line':l.color, top:percent(l.raw[i]!)}">
-                      <b v-if="marked || (index===i && lines.length===1) || abnormal(l.values[i])"
-                        :class="{'pm-side':annotations[i].has(l.m.id),'pm-left':annotations[i].get(l.m.id)?.left}"
+                      <b v-if="annotations[i].has(l.m.id)"
+                        :class="{'pm-side':annotations[i].get(l.m.id)?.left!=null,'pm-left':annotations[i].get(l.m.id)?.left}"
                         :style="{marginTop:annotations[i].get(l.m.id)?.offset}">{{l.values[i]?.value}}{{l.values[i]?.outcome==='HIGH'?' ↑':l.values[i]?.outcome==='LOW'?' ↓':''}}</b>
                     </span>
                   </template>
-                  <span class="pm-x"><small v-if="b.dataOrigin!=='ONLINE'">史</small>{{b.no}}</span>
+                  <span v-if="ticks.has(i)" class="pm-x"><small v-if="b.dataOrigin!=='ONLINE'">史</small>{{b.no}}</span>
                 </button>
               </div>
               <p v-if="!axis.length" class="pm-no-data">所选批次尚未填报这些子项</p>

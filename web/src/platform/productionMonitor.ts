@@ -171,6 +171,14 @@ export function referenceLines(samples: TrendSample[], mode: ReferenceMode, sele
   return [...lines.values()];
 }
 
+/** 根据可用宽度分配刻度，首尾批次始终保留，取整误差均摊到各段。 */
+export function trendTicks(count: number, widthEm: number, spacingEm: number) {
+  if (count < 2) return new Set(count ? [0] : []);
+  const step = Math.ceil(count * spacingEm / widthEm);
+  const segments = Math.max(1, Math.floor((count - 1) / step));
+  return new Set(Array.from({length:segments + 1}, (_,i)=>Math.round(i * (count - 1) / segments)));
+}
+
 /** 等距刻度保留有效小数，常值和零值也能单独成图。 */
 export function trendAxis(values: number[]) {
   if (!values.length) return [];

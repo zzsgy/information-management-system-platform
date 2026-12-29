@@ -350,6 +350,35 @@ test("领导总览模拟演示可查看 MaXtar 35 HPR 的 40 批历史记录和�
   await limit.selectOption("40");
   await expect(columns).toHaveCount(40);
   await expect(columns.first()).toHaveAccessibleName("查看批次 SIM-261011");
+  const plot = trend.locator(".pm-plot-window");
+  // 调整宽度后等图表完成重排，再检查所有批次可见且间隔显示的批号不相交。
+  for (const [width,height] of [[1366,768],[1920,1080]]) {
+    await page.setViewportSize({width,height});
+    await expect.poll(() => plot.evaluate(el=>{
+      const bounds=el.getBoundingClientRect();
+      const inside=(element:Element)=>{
+        const {left,right,width,height}=element.getBoundingClientRect();
+        return width>0 && height>0 && left>=bounds.left && right<=bounds.right;
+      };
+      const buttons=Array.from(el.querySelectorAll(".pm-columns button"));
+      const labels=Array.from(el.querySelectorAll(".pm-x"));
+      return {
+        overflow:el.scrollWidth-el.clientWidth,
+        visible:buttons.filter(inside).length,
+        points:Array.from(el.querySelectorAll(".pm-dot")).filter(inside).length,
+        spaced:labels.length>2 && labels.length<buttons.length && labels.every((label,i)=>
+          inside(label) && (!i || labels[i-1].getBoundingClientRect().right<=label.getBoundingClientRect().left)),
+      };
+    })).toEqual({overflow:0,visible:40,points:120,spaced:true});
+    await expect(columns.first().locator(".pm-x")).toContainText("SIM-261011");
+    await expect(columns.last().locator(".pm-x")).toContainText("SIM-261228");
+  }
+  const unlabelled=columns.filter({hasNot:page.locator(".pm-x")}).first();
+  const name=(await unlabelled.getAttribute("aria-label"))!;
+  await click(name);
+  await expect(trend.locator(".pm-number b")).toHaveText(name.replace("查看批次 ",""));
+  await click("跟随最新");
+  await expect(trend.locator(".pm-number b")).toHaveText("SIM-261228");
   await trend.getByLabel("监测项目").selectOption({label:"粘度（cP）"});
   await expect(trend.getByRole("img",{name:"粘度随批次的变化趋势"})).toBeVisible();
   await trend.getByLabel("生产工序").selectOption({label:"02 乳化 · B33"});
