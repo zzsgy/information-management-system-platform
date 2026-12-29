@@ -302,6 +302,7 @@ test("领导总览模拟转交、反馈与结束不写入正式业务", async ({
   const click=async(name:string)=>wall.getByRole("button",{name,exact:true}).click();
   await expect(wall.getByRole("button",{name:"转交跟进"})).toHaveCount(0);
   await click("模拟演示");
+  await page.getByRole("button",{name:"预警跟进",exact:true}).click();
   await expect(wall).toContainText("本批 ↑ 偏高");
   await click("查看详情");
   await click("记录电话联系");
@@ -319,6 +320,40 @@ test("领导总览模拟转交、反馈与结束不写入正式业务", async ({
   await click("退出模拟");
   await expect(wall).not.toContainText("SIM-HR-006");
   expect(writes).toEqual([]);
+});
+
+test("领导总览按来源筛选批次，模拟视图退出后不覆盖本机偏好", async ({page}) => {
+  await signIn(page);
+  await page.goto("/#/production/dashboard?view=trend");
+  const click = (name:string) => page.getByRole("button",{name,exact:true}).click();
+  const trend = page.getByRole("region",{name:"跨批次趋势"});
+  const columns = trend.getByRole("button",{name:/^查看批次 /});
+  const saved = () => page.evaluate(() => Object.entries(localStorage).filter(([key]) => key.startsWith("ims.production.trends.")));
+  const before=await saved();
+  await click("模拟演示");
+  await trend.getByLabel("产品与工艺版本").selectOption("HR");
+  await trend.getByLabel("数据来源").selectOption("HISTORY");
+  await expect(columns).toHaveCount(2);
+  await expect(trend).toContainText("近 10 批 · 实际 2 批");
+  await click("查看批次 SIM-HR-EXCEL");
+  await click("本批记录");
+  await expect(page.getByRole("dialog")).toContainText("Excel 导入");
+  await click("关闭 ×");
+  await click("常用视图");
+  await page.getByLabel("视图名称").fill("纸单对照");
+  await click("保存当前视图");
+  await click("关闭 ×");
+  await trend.getByLabel("数据来源").selectOption("ONLINE");
+  await trend.getByLabel("批次范围",{exact:true}).selectOption("custom");
+  await page.getByLabel("自定义批次数量").fill("7");
+  await click("应用范围");
+  await expect(columns).toHaveCount(7);
+  await click("常用视图");
+  await click("打开视图 纸单对照");
+  await expect(columns).toHaveCount(2);
+  await click("退出模拟");
+  await expect(trend).not.toContainText("SIM-HR-EXCEL");
+  expect(await saved()).toEqual(before);
 });
 
 test("全流程模拟共享规则、录入、历史和跟进状态，退出后恢复只读范围", async ({ page }) => {

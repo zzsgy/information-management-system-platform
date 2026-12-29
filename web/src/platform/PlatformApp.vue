@@ -110,6 +110,8 @@ watch([() => profile.value?.user.id, () => route.value.split("?")[0]], ([user, s
 /** 窄屏使用原生侧栏抽屉，关闭后焦点返回导航按钮。 */
 const navDialog = ref<HTMLDialogElement>();
 const drive = ref<InstanceType<typeof Drive>>();
+/** 先询问在编的工艺，再按新地址卸载生产中心。 */
+const productionWorkspace = ref<InstanceType<typeof ProductionWorkspace>>();
 /** 批量导入入口可预选类型，导入页面再按实际权限过滤。 */
 const initialImportType = computed(
   () => new URLSearchParams(route.value.split("?")[1]).get("type") ?? undefined,
@@ -271,7 +273,11 @@ async function signOut() {
   }
 }
 /** 路由变更只影响呈现，不修改会话或权限。 */
-function onHash() {
+function onHash(event?: HashChangeEvent) {
+  if (event && productionWorkspace.value?.canLeave() === false) {
+    history.replaceState(history.state, "", event.oldURL);
+    return;
+  }
   navDialog.value?.close();
   const legacy = new URLSearchParams(location.hash.split("?")[1]);
   if (location.hash.split("?")[0] === "#/community" && legacy.get("section") === "blogs") {
@@ -548,7 +554,7 @@ const productionDisplay = computed(() => allowedRoute.value === "production/dash
           :archive="allowedRoute === 'draft-handover'" />
         <ProductionHistory v-else-if="allowedRoute === 'production/history'" />
         <ProductionDashboard v-else-if="productionDisplay" :open-alerts="route.split('?')[0] === 'production/leader'" />
-        <ProductionWorkspace v-else-if="allowedRoute === 'production' || allowedRoute === 'production/admin'"
+        <ProductionWorkspace v-else-if="allowedRoute === 'production' || allowedRoute === 'production/admin'" ref="productionWorkspace"
           :mode="allowedRoute === 'production/admin' ? 'admin' : 'employee'" />
         <PortalSearchResults v-else-if="allowedRoute === 'search'" />
         <ExpenseDesk v-else-if="allowedRoute === 'expenses'" />

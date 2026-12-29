@@ -1,17 +1,17 @@
 # 信息管理系统平台接口设计与联调说明
 
-更新于 2026-12-15。适用范围为 [PlatformApplication](../../backend/src/main/java/com/company/platform/PlatformApplication.java) 启动的后端及 [web/src/platform](../../web/src/platform) 页面。本文按办理顺序说明要调用哪些接口、谁能操作、成功后如何判断下一步。查具体路径、输入、输出及实现位置，请打开[全量接口清单](platform-endpoints.md)。
+更新于 2026-12-29。适用范围为 [PlatformApplication](../../backend/src/main/java/com/company/platform/PlatformApplication.java) 启动的后端及 [web/src/platform](../../web/src/platform) 页面。本文按办理顺序说明要调用哪些接口、谁能操作、成功后如何判断下一步。查具体路径、输入、输出及实现位置，请打开[全量接口清单](platform-endpoints.md)。
 
 ## 1. 接口范围
 
 | 入口 | 条数 | 谁在用 |
 | --- | ---: | --- |
-| `/api/v1/` | 405 | 平台页面、桌面待办等客户端。下文业务路径均省略这个前缀 |
+| `/api/v1/` | 503 | 平台页面、桌面待办等客户端。下文业务路径均省略这个前缀 |
 | `/internal/archive/` | 6 | 扫描端查询批次、上传分片、完成上传和提交回执，使用扫描服务的独立认证 |
 | `/integrations/onlyoffice/` | 4 | 文档服务获取公盘、档案或转换源文件，以及回传保存结果。按编辑或转换会话校验 |
 | `/` 和 `/_ims/ready` | 2 | 首页转发到 `/platform.html`。就绪检查用于部署切换，未就绪时返回 503 |
 
-39 个控制器共 417 条映射，按 HTTP 方法与路径模板的组合统计。一个方法支持两个地址时各计一次。带正则的路径变量算一条模板。独立档案应用、静态资源和框架自动处理的 HEAD、OPTIONS 不在统计内。接口清单按代码版本生成，现场实例可能处于更早版本。
+47 个控制器共 515 条映射，按 HTTP 方法与路径模板的组合统计。一个方法支持两个地址时各计一次。带正则的路径变量算一条模板。独立档案应用、静态资源和框架自动处理的 HEAD、OPTIONS 不在统计内。接口清单按代码版本生成，现场实例可能处于更早版本。
 
 ## 2. 通用调用约定
 
@@ -125,14 +125,20 @@ IT 在 `GET /admin/operations/service-configurations` 的 `departments[].pending
 
 从 V128 起，平台 IT 只读查看 B33 与 B15。生产权限仅含 `PLATFORM.PRODUCTION_VIEW`、`PLATFORM.PRODUCTION_LEADER_VIEW`。IT 目录查询不返回供指派的人员列表，预警规则接口返回 `canManage=false`、`canHandle=false`。即使兼任业务角色，IT 账号调用生产写入接口仍返回 403。业务岗位的车间范围和写入条件保持不变。
 
-[生产前端数据类型](../../web/src/platform/productionApi.ts) 对应 [Production](../../backend/src/main/java/com/company/platform/production/Production.java) 和 [ProductionWork](../../backend/src/main/java/com/company/platform/production/ProductionWork.java)。生产模块有 18 条映射。写操作带 `X-Operation-Id`，服务端同时核验查看权限与具体动作。
+[生产前端数据类型](../../web/src/platform/productionApi.ts) 对应 [Production](../../backend/src/main/java/com/company/platform/production/Production.java) 和 [ProductionWork](../../backend/src/main/java/com/company/platform/production/ProductionWork.java)。ProductionController 有 65 条映射。写操作带 `X-Operation-Id`，服务端同时核验查看权限与具体动作。
 
 | 用途 | 接口及权限 | 输入与读回结果 |
 | --- | --- | --- |
 | 总览与批次详情 | `GET /production/overview`、`GET /production/batches/{id}`，需 `PLATFORM.PRODUCTION_VIEW` | 按 `canManage, canRegister, canSubmit` 控制入口。详情核对岗位、交接、单据和异常处理记录。批次与报警分别识别 `isSample`、`sampleAlarm` |
 | 大屏统计 | `GET /production/board-insights` | `days` 提供日期、批次和开工入库标记，`events` 为流转记录，`entered` 记录进入时间。以批次 ID 关联总览，切换筛选时同步更新图表 |
-| 登记产品 | `GET /production/catalog` 选产品和人员。`POST /production/products` 或 `PUT /production/products/{id}` 保存，需 `PLATFORM.PRODUCTION_REGISTER` | `name, template, ownerId, steps`，编辑带 `version`。每步含 `name, parameters`。只替换生产段，公共节点沿用模板。同名冲突需核对原产品 |
-| 建批 | `POST /production/batches`，需 `PLATFORM.PRODUCTION_MANAGE` | `productId, productVersion, batchNo, quantity, unit, procedureNo, procedureVersion, recordNo, author, approver, reviewer`。`materials` 为 1 至 200 行，每行 `name, quantity, unit`。保存时固定生产路线和负责人，修改产品不会追改历史批次 |
+| 生产监控趋势 | `GET /production/leader/rules`、`GET /production/leader/trends` | `ids` 选择同产品工艺版本、同工序、同项目和单位的子项，`limit` 取 1 到 30 批，`source` 可选 `ALL`、`ONLINE` 或 `HISTORY`，支持按批次日期及截止批次筛选。详见[生产监控大屏](../production-monitor-trends.md) |
+| 批次追溯与历史参考 | `GET /production/leader/batches/{id}/trace`、`GET /production/leader/batches/{id}/references` | 按批次和授权车间查看工艺执行、原始读数、修订及预警处理。参考值与趋势共用取样规则，只取之前最近 5 批有效值。详见[工艺标准、管理预警和历史参考](../production-monitor-trends.md) |
+| 产品目录与工艺 | `GET /production/catalog`、`GET /production/routes/{code}/steps` | 总览中的 `canEditProducts` 表示可维护产品，目录按每个产品返回 `canEdit`。登记岗可查负责人当前的 `ownerAccess`。按指定工艺版本读取工序、详细步骤、记录表和请验点 |
+| 产品草稿 | `GET /production/product-drafts`、`POST /production/product-drafts`、`POST /production/product-drafts/{id}/discard` | 登记岗新建，负责人可续编自己负责的产品或指派给自己的新产品草稿。暂存已有产品带 `productId, version`，续存带 `draftId, draftVersion`，放弃传 `draftVersion`。暂存回执含 `id, version` |
+| 启用产品 | `POST /production/products` 或 `PUT /production/products/{id}` | 登记岗或指定负责人提交 `name, specification, template, ownerId, steps`。规格选填，更新带 `version`。有草稿时带 `draftId, draftVersion`。同名或版本冲突返回 409。详见[工艺编排及版本规则](../production-product-recipes.md) |
+| 建批 | `POST /production/batches`，需 `PLATFORM.PRODUCTION_MANAGE`，或 `PLATFORM.PRODUCTION_CREATE` 和本车间 ENTRY 授权 | `productId, productVersion, batchNo, quantity, unit, procedureNo, procedureVersion, recordNo, author, approver, reviewer`。`materials` 为 1 至 200 行，每行 `name, quantity, unit`。保存时固定生产路线和负责人，修改产品不会追改历史批次 |
+| 工序与步骤 | `GET /production/batches/{id}/record-book`、`POST /production/batches/{id}/runs` | 新建批次详情的 `recipeVersion` 为建批时的工艺版本号。岗位按办理权限获取 `operations` 和 `forms`，工序结束后可查看 `elapsedMinutes` |
+| 步骤填报与时长 | `POST /production/runs/{id}/readings`、`PUT /production/readings/{id}`、`POST /production/runs/{id}/finish` | 填报提交 `runVersion, measuredAt, values` 和 `operationCode` 或 `formId` 其中之一。服务端生成时长并在修订时间时重算。详见[生产步骤填报](../production-step-execution.md) |
 | 岗位办理 | `POST /production/batches/{id}/jobs/{action}`，需 `PLATFORM.PRODUCTION_SUBMIT` 和对应职责 | 批次负责人用 `ASSIGN` 指定 `nodeKey, personId`。岗位用 `MATERIAL` 记录交接，`REPORT` 报异常，负责人用 `DECIDE` 处理 |
 | 单据凭证 | `POST /production/batches/{id}/submissions` | `nodeKey, documentType, documentNo, result, note, uploadId`。上传会话使用 `PLATFORM / PRODUCTION_RECORD`。原件与识别文本分别从批次附件和附件的 `/text` 入口读取 |
 | 推进及质检 | `PUT /production/batches/{id}/node`、`POST /production/batches/{id}/qc-confirm` | 前者传 `nodeKey, equipment, version`，后者传 `submissionId, version`。关联产品的批次校验办理岗位，质检核验 QC 负责人。旧批次采用管理权限路径。报告上传、QC 确认、QA 放行和实际入库分别核对 |

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { batchWindow, compareBatches, type LeaderBatch } from "../../src/platform/productionBatchComparison";
+import { batchWindow, compareBatches, referenceComparisons, type LeaderBatch } from "../../src/platform/productionBatchComparison";
 import { demoBatches, demoRecords } from "../../src/platform/productionBatchDemo";
 
 const route = demoBatches[0].routeCode;
@@ -7,6 +7,20 @@ const { current, prior } = batchWindow(demoBatches, route, "");
 const temperature = demoRecords.find(r => r.batchId === current.id && r.metricId === "temp" && r.occurrence === 2)!;
 
 describe("领导大屏历史批次对比", () => {
+  it("在线对比采用服务端子项代表值，原记录按读数定位，均值不标记某次实测", () => {
+    const first = {...temperature,readingId:"r1",occurrence:1,value:"0"};
+    const last = {...temperature,readingId:"r2"};
+    const input = {metricId:"temp",readingId:"r1",value:"0",pointTag:null,
+      referenceIds:prior.slice(-3).map(b=>b.id),referenceValues:["10","20","30"]};
+    const [min] = referenceComparisons([first,last],current,demoBatches,[{...input,method:"MIN"}]);
+    expect(min.row).toBe(first);
+    expect(min.status).toBe("偏低");
+    expect(min.points.map(p=>p.batch.id)).toEqual(input.referenceIds);
+    const [mean] = referenceComparisons([first,last],current,demoBatches,[{...input,method:"AVG",readingId:null,value:"39.5"}]);
+    expect(mean.row).not.toBe(first);
+    expect(mean.row.value).toBe("39.5");
+    expect(mean.status).toBe("偏高");
+  });
   it("同一产品温度偏高、转速偏低、时长正常，另一产品独立计算", () => {
     const results = compareBatches(demoRecords, current, prior);
     expect(results.map(c => [c.row.metricName, c.status, c.value])).toEqual([

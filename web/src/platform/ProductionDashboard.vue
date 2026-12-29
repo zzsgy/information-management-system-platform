@@ -34,6 +34,9 @@ import {
 /** 仅在打开授权视图时加载，普通生产大屏不请求领导接口。 */
 import type { DemoSession } from "./productionWallDemo";
 const DemoLedger = defineAsyncComponent(() => import("./ProductionDemoLedger.vue"));
+import type { TraceTarget } from "./productionTrace";
+import type { TrendTarget } from "./productionMonitor";
+const ProductionTrace = defineAsyncComponent(() => import("./ProductionTrace.vue"));
 const ProductionWall = defineAsyncComponent(() => import("./ProductionWall.vue"));
 const ProductionLeader = defineAsyncComponent(() => import("./ProductionLeader.vue"));
 const props = defineProps<{
@@ -62,12 +65,30 @@ const full = ref(false);
 const scene = ref<BoardScene>("all"), touring = ref(false);
 const canMonitor = computed(() => !props.previewData && can("PLATFORM.PRODUCTION_LEADER_VIEW"));
 const view = ref<"overview" | "detail" | "history" | "alerts" | "wall">(props.openAlerts && canMonitor.value ? "alerts" :
-  canMonitor.value && (props.offline || !systemAdministrator.value) ? "wall" : "overview");
+  canMonitor.value && (props.offline || !systemAdministrator.value || new URLSearchParams(location.hash.split("?")[1]).get("view")==="trend") ? "wall" : "overview");
 const wall = computed(()=>canMonitor.value && view.value==="wall");
+const wallPage = ref<"trend"|"flow"|"alerts">("trend");
+const targetRule = ref("");
+const trace = ref<TraceTarget>();
+const trendTarget = ref<TrendTarget>();
+const targetAlert = ref<{id:string;done:boolean;corrected?:boolean}>();
+function openTrend(target: TrendTarget) {
+  trace.value=undefined;
+  trendTarget.value={...target,source:"ALL"};
+  wallPage.value="trend";
+  openWall();
+}
+function showAlerts(rule = "", alert?: {id:string;done:boolean;corrected?:boolean}) {
+  trace.value=undefined;
+  targetRule.value=rule;
+  targetAlert.value=alert;
+  view.value="alerts";
+}
 const wallLoaded = ref(wall.value);
 const transferRequest=ref<import("./productionWall").WallAlert>();
 function forward(alert:import("./productionWall").WallAlert){
   transferRequest.value=alert;
+  wallPage.value="alerts";
   openWall();
 }
 let idle=0;
@@ -100,7 +121,11 @@ async function simulate(enabled:boolean) {
     session.value=undefined;
     void refresh(true);
   }
+  trace.value=trendTarget.value=undefined;
   transferRequest.value=undefined;
+  targetRule.value="";
+  targetAlert.value=undefined;
+  if(!enabled)wallPage.value="trend";
   monitoringDemo.value=enabled;
 }
 watch(view, () => { monitoringDemo.value = !!session.value; activity(); });
@@ -559,20 +584,29 @@ onUnmounted(() => {
     <header class="heading">
       <div class="brand">
         <img :src="dark ? brandWhite : brand" alt="BIO-LINK 百林科" />
-        <h1>生产经营总览</h1>
+        <h1>{{wall ? "生产监控" : "生产经营总览"}}</h1>
         <span class="demo" v-if="!session && !monitoring && (samples || simulated || previewData)"
           >{{ previewData ? "离线演示" : "含试用" }} {{ samples }} 批<template v-if="previewData"> · {{ simulated }} 条模拟报警</template></span
         >
       </div>
-      <nav class="views segments" aria-label="生产大屏视图">
-        <button @click="canMonitor?openWall():switchDetail(false)" :aria-pressed="wall || (!detail && !monitoring)">经营总览</button>
+      <nav v-if="wall" class="views segments" aria-label="生产大屏视图">
+        <button @click="wallPage='trend'" :aria-pressed="wallPage==='trend'">趋势总览</button>
+        <button @click="wallPage='flow'" :aria-pressed="wallPage==='flow'">批次进度</button>
+        <button @click="wallPage='alerts'" :aria-pressed="wallPage==='alerts'">预警跟进</button>
+      </nav>
+      <nav v-else class="views segments" aria-label="生产大屏视图">
+        <button @click="canMonitor?openWall():switchDetail(false)" :aria-pressed="!detail && !monitoring">{{wallLoaded ? "返回监控" : "经营总览"}}</button>
         <button @click="switchDetail(true)" :aria-pressed="detail">生产明细</button>
         <template v-if="canMonitor">
           <button @click="view = 'history'" :aria-pressed="view === 'history'">历史批次</button>
-          <button @click="view = 'alerts'" :aria-pressed="view === 'alerts'">异常预警</button>
+          <button @click="showAlerts()" :aria-pressed="view === 'alerts'">异常预警</button>
         </template>
       </nav>
       <div class="tools">
+        <template v-if="wall">
+          <button class="tour" @click="view='history'">历史批次</button>
+          <button class="tour" @click="showAlerts()">异常预警</button>
+        </template>
         <template v-if="session && !wall">
           <span class="demo">全流程演示</span>
           <button class="tour" @click="simulate(true)">重置演示</button>
@@ -660,10 +694,14 @@ onUnmounted(() => {
         <button @click="actionMessage = ''">关闭</button></span
       >
     </div>
+    <ProductionTrace v-if="trace && canMonitor && !session && !monitoringDemo" :target="trace"
+      @close="trace=undefined" @alert="showAlerts('', $event)" @trend="openTrend" />
     <ProductionWall v-if="wallLoaded && canMonitor && (!offline || session)" :key="session ? revision : 0" :session="session" v-show="wall" :offline="offline" :transfer-request="transferRequest" @received="transferRequest=undefined"
-      @simulation="simulate" @analysis="switchDetail(!!session)" @detail="switchDetail(true)" @alerts="view='alerts'" @history="view='history'" />
-    <ProductionLeader v-if="monitoring && !wall" :key="view + monitoringDemo + (session ? revision : 0)" v-model:demo="monitoringDemo" :session="session" @simulate="simulate(true)" @forward="forward" :history="view === 'history'" />
-    <DemoLedger v-else-if="session && !wall" :key="revision" :session="session" @alerts="view='alerts'" @wall="openWall" />
+      v-model:page="wallPage" v-model:trend-target="trendTarget" @trace="trace=$event" :visible="wall" @simulation="simulate" @analysis="switchDetail(!!session)" @detail="switchDetail(true)"
+      @alerts="showAlerts()" @rule="showAlerts($event)" @alert="showAlerts('', $event)" @history="view='history'" />
+    <ProductionLeader v-if="monitoring && !wall" :key="view + monitoringDemo + (session ? revision : 0) + (targetAlert?.id || '')" @trace="trace=$event" @trend="openTrend" v-model:demo="monitoringDemo" :session="session"
+      :target-rule="targetRule" :target-alert="targetAlert" @simulate="simulate(true)" @forward="forward" :history="view === 'history'" />
+    <DemoLedger v-else-if="session && !wall" :key="revision" :session="session" @alerts="showAlerts()" @wall="openWall" />
     <template v-else-if="data && !wall">
       <div class="metrics panel">
         <button

@@ -105,7 +105,8 @@ export function platformNavigation(
       link(manageProduction ? "production/admin?view=products" : "production?view=products", can("PLATFORM.PRODUCTION_REGISTER") ? "产品登记" : "产品目录", register),
       link("production/admin", manageProduction ? "批次管理" : "生产建批", manageProduction || createProduction),
       link("production/history", "历史导入与补录", production && can("PLATFORM.PRODUCTION_IMPORT")),
-      link("production/dashboard", "生产经营大屏", production)),
+      link("production/dashboard", "生产经营大屏", production),
+      link("production?view=products", "我的工艺", production && !register)),
     ...group(it ? "生产资料" : "生产配置", link("production/admin?view=equipment", it ? "设备台账" : "设备配置", equipment)),
   ]);
   for (const item of officeNavigation(officeTabs(can, it, shared).filter(tab => tab.visible))) {
@@ -150,7 +151,7 @@ export function platformNavigation(
   // 保留领导原有收藏，侧栏和高亮统一落到生产经营大屏。
   if (path === "production/leader" && can("PLATFORM.PRODUCTION_LEADER_VIEW")) target = "production/dashboard";
   if (target === "production" && production && params.get("follow")) personal.push("production");
-  else if (target === "production" && !jobs && (!register || params.get("view") !== "products")) target = "production/dashboard";
+  else if (target === "production" && !jobs && params.get("view") !== "products") target = "production/dashboard";
   if (target === "production" && manageProduction && params.get("view") === "products") target = "production/admin";
   if (target === "production/admin" && params.get("view") === "jobs" && jobs) target = "production";
   // 平台 IT 的旧批次管理、产品登记收藏改为只读查询。

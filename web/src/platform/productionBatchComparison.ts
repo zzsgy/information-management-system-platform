@@ -11,9 +11,42 @@ export interface BatchRecord {
   state: "OPEN" | "CLOSED" | "HISTORY" | null; equipmentSnapshot: string | null;
   formName: string | null; metricId: string | null; metricName: string | null;
   valueType: "NUMBER" | "TEXT" | null; mode: "ONCE" | "MULTI" | null; unit: string | null;
-  occurrence: number | null; measuredAt: string | null; pointTag: string | null; rev: number | null;
+  readingId?: string | null; occurrence: number | null; measuredAt: string | null; pointTag: string | null; rev: number | null;
   value: string | null; testName: string | null; requestNo: number | null; roundNo: number | null;
   conclusion: string | null; reportNo: string | null;
+}
+
+export interface References {
+  referenceValues?: string[] | null;
+  referenceIds?: string[] | null;
+  referenceNos?: string[] | null;
+}
+export interface BatchReference extends References {
+  metricId: string; readingId: string | null; value: string; pointTag: string | null;
+  method: "MAX" | "MIN" | "AVG" | "LAST" | "OCCURRENCE";
+}
+
+export function historyRange(value: number, values: number[]) {
+  if (values.length < 3) return { status:"样本不足", range:null };
+  const low = Math.min(...values), high = Math.max(...values);
+  return { status:value > high ? "偏高" : value < low ? "偏低" : "范围内", range:{low,high} };
+}
+
+/** 代表值可能是均值，只有实际取中的原始记录才能在下表标记偏离。 */
+export function referenceComparisons(records: BatchRecord[], current: LeaderBatch | undefined, catalog: LeaderBatch[], references: BatchReference[]) {
+  const batches = new Map(catalog.map(b => [b.id,b]));
+  const rows = records.filter(r => r.batchId===current?.id);
+  return references.flatMap(item => {
+    const field = rows.find(r=>r.metricId===item.metricId && (!item.readingId || item.readingId===r.readingId));
+    if (!field) return [];
+    const row = item.method==="AVG" ? {...field,value:item.value,metricName:field.metricName+"（平均）"} : field;
+    const points = (item.referenceIds || []).flatMap((id,i)=>{
+      const batch = batches.get(id);
+      return batch ? [{batch, value:Number(item.referenceValues![i])}] : [];
+    });
+    const value = Number(item.value);
+    return [{ row, points, value, ...historyRange(value,points.map(p=>p.value)) }];
+  });
 }
 
 export function isActive(b: LeaderBatch) {
@@ -57,9 +90,7 @@ export function compareBatches(records: BatchRecord[], current: LeaderBatch | un
       const item = latest.get(batch.id)?.get(row.metricId!);
       return item && item.unit === row.unit ? [{ batch, value: Number(item.value) }] : [];
     });
-    const values = points.map(p => p.value);
-    const low = Math.min(...values), high = Math.max(...values), value = Number(row.value);
-    const status = values.length < 3 ? "样本不足" : value > high ? "偏高" : value < low ? "偏低" : "范围内";
-    return { row, points, value, status, range: values.length >= 3 ? { low, high } : null };
+    const value = Number(row.value);
+    return { row, points, value, ...historyRange(value,points.map(p=>p.value)) };
   });
 }

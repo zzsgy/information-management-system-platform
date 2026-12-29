@@ -2,16 +2,16 @@
 
 由 [GenerateApiIndex.java](../../scripts/platform/GenerateApiIndex.java) 生成，重新生成与核验方法见[接口设计说明](platform-api.md)。
 
-以 HTTP 方法和完整路径计，共 39 个控制器、417 条映射，其中 405 条在 `/api/v1/` 下。同一方法的不同入口各列一行。仅列平台启动包，不含独立档案应用、静态文件和框架自动响应。
+以 HTTP 方法和完整路径计，共 47 个控制器、515 条映射，其中 503 条在 `/api/v1/` 下。同一方法的不同入口各列一行。仅列平台启动包，不含独立档案应用、静态文件和框架自动响应。
 
 花括号表示路径变量。输入栏摘录声明的查询参数与正文形式，通用请求头、业务校验和错误返回见接口设计说明。“见实现”表示参数由处理方法或服务读取，不能据此推断免验证。输出栏按控制器声明标识成功时的交付形式。点击方法名跳转到源码。说明摘自方法注释，权限以服务端实时检查为准。
 
 | 控制器 | 路由数 |
 | --- | ---: |
-| [AccountController](#accountcontroller) | 8 |
-| [ApiController](#apicontroller) | 23 |
+| [AccountController](#accountcontroller) | 9 |
+| [ApiController](#apicontroller) | 29 |
 | [ApprovalCenterController](#approvalcentercontroller) | 10 |
-| [ArchiveChecklistController](#archivechecklistcontroller) | 8 |
+| [ArchiveChecklistController](#archivechecklistcontroller) | 10 |
 | [ArchiveController](#archivecontroller) | 46 |
 | [ArchiveExportController](#archiveexportcontroller) | 9 |
 | [AuditSecurityController](#auditsecuritycontroller) | 9 |
@@ -19,34 +19,42 @@
 | [BorrowNotificationController](#borrownotificationcontroller) | 2 |
 | [CatalogMaintenanceController](#catalogmaintenancecontroller) | 16 |
 | [CommunityAdminController](#communityadmincontroller) | 8 |
-| [CommunityController](#communitycontroller) | 14 |
+| [CommunityController](#communitycontroller) | 16 |
 | [CommunityFavoritesController](#communityfavoritescontroller) | 6 |
 | [CommunityImageController](#communityimagecontroller) | 9 |
 | [DriveAccessController](#driveaccesscontroller) | 8 |
 | [DriveController](#drivecontroller) | 7 |
 | [DriveFolderController](#drivefoldercontroller) | 5 |
-| [DriveLifecycleController](#drivelifecyclecontroller) | 13 |
+| [DriveLifecycleController](#drivelifecyclecontroller) | 14 |
+| [DriveWorkspaceController](#driveworkspacecontroller) | 8 |
 | [EvidenceController](#evidencecontroller) | 8 |
 | [HomeQuoteController](#homequotecontroller) | 1 |
 | [HomeQuotePreferencesController](#homequotepreferencescontroller) | 2 |
+| [HomeWeatherController](#homeweathercontroller) | 1 |
 | [ImportController](#importcontroller) | 11 |
 | [MeetingController](#meetingcontroller) | 39 |
 | [NotificationController](#notificationcontroller) | 4 |
 | [OfficeController](#officecontroller) | 8 |
 | [OfficeConversionController](#officeconversioncontroller) | 2 |
+| [OfficeExpenses](#officeexpenses) | 4 |
+| [OfficeOptions](#officeoptions) | 2 |
 | [OfficeReviewController](#officereviewcontroller) | 4 |
+| [OfficeWorkController](#officeworkcontroller) | 4 |
 | [OperationsController](#operationscontroller) | 8 |
-| [PersonnelController](#personnelcontroller) | 13 |
+| [PartyDocuments](#partydocuments) | 5 |
+| [PartyRoster](#partyroster) | 5 |
+| [PersonnelController](#personnelcontroller) | 19 |
 | [PhysicalController](#physicalcontroller) | 10 |
 | [PlatformWeb](#platformweb) | 1 |
 | [PortalController](#portalcontroller) | 41 |
-| [ProductionController](#productioncontroller) | 18 |
+| [ProductionController](#productioncontroller) | 65 |
 | [ScanController](#scancontroller) | 10 |
 | [ScanGateway](#scangateway) | 6 |
-| [ServiceAdministrationController](#serviceadministrationcontroller) | 6 |
+| [ServiceAdministrationController](#serviceadministrationcontroller) | 7 |
 | [SlotReadiness](#slotreadiness) | 1 |
 | [TechnicalLibraryController](#technicallibrarycontroller) | 11 |
 | [UploadController](#uploadcontroller) | 9 |
+| [VehiclePeople](#vehiclepeople) | 3 |
 
 ## AccountController
 
@@ -55,11 +63,12 @@
 | POST | `/api/v1/auth/password-recovery` | JSON | JSON | [request](../../backend/src/main/java/com/company/platform/AccountController.java#L14) 发码与重发统一返回已受理，不泄露账号状态或完整邮箱。 |
 | POST | `/api/v1/auth/password-recovery/complete` | JSON | JSON | [complete](../../backend/src/main/java/com/company/platform/AccountController.java#L16) 验证成功仅设置密码，不建立匿名浏览器登录。员工必须重新登录。 |
 | POST | `/api/v1/admin/users/{id}/password-reset` | JSON | JSON | [reset](../../backend/src/main/java/com/company/platform/AccountController.java#L18) 管理重置复用既有权限、再验证、版本与幂等事务，不直接返回临时密码。 |
-| POST | `/api/v1/admin/users/pending-password-reset` | JSON | JSON | [resetPending](../../backend/src/main/java/com/company/platform/AccountController.java#L20) 仅平台 IT 可操作。接收人员列表筛选，返回重置数量，失败沿用管理事务回滚。 |
-| GET | `/api/v1/auth/profile` | 见实现 | JSON | [profile](../../backend/src/main/java/com/company/platform/AccountController.java#L31) 本人资料只读接口，基础身份和当前角色沿用现有投影。 |
-| PATCH | `/api/v1/auth/profile` | JSON | JSON | [updateMobile](../../backend/src/main/java/com/company/platform/AccountController.java#L37) 登录员工可修改或清空本人手机号。其它字段和失效会话均拒绝。 |
-| GET | `/api/v1/admin/account-messages` | 查询参数表 | JSON | [queue](../../backend/src/main/java/com/company/platform/AccountController.java#L42) IT查看受限技术状态，禁止读取凭据明文或邮箱服务秘密。 |
-| POST | `/api/v1/admin/account-messages/{id}/retry` | JSON | JSON | [retry](../../backend/src/main/java/com/company/platform/AccountController.java#L44) 明确核对原因后重试，稳定操作号避免重复领取。口令到期后不得重新发送。 |
+| GET | `/api/v1/admin/users/pending-password-reset` | 查询参数表 | JSON | [previewPending](../../backend/src/main/java/com/company/platform/AccountController.java#L24) 仅可重置的 IT 管理员可按人员筛选分页核对名单，不读取凭据。 |
+| POST | `/api/v1/admin/users/pending-password-reset` | JSON | JSON | [resetPending](../../backend/src/main/java/com/company/platform/AccountController.java#L31) 仅平台 IT 可操作。接收人员列表筛选，返回重置数量，失败沿用管理事务回滚。 |
+| GET | `/api/v1/auth/profile` | 见实现 | JSON | [profile](../../backend/src/main/java/com/company/platform/AccountController.java#L40) 本人资料只读接口，基础身份和当前角色沿用现有投影。 |
+| PATCH | `/api/v1/auth/profile` | JSON | JSON | [updateMobile](../../backend/src/main/java/com/company/platform/AccountController.java#L46) 登录员工可修改或清空本人手机号。其它字段和失效会话均拒绝。 |
+| GET | `/api/v1/admin/account-messages` | 查询参数表 | JSON | [queue](../../backend/src/main/java/com/company/platform/AccountController.java#L51) IT查看受限技术状态，禁止读取凭据明文或邮箱服务秘密。 |
+| POST | `/api/v1/admin/account-messages/{id}/retry` | JSON | JSON | [retry](../../backend/src/main/java/com/company/platform/AccountController.java#L53) 明确核对原因后重试，稳定操作号避免重复领取。口令到期后不得重新发送。 |
 
 ## ApiController
 
@@ -81,19 +90,25 @@
 | POST | `/api/v1/admin/departments` | JSON | JSON | [createDepartment](../../backend/src/main/java/com/company/platform/ApiController.java#L78) API-IAM-018：创建部门仅改变组织，不隐含授予员工业务权限。 |
 | PATCH | `/api/v1/admin/departments/{id}` | JSON | JSON | [updateDepartment](../../backend/src/main/java/com/company/platform/ApiController.java#L83) API-IAM-019：递归核验层级循环、停用引用和读取版本。 |
 | GET | `/api/v1/admin/departments/{id}` | 见实现 | JSON | [department](../../backend/src/main/java/com/company/platform/ApiController.java#L88) API-IAM-020：部门详情仅组织管理员可见。 |
-| GET | `/api/v1/admin/roles` | 查询参数表 | JSON | [roles](../../backend/src/main/java/com/company/platform/ApiController.java#L90) API-IAM-022：角色按模块读取，不能借平台管理员身份读取档案配置。 |
-| GET | `/api/v1/admin/roles/{id}` | 见实现 | JSON | [role](../../backend/src/main/java/com/company/platform/ApiController.java#L92) API-IAM-023：读取获准模块角色详情。 |
-| PUT | `/api/v1/admin/roles/{id}/permissions` | JSON | JSON | [rolePermissions](../../backend/src/main/java/com/company/platform/ApiController.java#L94) API-IAM-024：改角色权限需再验证和配置版本。使全部关联账号原会话失效。 |
-| GET | `/api/v1/admin/permissions` | 查询参数表 | JSON | [permissions](../../backend/src/main/java/com/company/platform/ApiController.java#L101) API-IAM-025：权限代码来自受控字典，并在查询前验证模块范围。 |
-| GET | `/api/v1/admin/users/{id}/roles` | 见实现 | JSON | [userRoles](../../backend/src/main/java/com/company/platform/ApiController.java#L103) API-IAM-026：只返回当前操作者可管理模块内的任职。 |
-| PUT | `/api/v1/admin/users/{id}/roles` | JSON | JSON | [assignRoles](../../backend/src/main/java/com/company/platform/ApiController.java#L105) API-IAM-027：禁止自我增权和跨模块分配。首位档案超级管理员的初始化例外单独核验。 |
-| GET | `/api/v1/portal/home` | 见实现 | JSON | [home](../../backend/src/main/java/com/company/platform/ApiController.java#L111) API-PORTAL-001：工作台仅接入已实现且获权的入口。后续模块不制造模拟待办。 |
+| GET | `/api/v1/admin/settings-overview` | 见实现 | JSON | [settingsOverview](../../backend/src/main/java/com/company/platform/ApiController.java#L91) 系统设置首屏只读取汇总和近期授权变更。 |
+| GET | `/api/v1/admin/roles` | 查询参数表 | JSON | [roles](../../backend/src/main/java/com/company/platform/ApiController.java#L93) |
+| GET | `/api/v1/admin/roles/{id}` | 见实现 | JSON | [role](../../backend/src/main/java/com/company/platform/ApiController.java#L95) API-IAM-023：读取获准模块角色详情。 |
+| GET | `/api/v1/admin/users/{id}/effective-permissions` | 见实现 | JSON | [effectivePermissions](../../backend/src/main/java/com/company/platform/ApiController.java#L97) 仅具备角色管理的平台主管可按账号 UUID 查询当前动作来源。越权拒绝，账号不存在返回未找到，不切换员工会话。 |
+| GET | `/api/v1/admin/grant-history` | 查询参数表 | JSON | [grants](../../backend/src/main/java/com/company/platform/ApiController.java#L99) 按当前可管理模块回查人员和模板授权，仅返回成功变更。 |
+| GET | `/api/v1/admin/holders` | 查询参数表 | JSON | [holders](../../backend/src/main/java/com/company/platform/ApiController.java#L104) 角色管理人员查看模板影响名单或有效职责名单，按工号分页。 |
+| PUT | `/api/v1/admin/duties/{id}/contacts` | JSON | JSON | [contacts](../../backend/src/main/java/com/company/platform/ApiController.java#L109) 分工仅限具备人员与授权管理权的 IT。未获得有效职责的员工不能被指定为联系人。 |
+| GET | `/api/v1/admin/drive-diagnosis` | 查询参数表 | JSON | [diagnosis](../../backend/src/main/java/com/company/platform/ApiController.java#L120) 平台和公盘授权管理员在本人可见的范围内查找文件或目录，指定对象后核对权限。 |
+| PUT | `/api/v1/admin/roles/{id}/permissions` | JSON | JSON | [rolePermissions](../../backend/src/main/java/com/company/platform/ApiController.java#L125) API-IAM-024：改角色权限需再验证和配置版本。使全部关联账号原会话失效。 |
+| GET | `/api/v1/admin/permissions` | 查询参数表 | JSON | [permissions](../../backend/src/main/java/com/company/platform/ApiController.java#L132) API-IAM-025：权限代码来自受控字典，并在查询前验证模块范围。 |
+| GET | `/api/v1/admin/users/{id}/roles` | 见实现 | JSON | [userRoles](../../backend/src/main/java/com/company/platform/ApiController.java#L134) API-IAM-026：只返回当前操作者可管理模块内的任职。 |
+| PUT | `/api/v1/admin/users/{id}/roles` | JSON | JSON | [assignRoles](../../backend/src/main/java/com/company/platform/ApiController.java#L136) API-IAM-027：禁止自我增权和跨模块分配。首位档案超级管理员的初始化例外单独核验。 |
+| GET | `/api/v1/portal/home` | 见实现 | JSON | [home](../../backend/src/main/java/com/company/platform/ApiController.java#L142) API-PORTAL-001：工作台仅接入已实现且获权的入口。后续模块不制造模拟待办。 |
 
 ## ApprovalCenterController
 
 | 方法 | 完整路径 | 输入 | 输出 | 实现和说明 |
 | --- | --- | --- | --- | --- |
-| GET | `/api/v1/approvals/templates` | 见实现 | JSON | [templates](../../backend/src/main/java/com/company/platform/ApprovalCenterController.java#L20) 当前登录员工可读取已上线的独立通用流程。 |
+| GET | `/api/v1/approvals/templates` | 查询 approverId | JSON | [templates](../../backend/src/main/java/com/company/platform/ApprovalCenterController.java#L20) 所有员工可查已上线流程。按办理人筛选只允许管理人员查询自己可维护的流程。 |
 | GET | `/api/v1/admin/approvals/person` | 查询 employeeNo | JSON | [person](../../backend/src/main/java/com/company/platform/ApprovalCenterController.java#L26) 管理员按完整工号核对拟选审批人，停用或未知工号不可选。 |
 | POST | `/api/v1/admin/approvals/templates` | JSON | JSON | [publish](../../backend/src/main/java/com/company/platform/ApprovalCenterController.java#L32) 平台 IT 通过一次性再验证后发布模板。同一操作号仅发布一次。 |
 | GET | `/api/v1/admin/approvals/templates/{id}` | 见实现 | JSON | [editor](../../backend/src/main/java/com/company/platform/ApprovalCenterController.java#L42) 管理者按授权范围读取或修改模板。重复提交沿用统一审计与再验证。 |
@@ -113,9 +128,11 @@
 | POST | `/api/v1/archive/boxes/{box}/checklist-items` | JSON | JSON | [appendItem](../../backend/src/main/java/com/company/platform/archive/ArchiveChecklistController.java#L23) 草稿盒的单条补录需要再验证与版本一致，序号由服务端分配。 |
 | POST | `/api/v1/archive/boxes/{box}/checklist-preview` | JSON | JSON | [preview](../../backend/src/main/java/com/company/platform/archive/ArchiveChecklistController.java#L27) |
 | POST | `/api/v1/archive/boxes/{box}/checklists` | JSON | JSON | [create](../../backend/src/main/java/com/company/platform/archive/ArchiveChecklistController.java#L28) |
-| POST | `/api/v1/archive/boxes/{box}/electronic-files` | JSON | JSON | [bind](../../backend/src/main/java/com/company/platform/archive/ArchiveChecklistController.java#L29) |
-| POST | `/api/v1/archive/records/{record}/prepare-electronic` | JSON | JSON | [prepare](../../backend/src/main/java/com/company/platform/archive/ArchiveChecklistController.java#L30) |
-| GET | `/integrations/onlyoffice/archive-source/{id}` | 见实现 | 直接响应 | [source](../../backend/src/main/java/com/company/platform/archive/ArchiveChecklistController.java#L32) 独立签名源地址只用于当前档案转换，浏览器会话不能代替文档服务签名。 |
+| GET | `/api/v1/archive/boxes/{box}/drive-filings` | 见实现 | JSON | [filings](../../backend/src/main/java/com/company/platform/archive/ArchiveChecklistController.java#L30) 本部门档案员在可编辑盒中查看待接收版本。 |
+| POST | `/api/v1/archive/boxes/{box}/drive-filings` | JSON | JSON | [handle](../../backend/src/main/java/com/company/platform/archive/ArchiveChecklistController.java#L35) 办理一份申请，须再验证身份，清单已占用时拒绝覆盖。 |
+| POST | `/api/v1/archive/boxes/{box}/electronic-files` | JSON | JSON | [bind](../../backend/src/main/java/com/company/platform/archive/ArchiveChecklistController.java#L39) |
+| POST | `/api/v1/archive/records/{record}/prepare-electronic` | JSON | JSON | [prepare](../../backend/src/main/java/com/company/platform/archive/ArchiveChecklistController.java#L40) |
+| GET | `/integrations/onlyoffice/archive-source/{id}` | 见实现 | 直接响应 | [source](../../backend/src/main/java/com/company/platform/archive/ArchiveChecklistController.java#L42) 独立签名源地址只用于当前档案转换，浏览器会话不能代替文档服务签名。 |
 
 ## ArchiveController
 
@@ -155,7 +172,7 @@
 | GET | `/api/v1/portal/tasks` | 查询参数表 | JSON | [tasks](../../backend/src/main/java/com/company/platform/archive/ArchiveController.java#L93) |
 | GET | `/api/v1/workflow/steps/{id}` | 见实现 | JSON | [step](../../backend/src/main/java/com/company/platform/archive/ArchiveController.java#L94) |
 | GET | `/api/v1/workflow/progress` | 查询参数表 | JSON | [progress](../../backend/src/main/java/com/company/platform/archive/ArchiveController.java#L96) 技术管理视图只返回审批状态、职责和时间。 |
-| GET | `/api/v1/workflow/attention` | 见实现 | JSON | [attention](../../backend/src/main/java/com/company/platform/archive/ArchiveController.java#L97) |
+| GET | `/api/v1/workflow/attention` | 查询参数表 | JSON | [attention](../../backend/src/main/java/com/company/platform/archive/ArchiveController.java#L97) |
 | GET | `/api/v1/workflow/steps/{id}/assignment-options` | 见实现 | JSON | [assignmentOptions](../../backend/src/main/java/com/company/platform/archive/ArchiveController.java#L98) |
 | POST | `/api/v1/workflow/steps/{id}/decisions` | JSON | JSON | [decide](../../backend/src/main/java/com/company/platform/archive/ArchiveController.java#L100) 真实当前处理人在线决定。拒绝本人审批、重复决定及失效任职。 |
 | POST | `/api/v1/workflow/steps/{id}/reassign` | JSON | JSON | [reassign](../../backend/src/main/java/com/company/platform/archive/ArchiveController.java#L102) 只可改派给该职责当前合法非申请人，历史决定不可改写。 |
@@ -249,20 +266,22 @@
 
 | 方法 | 完整路径 | 输入 | 输出 | 实现和说明 |
 | --- | --- | --- | --- | --- |
-| GET | `/api/v1/community/tags` | 查询参数表 | JSON | [tags](../../backend/src/main/java/com/company/platform/community/CommunityController.java#L28) 员工按分类和可选关键词分页取标签，未知分类或无效页码返回 400。 |
-| GET | `/api/v1/community/overview` | 见实现 | JSON | [overview](../../backend/src/main/java/com/company/platform/community/CommunityController.java#L34) 读取公开内容的频道计数、最近 30 天热议与已办结建议。 |
-| GET | `/api/v1/community/headlines` | 见实现 | JSON | [headlines](../../backend/src/main/java/com/company/platform/community/CommunityController.java#L40) 已登录员工首页的最近五条公开社区内容，仅返回标题行所需资料。 |
-| GET | `/api/v1/community/posts` | 查询参数表 | JSON | [posts](../../backend/src/main/java/com/company/platform/community/CommunityController.java#L46) 分页按频道、模式及关键词检索帖子。无效筛选条件返回 400。 |
-| GET | `/api/v1/community/posts/{id}` | 见实现 | JSON | [post](../../backend/src/main/java/com/company/platform/community/CommunityController.java#L52) 直接打开热议、回音壁等链接时再次检查可见性，未公开的他人内容返回 404。 |
-| PUT | `/api/v1/community/posts/{id}/view` | 见实现 | JSON | [recordView](../../backend/src/main/java/com/company/platform/community/CommunityController.java#L58) 员工显式打开已公开同事圈主帖时记一次浏览，同日重复调用幂等。不可见时返回 404。 |
-| POST | `/api/v1/community/posts` | JSON | JSON | [publish](../../backend/src/main/java/com/company/platform/community/CommunityController.java#L65) 创建主帖须选择分类和一至三个标签。受限词返回 422，图片先待审，同一操作号可重试。 |
-| POST | `/api/v1/community/posts/{id}/comments` | JSON | JSON | [comment](../../backend/src/main/java/com/company/platform/community/CommunityController.java#L71) 对公开主帖发表评论，匿名开关独立于主帖。与主帖相同的审核和重试规则。 |
-| GET | `/api/v1/community/posts/{id}/comments` | 查询参数表 | JSON | [comments](../../backend/src/main/java/com/company/platform/community/CommunityController.java#L77) 读取公开评论和本人的评论，只可在本人能访问的主帖下分页。 |
-| PUT | `/api/v1/community/posts/{id}/reactions/{code}` | JSON | JSON | [react](../../backend/src/main/java/com/company/platform/community/CommunityController.java#L83) 每位员工可设置或取消各类表态。主帖不可公开访问时返回 404。 |
-| PUT | `/api/v1/community/posts/{id}/vote` | JSON | JSON | [vote](../../backend/src/main/java/com/company/platform/community/CommunityController.java#L90) 每帖只接受本人对其中一个选项的投票。首次投票后选择其他选项返回 409。 |
-| POST | `/api/v1/community/polls` | JSON | JSON | [createPoll](../../backend/src/main/java/com/company/platform/community/CommunityController.java#L99) 员工发起独立投票，沿用操作号重试及敏感词拒发。 |
-| POST | `/api/v1/community/polls/{id}/options` | JSON | JSON | [suggest](../../backend/src/main/java/com/company/platform/community/CommunityController.java#L104) 开放征集的公开投票才接受补充选项，封闭或已截止时返回冲突。 |
-| PUT | `/api/v1/community/polls/{id}/ballot` | JSON | JSON | [ballot](../../backend/src/main/java/com/company/platform/community/CommunityController.java#L109) 单选、多选均一次提交完整选票，服务端按账号校验及去重。 |
+| GET | `/api/v1/community/tags` | 查询参数表 | JSON | [tags](../../backend/src/main/java/com/company/platform/community/CommunityController.java#L31) 员工按分类和可选关键词分页取标签，未知分类或无效页码返回 400。 |
+| GET | `/api/v1/community/overview` | 见实现 | JSON | [overview](../../backend/src/main/java/com/company/platform/community/CommunityController.java#L37) 读取公开内容的频道计数、最近 30 天热议与已办结建议。 |
+| GET | `/api/v1/community/headlines` | 见实现 | JSON | [headlines](../../backend/src/main/java/com/company/platform/community/CommunityController.java#L43) 已登录员工首页的最近五条公开社区内容，仅返回标题行所需资料。 |
+| GET | `/api/v1/community/posts` | 查询参数表 | JSON | [posts](../../backend/src/main/java/com/company/platform/community/CommunityController.java#L49) 分页按频道、模式及关键词检索帖子。无效筛选条件返回 400。 |
+| GET | `/api/v1/community/posts/{id}` | 见实现 | JSON | [post](../../backend/src/main/java/com/company/platform/community/CommunityController.java#L55) 直接打开热议、回音壁等链接时再次检查可见性，未公开的他人内容返回 404。 |
+| PUT | `/api/v1/community/posts/{id}/view` | 见实现 | JSON | [recordView](../../backend/src/main/java/com/company/platform/community/CommunityController.java#L61) 员工显式打开已公开同事圈主帖时记一次浏览，同日重复调用幂等。不可见时返回 404。 |
+| POST | `/api/v1/community/posts` | JSON | JSON | [publish](../../backend/src/main/java/com/company/platform/community/CommunityController.java#L68) 创建主帖须选择分类和一至三个标签。受限词返回 422，图片先待审，同一操作号可重试。 |
+| POST | `/api/v1/community/posts/{id}/comments` | JSON | JSON | [comment](../../backend/src/main/java/com/company/platform/community/CommunityController.java#L74) 对公开主帖发表评论，匿名开关独立于主帖。与主帖相同的审核和重试规则。 |
+| GET | `/api/v1/community/posts/{id}/comments` | 查询参数表 | JSON | [comments](../../backend/src/main/java/com/company/platform/community/CommunityController.java#L80) 读取公开评论和本人的评论，只可在本人能访问的主帖下分页。 |
+| PUT | `/api/v1/community/posts/{id}/reactions/{code}` | JSON | JSON | [react](../../backend/src/main/java/com/company/platform/community/CommunityController.java#L86) 每位员工可设置或取消各类表态。主帖不可公开访问时返回 404。 |
+| PUT | `/api/v1/community/posts/{id}/vote` | JSON | JSON | [vote](../../backend/src/main/java/com/company/platform/community/CommunityController.java#L93) 每帖只接受本人对其中一个选项的投票。首次投票后选择其他选项返回 409。 |
+| POST | `/api/v1/community/polls` | JSON | JSON | [createPoll](../../backend/src/main/java/com/company/platform/community/CommunityController.java#L102) 员工发起独立投票，沿用操作号重试及敏感词拒发。 |
+| POST | `/api/v1/community/polls/{id}/options` | JSON | JSON | [suggest](../../backend/src/main/java/com/company/platform/community/CommunityController.java#L107) 开放征集的公开投票才接受补充选项，封闭或已截止时返回冲突。 |
+| PUT | `/api/v1/community/polls/{id}/ballot` | JSON | JSON | [ballot](../../backend/src/main/java/com/company/platform/community/CommunityController.java#L113) 单选、多选均一次提交完整选票，服务端按账号校验及去重。 |
+| GET | `/api/v1/community/polls/{id}/sheet` | 见实现 | JSON | [sheet](../../backend/src/main/java/com/company/platform/community/CommunityController.java#L121) 员工查看公开问卷、本人当轮答卷和获准公开的逐题结果。不可见或旧投票返回 404。 |
+| GET | `/api/v1/community/polls/{id}/responses` | 查询 after、查询 until | JSON | [responses](../../backend/src/main/java/com/company/platform/community/CommunityController.java#L126) 仅发起人可按非负游标分批读取无账号的答卷，每次至多 25 份，其他人返回 403。 |
 
 ## CommunityFavoritesController
 
@@ -312,7 +331,7 @@
 | GET | `/api/v1/drive/documents/{id}` | 见实现 | JSON | [detail](../../backend/src/main/java/com/company/platform/storage/DriveController.java#L45) 详情只投影受权字段，不能取得内部对象键。 |
 | POST | `/api/v1/drive/documents/{id}/previews` | 查询 purpose, saveReceiptId、JSON | JSON | [create](../../backend/src/main/java/com/company/platform/storage/DriveController.java#L47) 当前已发布PDF版本的异步预览，候选版本不适用此接口。 |
 | GET | `/api/v1/drive/documents/{documentId}/previews/{id}` | 见实现 | JSON | [manifest](../../backend/src/main/java/com/company/platform/storage/DriveController.java#L54) 只有本人固定会话可取得页数和准备结果。 |
-| GET | `/api/v1/drive/documents/{documentId}/previews/{id}/pages/{number}` | 见实现 | PNG | [page](../../backend/src/main/java/com/company/platform/storage/DriveController.java#L56) 每页重新核权，返回受限PNG。无原PDF下载路由。 |
+| GET | `/api/v1/drive/documents/{documentId}/previews/{id}/pages/{number}` | 查询 quality | 二进制 | [page](../../backend/src/main/java/com/company/platform/storage/DriveController.java#L56) 仅本人已授权会话可取固定版本页图，未准备的缩略图返回 409，不提供原件地址。 |
 
 ## DriveFolderController
 
@@ -338,9 +357,23 @@
 | GET | `/api/v1/drive/recycle` | 查询参数表 | JSON | [recycleList](../../backend/src/main/java/com/company/platform/storage/DriveLifecycleController.java#L32) 回收站计数不包含无权恢复或清理对象。 |
 | POST | `/api/v1/drive/recycle/documents/{id}/restore` | JSON | JSON | [restore](../../backend/src/main/java/com/company/platform/storage/DriveLifecycleController.java#L34) 恢复仍按当前目录与独立RESTORE授权检查。 |
 | DELETE | `/api/v1/drive/recycle/documents/{id}` | JSON | JSON | [purge](../../backend/src/main/java/com/company/platform/storage/DriveLifecycleController.java#L36) 保留期满后负责人可逻辑清理。绝不自动擦除历史和备份。 |
-| GET | `/api/v1/drive/downloads/batch/check` | 查询 versions | JSON | [checkBatch](../../backend/src/main/java/com/company/platform/storage/DriveLifecycleController.java#L38) 在当前公盘页面先显示整批授权或额度错误，避免让浏览器跳转到错误响应。 |
-| GET | `/api/v1/drive/downloads/batch` | 查询 versions | 直接响应 | [downloadBatch](../../backend/src/main/java/com/company/platform/storage/DriveLifecycleController.java#L44) 按勾选顺序流式交付 1 至 50 份当前版本。直接访问也会先逐一核对权限。 |
-| GET | `/api/v1/drive/documents/{id}/download` | 查询 versionId | 直接响应 | [download](../../backend/src/main/java/com/company/platform/storage/DriveLifecycleController.java#L57) 单区间续传200/206。无DOWNLOAD或撤权后均拒绝，下载原件不默认添加个人水印。 |
+| GET | `/api/v1/drive/folders/{id}/selection` | 查询 action | JSON | [selection](../../backend/src/main/java/com/company/platform/storage/DriveLifecycleController.java#L38) 展开当前目录下可见且有操作权的文件，超过单批上限时提示进入子目录。 |
+| GET | `/api/v1/drive/downloads/batch/check` | 查询 versions、查询 root | JSON | [checkBatch](../../backend/src/main/java/com/company/platform/storage/DriveLifecycleController.java#L43) 在当前公盘页面先显示整批授权或额度错误，避免让浏览器跳转到错误响应。 |
+| GET | `/api/v1/drive/downloads/batch` | 查询 versions、查询 root | 直接响应 | [downloadBatch](../../backend/src/main/java/com/company/platform/storage/DriveLifecycleController.java#L49) 按勾选顺序流式交付 1 至 50 份当前版本。直接访问也会先逐一核对权限。 |
+| GET | `/api/v1/drive/documents/{id}/download` | 查询 versionId | 直接响应 | [download](../../backend/src/main/java/com/company/platform/storage/DriveLifecycleController.java#L62) 单区间续传200/206。无DOWNLOAD或撤权后均拒绝，下载原件不默认添加个人水印。 |
+
+## DriveWorkspaceController
+
+| 方法 | 完整路径 | 输入 | 输出 | 实现和说明 |
+| --- | --- | --- | --- | --- |
+| GET | `/api/v1/drive/scopes` | 见实现 | JSON | [scopes](../../backend/src/main/java/com/company/platform/storage/DriveWorkspaceController.java#L26) 管理员不在名单内也能维护受限目录，仅返回配置所需的目录路径和人员。 |
+| POST | `/api/v1/drive/folders/{id}/scope` | JSON | JSON | [saveScope](../../backend/src/main/java/com/company/platform/storage/DriveWorkspaceController.java#L43) 名单须为本部门有效个人账号。显式恢复普通访问才会删除规则，空名单不能解除限制。 |
+| POST | `/api/v1/drive/folders/{id}/conflicts` | JSON | JSON | [conflicts](../../backend/src/main/java/com/company/platform/storage/DriveWorkspaceController.java#L81) 上传前按完整相对路径匹配目录，隐藏无查看权的同名文件，不通过同名查询获得编辑权。 |
+| GET | `/api/v1/drive/personal-folders` | 见实现 | JSON | [personal](../../backend/src/main/java/com/company/platform/storage/DriveWorkspaceController.java#L116) 仅展示仍有查看权限的个人收藏或订阅。 |
+| POST | `/api/v1/drive/folders/{id}/preference` | JSON | JSON | [preference](../../backend/src/main/java/com/company/platform/storage/DriveWorkspaceController.java#L131) 仅更新本人偏好，不产生任何业务授权。 |
+| POST | `/api/v1/drive/documents/{id}/due` | JSON | JSON | [due](../../backend/src/main/java/com/company/platform/storage/DriveWorkspaceController.java#L143) 仅上传人登记或清除合同到期日，目录读者按日期查看。 |
+| POST | `/api/v1/drive/documents/{id}/filings` | JSON | JSON | [submit](../../backend/src/main/java/com/company/platform/storage/DriveWorkspaceController.java#L160) 固定员工确认时的文档版本，旧页面提交时提示刷新。 |
+| GET | `/api/v1/drive/documents/{id}/activity` | 见实现 | JSON | [activity](../../backend/src/main/java/com/company/platform/storage/DriveWorkspaceController.java#L180) 上传人可追溯最近五十次文件操作，普通读者不得查看同事活动。 |
 
 ## EvidenceController
 
@@ -367,6 +400,12 @@
 | --- | --- | --- | --- | --- |
 | GET | `/api/v1/portal/home/quote-preferences` | 见实现 | JSON | [read](../../backend/src/main/java/com/company/platform/portal/HomeQuotePreferencesController.java#L27) 登录员工读取本人偏好。首次读取返回网络随机与空清单，失效会话由平台返回 401。 |
 | PUT | `/api/v1/portal/home/quote-preferences` | JSON | JSON | [save](../../backend/src/main/java/com/company/platform/portal/HomeQuotePreferencesController.java#L37) 登录员工整体替换自己的偏好。清单限 50 条，每句限 120 个 UTF-16 单元，校验失败返回 400 并保留旧值。 |
+
+## HomeWeatherController
+
+| 方法 | 完整路径 | 输入 | 输出 | 实现和说明 |
+| --- | --- | --- | --- | --- |
+| GET | `/api/v1/portal/home/weather` | 查询 lat, lon | JSON | [weather](../../backend/src/main/java/com/company/platform/HomeWeatherController.java#L23) 登录后按城市附近的区域查询预报。无定位、限流或上游故障时返回空值，前端展示时段表情。 |
 
 ## ImportController
 
@@ -457,6 +496,22 @@
 | POST | `/api/v1/drive/documents/{id}/convert` | JSON | JSON | [convert](../../backend/src/main/java/com/company/platform/storage/OfficeConversionController.java#L14) |
 | GET | `/integrations/onlyoffice/conversion-source/{id}` | 见实现 | 直接响应 | [source](../../backend/src/main/java/com/company/platform/storage/OfficeConversionController.java#L17) outbox签名与服务预登记的版本同时有效才允许取源，不接受浏览器Cookie替代。 |
 
+## OfficeExpenses
+
+| 方法 | 完整路径 | 输入 | 输出 | 实现和说明 |
+| --- | --- | --- | --- | --- |
+| GET | `/api/v1/office/expenses/plates` | 见实现 | JSON | [plates](../../backend/src/main/java/com/company/platform/OfficeExpenses.java#L36) 行政费用录入选车只需车牌，不开放行程和调度状态。 |
+| GET | `/api/v1/office/{section:expenses\|car-costs}` | 查询 from, to, category, page, keyword, item, plate, department, editor, note, source, minAmount, maxAmount, minKm, maxKm, serviceFrom, serviceTo | JSON | [list](../../backend/src/main/java/com/company/platform/OfficeExpenses.java#L65) 车辆管理员、主管或费用使用者按所授权的范围查账。列表、分类金额和总计共用筛选，隐藏列不影响查询。 |
+| PUT | `/api/v1/office/{section:expenses\|car-costs}/{id}` | JSON | JSON | [save](../../backend/src/main/java/com/company/platform/OfficeExpenses.java#L123) 版本冲突返回 409。车辆费用须核对已登记车牌和关联行程，不允许跨来源改写或重复创建。 |
+| PUT | `/api/v1/office/car-costs/batch/{id}` | JSON | JSON | [batch](../../backend/src/main/java/com/company/platform/OfficeExpenses.java#L139) 车辆管理员和主管按同车、同日、同部门提交 1 至 50 笔。单据及流水任一校验失败，整批回滚。 批次号用作首笔主键，网络重试冲突时不再落账。每笔流水仍可沿用原入口更正。 |
+
+## OfficeOptions
+
+| 方法 | 完整路径 | 输入 | 输出 | 实现和说明 |
+| --- | --- | --- | --- | --- |
+| GET | `/api/v1/office/candidates` | 查询 scope、查询 keyword、查询 page | JSON | [candidates](../../backend/src/main/java/com/company/platform/OfficeOptions.java#L16) 管理者按姓名或工号搜索在职人员。支委候选只查正式党员，不返回联系方式和其他档案信息。 |
+| GET | `/api/v1/office/fleet` | 查询 trip | JSON | [fleet](../../backend/src/main/java/com/company/platform/OfficeOptions.java#L42) 车辆使用者查看车况，行程摘要只对该单有权者可见。获权调度人员指定待派申请时核对时段和座位。 |
+
 ## OfficeReviewController
 
 | 方法 | 完整路径 | 输入 | 输出 | 实现和说明 |
@@ -465,6 +520,15 @@
 | POST | `/api/v1/drive/edit-sessions/{id}/terminate` | JSON | JSON | [terminate](../../backend/src/main/java/com/company/platform/storage/OfficeReviewController.java#L15) |
 | POST | `/api/v1/drive/save-receipts/{id}/resolve` | JSON | JSON | [resolve](../../backend/src/main/java/com/company/platform/storage/OfficeReviewController.java#L16) |
 | GET | `/api/v1/drive/save-receipts/{id}/candidate` | 见实现 | 直接响应 | [candidate](../../backend/src/main/java/com/company/platform/storage/OfficeReviewController.java#L17) |
+
+## OfficeWorkController
+
+| 方法 | 完整路径 | 输入 | 输出 | 实现和说明 |
+| --- | --- | --- | --- | --- |
+| GET | `/api/v1/office/{section:vehicles\|trips\|members\|development\|events\|briefs}` | 查询参数表 | JSON | [list](../../backend/src/main/java/com/company/platform/OfficeWorkController.java#L24) 本项使用或管理权可查。仅支持页码、关键字与单项筛选，非法参数返回 400。 |
+| GET | `/api/v1/office/trip-export` | 查询 id, from, to | 二进制 | [export](../../backend/src/main/java/com/company/platform/OfficeWorkController.java#L32) 仅导出当前车辆账号可见的单据。传 id 下载单张表单，或传 from、to 导出计划出发区间。 参数冲突、日期不完整返回 400，无权限返回 403，不可见的单号返回 404。 |
+| PUT | `/api/v1/office/{section:vehicles\|trips\|development\|events\|briefs}/{id}` | JSON | JSON | [save](../../backend/src/main/java/com/company/platform/OfficeWorkController.java#L51) UUID 标识单据。行程按当前节点验权，车辆主管仅能单独维护保险和保养，其他业务除签到外要求本项管理权。越权 403、不可见 404、版本或状态冲突 409。 |
+| PUT | `/api/v1/office/{section:vehicles\|trips\|development\|events\|briefs}/{id}/{action}` | JSON | JSON | [save](../../backend/src/main/java/com/company/platform/OfficeWorkController.java#L51) UUID 标识单据。行程按当前节点验权，车辆主管仅能单独维护保险和保养，其他业务除签到外要求本项管理权。越权 403、不可见 404、版本或状态冲突 409。 |
 
 ## OperationsController
 
@@ -479,23 +543,49 @@
 | POST | `/api/v1/admin/operations/runs/{id}/cancel` | JSON | JSON | [cancel](../../backend/src/main/java/com/company/platform/operations/OperationsController.java#L19) |
 | PUT | `/api/v1/admin/operations/backup-plan` | JSON | JSON | [plan](../../backend/src/main/java/com/company/platform/operations/OperationsController.java#L20) |
 
+## PartyDocuments
+
+| 方法 | 完整路径 | 输入 | 输出 | 实现和说明 |
+| --- | --- | --- | --- | --- |
+| GET | `/api/v1/office/branch` | 见实现 | JSON | [branch](../../backend/src/main/java/com/company/platform/PartyDocuments.java#L28) 本项使用者查看概况及按组织顺序排列的职位，不联查个人名册。 |
+| GET | `/api/v1/office/branch/{version}/photos/{position}` | 见实现 | 二进制 | [photo](../../backend/src/main/java/com/company/platform/PartyDocuments.java#L41) 旧版本的照片链接不能指向调整顺序后的其他人。 |
+| PUT | `/api/v1/office/branch` | JSON | JSON | [update](../../backend/src/main/java/com/company/platform/PartyDocuments.java#L51) 管理者整体保存支委结构。原照片按旧位置复用，新图片重编码，版本过期或任一照片无效则全部回滚。 |
+| GET | `/api/v1/office/briefs/{id}/pages/{page}` | 查询 slot | 二进制 | [page](../../backend/src/main/java/com/company/platform/PartyDocuments.java#L95) 读取时重新核对发布状态及权限，撤回后原链接同样失效。 |
+| GET | `/api/v1/office/briefs/{id}` | 见实现 | JSON | [detail](../../backend/src/main/java/com/company/platform/PartyDocuments.java#L113) 按编号打开编辑页和阅读页。草稿或撤回件只允许本项管理人员读取，普通读者收到 404。 |
+
+## PartyRoster
+
+| 方法 | 完整路径 | 输入 | 输出 | 实现和说明 |
+| --- | --- | --- | --- | --- |
+| GET | `/api/v1/office/roster/{section}/{id}` | 见实现 | JSON | [detail](../../backend/src/main/java/com/company/platform/PartyRoster.java#L62) 每次原文读取均复核管理权限并记录审计，不将字段内容写入日志。 |
+| GET | `/api/v1/office/roster/{section}/template` | 见实现 | 二进制 | [template](../../backend/src/main/java/com/company/platform/PartyRoster.java#L100) 两份模板附独立类型标记，避免把发展人员误导入正式党员名册。 |
+| PUT | `/api/v1/office/roster/{section}/{id}` | JSON | JSON | [save](../../backend/src/main/java/com/company/platform/PartyRoster.java#L207) 不可改绑员工。支部身份独立维护，发展阶段通过培养记录变更。 |
+| PUT | `/api/v1/office/roster/{section}/{id}/remove` | JSON | JSON | [remove](../../backend/src/main/java/com/company/platform/PartyRoster.java#L256) 仅本名册管理者可移除。核对资料及培养版本，支委、已转入或已变化的记录拒绝移除。 |
+| POST | `/api/v1/office/roster/{section}/import` | JSON | JSON | [upload](../../backend/src/main/java/com/company/platform/PartyRoster.java#L378) 仅名册管理者可导入 4 MiB、1000 行以内的模板。未完成同名核对时返回待确认项，任一行失败整批回滚。 |
+
 ## PersonnelController
 
 | 方法 | 完整路径 | 输入 | 输出 | 实现和说明 |
 | --- | --- | --- | --- | --- |
-| GET | `/api/v1/admin/personnel-department-options` | 见实现 | JSON | [departments](../../backend/src/main/java/com/company/platform/workflow/PersonnelController.java#L16) 人员管理可选目标部门，不返回组织管理字段或关系配置。 |
-| GET | `/api/v1/admin/archive/archivist-handover-options` | 查询 departmentId | JSON | [options](../../backend/src/main/java/com/company/platform/workflow/PersonnelController.java#L18) 最小候选资料。接任人需要在本部门有效任职资格，不能继承原人的个人授权。 |
-| POST | `/api/v1/admin/archive/archivist-handovers/preview` | JSON | JSON | [preview](../../backend/src/main/java/com/company/platform/workflow/PersonnelController.java#L20) 只读影响预览，返回人员代次和未完事项摘要以防确认期间变化。 |
-| POST | `/api/v1/admin/archive/archivist-handovers` | JSON | JSON | [handover](../../backend/src/main/java/com/company/platform/workflow/PersonnelController.java#L22) 再验证绑定 DEPARTMENT / HANDOVER_ARCHIVIST，摘要不一致则整体拒绝。 |
-| GET | `/api/v1/admin/workflow/assignment-events` | 查询参数表 | JSON | [events](../../backend/src/main/java/com/company/platform/workflow/PersonnelController.java#L24) 交接事件保留原人与实际经办人，历史决定不修改。 |
-| GET | `/api/v1/admin/users/{id}/department-change-preview` | 见实现 | JSON | [transferPreview](../../backend/src/main/java/com/company/platform/workflow/PersonnelController.java#L26) IT 仅看转岗影响数量和未交接职责，不获取档案内容。 |
-| POST | `/api/v1/admin/users/{id}/department-changes` | JSON | JSON | [transfer](../../backend/src/main/java/com/company/platform/workflow/PersonnelController.java#L28) 再验证绑定 USER / CHANGE_DEPARTMENT，并要求用户版本。旧个人授权和会话原子失效。 |
-| GET | `/api/v1/admin/employee-departures/candidates` | 查询参数表 | JSON | [departureCandidates](../../backend/src/main/java/com/company/platform/workflow/PersonnelController.java#L30) 具名员工离职候选，按姓名或工号查询，并支持已临时停用的员工。 |
-| GET | `/api/v1/admin/users/{id}/departure-preview` | 见实现 | JSON | [departurePreview](../../backend/src/main/java/com/company/platform/workflow/PersonnelController.java#L35) 核对撤权影响，提交时绑定该员工和账号版本。 |
-| POST | `/api/v1/admin/users/{id}/departure` | JSON | JSON | [depart](../../backend/src/main/java/com/company/platform/workflow/PersonnelController.java#L40) 以本人再验证凭据提交员工离职，成功后返回独立归档编号。 |
-| GET | `/api/v1/admin/employee-departures` | 查询参数表 | JSON | [departureHistory](../../backend/src/main/java/com/company/platform/workflow/PersonnelController.java#L45) 仅平台 IT 人员管理员可查询已生效的离职主档。 |
-| POST | `/api/v1/admin/employee-departures/{id}/handovers` | JSON | JSON | [transferRemaining](../../backend/src/main/java/com/company/platform/workflow/PersonnelController.java#L50) 平台 IT 以绑定离职档案的再验证补办遗留责任交接。接手人必须仍在职。 |
-| GET | `/api/v1/admin/employee-departures/{id}/records` | 查询参数表 | JSON | [departureRecords](../../backend/src/main/java/com/company/platform/workflow/PersonnelController.java#L55) 分页读取指定员工独立保存的历史快照。 |
+| GET | `/api/v1/admin/approvals/handovers` | 查询参数表 | JSON | [approvals](../../backend/src/main/java/com/company/platform/workflow/PersonnelController.java#L19) 审批改派人员按原办理人和状态查看未办节点或交接历史。 |
+| GET | `/api/v1/admin/archive/draft-handovers` | 查询参数表 | JSON | [drafts](../../backend/src/main/java/com/company/platform/workflow/PersonnelController.java#L24) 档案超级管理员查看已停用或已离职人员的遗留草稿及交接历史。 |
+| GET | `/api/v1/admin/approvals/handovers/{id}/candidate` | 查询 employeeNo | JSON | [approver](../../backend/src/main/java/com/company/platform/workflow/PersonnelController.java#L29) 按完整工号和申请编号核对审批人，申请人或重复审批人不可选。 |
+| GET | `/api/v1/admin/archive/draft-handovers/{id}/candidate` | 查询 employeeNo | JSON | [manager](../../backend/src/main/java/com/company/platform/workflow/PersonnelController.java#L34) 按完整工号和草稿编号核对接任人，无该部门目录权时拒绝。 |
+| POST | `/api/v1/admin/approvals/handovers/{id}` | JSON | JSON | [reassign](../../backend/src/main/java/com/company/platform/workflow/PersonnelController.java#L39) 需审批改派权与本人再验证。原经办人或状态变化时不得覆盖。 |
+| POST | `/api/v1/admin/archive/draft-handovers/{id}` | JSON | JSON | [takeOver](../../backend/src/main/java/com/company/platform/workflow/PersonnelController.java#L44) 需档案超级管理员、档案配置权和本人再验证。版本变化或原人仍在职时拒绝。 |
+| GET | `/api/v1/admin/personnel-department-options` | 见实现 | JSON | [departments](../../backend/src/main/java/com/company/platform/workflow/PersonnelController.java#L49) 人员管理可选目标部门，不返回组织管理字段或关系配置。 |
+| GET | `/api/v1/admin/archive/archivist-handover-options` | 查询 departmentId | JSON | [options](../../backend/src/main/java/com/company/platform/workflow/PersonnelController.java#L51) 最小候选资料。接任人需要在本部门有效任职资格，不能继承原人的个人授权。 |
+| POST | `/api/v1/admin/archive/archivist-handovers/preview` | JSON | JSON | [preview](../../backend/src/main/java/com/company/platform/workflow/PersonnelController.java#L53) 只读影响预览，返回人员代次和未完事项摘要以防确认期间变化。 |
+| POST | `/api/v1/admin/archive/archivist-handovers` | JSON | JSON | [handover](../../backend/src/main/java/com/company/platform/workflow/PersonnelController.java#L55) 再验证绑定 DEPARTMENT / HANDOVER_ARCHIVIST，摘要不一致则整体拒绝。 |
+| GET | `/api/v1/admin/workflow/assignment-events` | 查询参数表 | JSON | [events](../../backend/src/main/java/com/company/platform/workflow/PersonnelController.java#L57) 交接事件保留原人与实际经办人，历史决定不修改。 |
+| GET | `/api/v1/admin/users/{id}/department-change-preview` | 见实现 | JSON | [transferPreview](../../backend/src/main/java/com/company/platform/workflow/PersonnelController.java#L59) IT 仅看转岗影响数量和未交接职责，不获取档案内容。 |
+| POST | `/api/v1/admin/users/{id}/department-changes` | JSON | JSON | [transfer](../../backend/src/main/java/com/company/platform/workflow/PersonnelController.java#L61) 再验证绑定 USER / CHANGE_DEPARTMENT，并要求用户版本。旧个人授权和会话原子失效。 |
+| GET | `/api/v1/admin/employee-departures/candidates` | 查询参数表 | JSON | [departureCandidates](../../backend/src/main/java/com/company/platform/workflow/PersonnelController.java#L63) 具名员工离职候选，按姓名或工号查询，并支持已临时停用的员工。 |
+| GET | `/api/v1/admin/users/{id}/departure-preview` | 见实现 | JSON | [departurePreview](../../backend/src/main/java/com/company/platform/workflow/PersonnelController.java#L68) 核对撤权影响，提交时绑定该员工和账号版本。 |
+| POST | `/api/v1/admin/users/{id}/departure` | JSON | JSON | [depart](../../backend/src/main/java/com/company/platform/workflow/PersonnelController.java#L73) 以本人再验证凭据提交员工离职，成功后返回独立归档编号。 |
+| GET | `/api/v1/admin/employee-departures` | 查询参数表 | JSON | [departureHistory](../../backend/src/main/java/com/company/platform/workflow/PersonnelController.java#L78) 仅平台 IT 人员管理员可查询已生效的离职主档。 |
+| POST | `/api/v1/admin/employee-departures/{id}/handovers` | JSON | JSON | [transferRemaining](../../backend/src/main/java/com/company/platform/workflow/PersonnelController.java#L83) 平台 IT 以绑定离职档案的再验证补办遗留责任交接。接手人必须仍在职。 |
+| GET | `/api/v1/admin/employee-departures/{id}/records` | 查询参数表 | JSON | [departureRecords](../../backend/src/main/java/com/company/platform/workflow/PersonnelController.java#L88) 分页读取指定员工独立保存的历史快照。 |
 
 ## PhysicalController
 
@@ -568,24 +658,71 @@
 
 | 方法 | 完整路径 | 输入 | 输出 | 实现和说明 |
 | --- | --- | --- | --- | --- |
-| GET | `/api/v1/production/catalog` | 见实现 | JSON | [catalog](../../backend/src/main/java/com/company/platform/production/ProductionController.java#L18) 生产岗位选择产品及人员。 |
-| POST | `/api/v1/production/products` | JSON | JSON | [product](../../backend/src/main/java/com/company/platform/production/ProductionController.java#L20) |
-| PUT | `/api/v1/production/products/{id}` | JSON | JSON | [product](../../backend/src/main/java/com/company/platform/production/ProductionController.java#L24) |
-| POST | `/api/v1/production/batches/{id}/jobs/{action}` | JSON | JSON | [job](../../backend/src/main/java/com/company/platform/production/ProductionController.java#L29) 服务端依据批次绑定的负责人办理，操作号重试不会产生第二次交接。 |
-| GET | `/api/v1/production/batches/{id}/attachments/{attachmentId}/text` | 见实现 | JSON | [preview](../../backend/src/main/java/com/company/platform/production/ProductionController.java#L34) 使用与下载相同的原件授权，展开受支持的电子文档供岗位核对。 |
-| GET | `/api/v1/production/equipment` | 见实现 | JSON | [equipment](../../backend/src/main/java/com/company/platform/production/ProductionController.java#L43) 生产查看权可读取启用设备。持管理权时一并返回停用项。 |
-| POST | `/api/v1/production/equipment` | JSON | JSON | [createEquipment](../../backend/src/main/java/com/company/platform/production/ProductionController.java#L46) 管理员新增设备。同车间编号重复返回冲突，操作号重试复用回执。 |
-| PUT | `/api/v1/production/equipment/{id}` | JSON | JSON | [updateEquipment](../../backend/src/main/java/com/company/platform/production/ProductionController.java#L51) 管理员按原版本更新设备及启用状态。过期版本返回冲突，已有批次和报警仍保留旧编号。 |
-| GET | `/api/v1/production/overview` | 见实现 | JSON | [overview](../../backend/src/main/java/com/company/platform/production/ProductionController.java#L56) 有生产查看权者可查看企业级批次摘要和报警。 |
-| GET | `/api/v1/production/board-insights` | 见实现 | JSON | [boardInsights](../../backend/src/main/java/com/company/platform/production/ProductionController.java#L59) 只读经营大屏的投产入库、现场动态和当前工序起点。无查询参数，缺少生产查看权返回 403。 |
-| GET | `/api/v1/production/batches/{id}` | 见实现 | JSON | [detail](../../backend/src/main/java/com/company/platform/production/ProductionController.java#L62) 单批详情只返回本人或管理员获准查看的单据。 |
-| POST | `/api/v1/production/batches` | JSON | JSON | [create](../../backend/src/main/java/com/company/platform/production/ProductionController.java#L65) 管理员创建批次，重复批号返回冲突。 |
-| PUT | `/api/v1/production/batches/{id}/node` | JSON | JSON | [node](../../backend/src/main/java/com/company/platform/production/ProductionController.java#L68) 管理员提交当前版本并登记设备或进度。 |
-| POST | `/api/v1/production/batches/{id}/qc-confirm` | JSON | JSON | [confirmQc](../../backend/src/main/java/com/company/platform/production/ProductionController.java#L71) 管理员选择本批全检资料确认公开摘要，单据关联错误或进度已改变时拒绝。 |
-| POST | `/api/v1/production/batches/{id}/submissions` | JSON | JSON | [submit](../../backend/src/main/java/com/company/platform/production/ProductionController.java#L74) 岗位人员提交本批一个节点的单据或填写信息，关联本人已检测原件。 |
-| GET | `/api/v1/production/batches/{id}/attachments/{attachmentId}` | 见实现 | 二进制 | [download](../../backend/src/main/java/com/company/platform/production/ProductionController.java#L77) 同时核验批次和文件标识。无对应原单或无权限使用同一 404。 |
-| POST | `/api/v1/production/alarms` | JSON | JSON | [alarm](../../backend/src/main/java/com/company/platform/production/ProductionController.java#L85) 管理员手工登记确定或未关联批号的现场报警。 |
-| POST | `/api/v1/production/alarms/{id}/resolve` | JSON | JSON | [resolve](../../backend/src/main/java/com/company/platform/production/ProductionController.java#L88) 保留原始报警读数，另外记录恢复时刻。 |
+| GET | `/api/v1/production/history` | 见实现 | JSON | [versions](../../backend/src/main/java/com/company/platform/production/ProductionController.java#L24) 仅历史导入岗返回已授权车间的结构化版本，未分配车间返回空列表。 |
+| GET | `/api/v1/production/history/fields` | 查询 productId、查询 routeCode | JSON | [fields](../../backend/src/main/java/com/company/platform/production/ProductionController.java#L29) 按产品与不可变路线取补录列及可选项。无对应关系或车间范围时返回 404。 |
+| GET | `/api/v1/production/history/template` | 查询 productId、查询 routeCode | 二进制 | [template](../../backend/src/main/java/com/company/platform/production/ProductionController.java#L34) 与补录共用版本和车间范围。模板首行绑定产品和路线，下载内容不含预警规则。 |
+| POST | `/api/v1/production/history/preview` | JSON | JSON | [preview](../../backend/src/main/java/com/company/platform/production/ProductionController.java#L41) 预检本人上传且已检测的工作簿。版本不符拒绝整份文件，业务错误按总批号返回。 |
+| POST | `/api/v1/production/history/manual` | JSON | JSON | [manual](../../backend/src/main/java/com/company/platform/production/ProductionController.java#L46) 仅导入岗可一次提交一个批号。材料有误时返回未写入的回执。 |
+| POST | `/api/v1/production/history/{id}/commit` | 见实现 | JSON | [commit](../../backend/src/main/java/com/company/platform/production/ProductionController.java#L51) 按本人任务号确认，重试返回原结果。预检失败的批次须修正后重传。 |
+| GET | `/api/v1/production/history/{id}` | 见实现 | JSON | [report](../../backend/src/main/java/com/company/platform/production/ProductionController.java#L56) 任务回执含原始错误值，仅本人在原授权范围内可查。 |
+| GET | `/api/v1/production/history/batches` | 查询 productId、查询 routeCode、查询 search | JSON | [ledger](../../backend/src/main/java/com/company/platform/production/ProductionController.java#L59) 导入岗按版本和总批号片段查同车间历史记录，最多 100 批。 |
+| GET | `/api/v1/production/history/batches/{id}` | 见实现 | JSON | [historyBatch](../../backend/src/main/java/com/company/platform/production/ProductionController.java#L64) 返回授权批次的只读测量与检验轮次，在线批次与范围外批次均返回 404。 |
+| GET | `/api/v1/production/routes/{code}/steps` | 见实现 | JSON | [steps](../../backend/src/main/java/com/company/platform/production/ProductionController.java#L68) 按不可变路线版本读取生产表单。须有生产查看权，未知版本返回 404。 |
+| GET | `/api/v1/production/alarms` | 查询 batchId | JSON | [alarms](../../backend/src/main/java/com/company/platform/production/ProductionController.java#L73) 旧设备报警只对批次管理岗开放，传入批次标识可取该批完整历史。 |
+| GET | `/api/v1/production/leader/batches` | 见实现 | JSON | [leaderBatches](../../backend/src/main/java/com/company/platform/production/ProductionController.java#L78) 领导可查看本人获授权车间的结构化批次，撤权时拒绝读取。 |
+| GET | `/api/v1/production/leader/batches/records` | 查询 ids | JSON | [leaderRecords](../../backend/src/main/java/com/company/platform/production/ProductionController.java#L83) 一次读取当前批、五个对照批和一个点选批。越权批号不返回记录。 |
+| GET | `/api/v1/production/leader/batches/{id}/trace` | 见实现 | JSON | [leaderTrace](../../backend/src/main/java/com/company/platform/production/ProductionController.java#L88) 单批追溯要求领导及车间权限。未获领导授权返回 403，批次不存在或超出车间范围统一返回 404。 |
+| GET | `/api/v1/production/leader/batches/{id}/references` | 见实现 | JSON | [leaderReferences](../../backend/src/main/java/com/company/platform/production/ProductionController.java#L93) 授权生产工序下各监测子项的本批代表值及前五个可比批次，历史偏离不触发预警。 |
+| GET | `/api/v1/production/leader/trends` | 查询 ids、查询 limit、查询 from、查询 to、查询 batchId、查询 source | JSON | [leaderTrends](../../backend/src/main/java/com/company/platform/production/ProductionController.java#L98) 按领导授权车间查询 1 至 20 个同组子项。来源可选全部、在线或历史，批数最多 30，日期为上海当地日期。 |
+| GET | `/api/v1/production/leader/overview` | 见实现 | JSON | [board](../../backend/src/main/java/com/company/platform/production/ProductionController.java#L104) |
+| GET | `/api/v1/production/leader/recipients` | 见实现 | JSON | [recipients](../../backend/src/main/java/com/company/platform/production/ProductionController.java#L106) |
+| POST | `/api/v1/production/leader/site-owner` | JSON | JSON | [setOwner](../../backend/src/main/java/com/company/platform/production/ProductionController.java#L108) |
+| GET | `/api/v1/production/leader/schedule/{id}` | 见实现 | JSON | [timing](../../backend/src/main/java/com/company/platform/production/ProductionController.java#L112) |
+| POST | `/api/v1/production/leader/schedule/{id}` | JSON | JSON | [schedule](../../backend/src/main/java/com/company/platform/production/ProductionController.java#L114) |
+| POST | `/api/v1/production/leader/transfer` | JSON | JSON | [transfer](../../backend/src/main/java/com/company/platform/production/ProductionController.java#L118) |
+| GET | `/api/v1/production/follow/{id}` | 见实现 | JSON | [follow](../../backend/src/main/java/com/company/platform/production/ProductionController.java#L122) |
+| POST | `/api/v1/production/follow/{id}` | JSON | JSON | [respond](../../backend/src/main/java/com/company/platform/production/ProductionController.java#L124) |
+| GET | `/api/v1/production/leader/alerts` | 查询 done | JSON | [leaderAlerts](../../backend/src/main/java/com/company/platform/production/ProductionController.java#L130) 按实际车间列出待处理预警，done=true 单独查历史，无查看权或车间范围返回 403。 |
+| GET | `/api/v1/production/leader/alerts/{id}` | 见实现 | JSON | [leaderAlert](../../backend/src/main/java/com/company/platform/production/ProductionController.java#L136) 仅返回本人授权范围内的触发快照及处理轨迹。 |
+| POST | `/api/v1/production/leader/alerts/{id}/actions` | JSON | JSON | [handleAlert](../../backend/src/main/java/com/company/platform/production/ProductionController.java#L141) 处理岗按预警版本确认、备注或处理。重复操作号复用回执，过期版本返回冲突。 |
+| GET | `/api/v1/production/leader/rules` | 见实现 | JSON | [leaderRules](../../backend/src/main/java/com/company/platform/production/ProductionController.java#L146) 仅领导授权范围内的数值指标、已核位号和规则版本。 |
+| POST | `/api/v1/production/leader/rules` | JSON | JSON | [saveRule](../../backend/src/main/java/com/company/platform/production/ProductionController.java#L149) 维护岗按当前版本设定标准值、上下限或停用规则，越权、标准值越界和版本冲突均不写入。 |
+| GET | `/api/v1/production/trends` | 查询 metricId、查询 batchId | JSON | [trends](../../backend/src/main/java/com/company/platform/production/ProductionController.java#L154) 精确到工艺版本的指标可比值，可选批次。按执行地点或岗位过滤，不返回阈值。 |
+| GET | `/api/v1/production/catalog` | 见实现 | JSON | [catalog](../../backend/src/main/java/com/company/platform/production/ProductionController.java#L159) 生产岗位选择产品及人员。 |
+| GET | `/api/v1/production/product-drafts` | 见实现 | JSON | [productDrafts](../../backend/src/main/java/com/company/platform/production/ProductionController.java#L163) 有生产查看权时按登记权和负责范围返回本人可编辑的草稿及版本。 |
+| POST | `/api/v1/production/product-drafts` | JSON | JSON | [saveProductDraft](../../backend/src/main/java/com/company/platform/production/ProductionController.java#L169) 登记岗指定负责人后可暂存未完成工艺，负责人可续存本人任务。草稿版本冲突返回 409。 |
+| POST | `/api/v1/production/product-drafts/{id}/discard` | JSON | JSON | [discardProductDraft](../../backend/src/main/java/com/company/platform/production/ProductionController.java#L175) 登记岗或负责人凭草稿标识及 draftVersion 放弃编辑，不影响当前工艺。 |
+| POST | `/api/v1/production/products` | JSON | JSON | [product](../../backend/src/main/java/com/company/platform/production/ProductionController.java#L181) 登记岗可直接启用，负责人须附所指派新产品草稿的标识和版本。 |
+| PUT | `/api/v1/production/products/{id}` | JSON | JSON | [product](../../backend/src/main/java/com/company/platform/production/ProductionController.java#L186) 登记岗或原产品负责人提交当前产品版本和在编草稿版本，版本过期返回 409。 |
+| POST | `/api/v1/production/batches/{id}/jobs/{action}` | JSON | JSON | [job](../../backend/src/main/java/com/company/platform/production/ProductionController.java#L191) 服务端依据批次绑定的负责人办理，操作号重试不会产生第二次交接。 |
+| GET | `/api/v1/production/batches/{id}/attachments/{attachmentId}/text` | 见实现 | JSON | [preview](../../backend/src/main/java/com/company/platform/production/ProductionController.java#L196) 使用与下载相同的原件授权，展开受支持的电子文档供岗位核对。 |
+| GET | `/api/v1/production/equipment` | 见实现 | JSON | [equipment](../../backend/src/main/java/com/company/platform/production/ProductionController.java#L205) 生产查看权可读取启用设备。持管理权时一并返回停用项。 |
+| POST | `/api/v1/production/equipment` | JSON | JSON | [createEquipment](../../backend/src/main/java/com/company/platform/production/ProductionController.java#L208) 管理员新增设备。同车间编号重复返回冲突，操作号重试复用回执。 |
+| PUT | `/api/v1/production/equipment/{id}` | JSON | JSON | [updateEquipment](../../backend/src/main/java/com/company/platform/production/ProductionController.java#L213) 管理员按原版本更新设备及启用状态。过期版本返回冲突，已有批次和报警仍保留旧编号。 |
+| GET | `/api/v1/production/overview` | 见实现 | JSON | [overview](../../backend/src/main/java/com/company/platform/production/ProductionController.java#L218) 有生产查看权者可查看企业级批次摘要和报警。 |
+| GET | `/api/v1/production/board-insights` | 见实现 | JSON | [boardInsights](../../backend/src/main/java/com/company/platform/production/ProductionController.java#L221) 只读经营大屏的投产入库、现场动态和当前工序起点。无查询参数，缺少生产查看权返回 403。 |
+| GET | `/api/v1/production/batches/{id}` | 见实现 | JSON | [detail](../../backend/src/main/java/com/company/platform/production/ProductionController.java#L224) 单批详情只返回本人或管理员获准查看的单据。 |
+| GET | `/api/v1/production/batches/{id}/record-book` | 见实现 | JSON | [book](../../backend/src/main/java/com/company/platform/production/ProductionController.java#L227) 按本批工艺读取步骤和时长，实测及修订按实际岗位、车间或平台只读权限返回。 |
+| POST | `/api/v1/production/batches/{id}/runs` | JSON | JSON | [start](../../backend/src/main/java/com/company/platform/production/ProductionController.java#L232) 完成领料签字后按版本顺序开始工序，越序或重复开始返回冲突。 |
+| POST | `/api/v1/production/runs/{id}/readings` | JSON | JSON | [readings](../../backend/src/main/java/com/company/platform/production/ProductionController.java#L237) 当前工序的填报岗按步骤或原记录表提交实测，起止齐全时自动计算时长，任一项无效则整次回滚。 |
+| PUT | `/api/v1/production/readings/{id}` | JSON | JSON | [revise](../../backend/src/main/java/com/company/platform/production/ProductionController.java#L242) 携带读数版本和原因修订实测，时间变更联动重算。锁定后须有车间更正权，时长不能直接修订。 |
+| POST | `/api/v1/production/runs/{id}/interruption` | JSON | JSON | [interruption](../../backend/src/main/java/com/company/platform/production/ProductionController.java#L246) |
+| POST | `/api/v1/production/runs/{id}/finish` | JSON | JSON | [finish](../../backend/src/main/java/com/company/platform/production/ProductionController.java#L251) 当前填报岗位按工序版本结束并锁定，版本过期、缺少必填值或起止时间不完整时不能结束。 |
+| POST | `/api/v1/production/runs/{id}/requests` | JSON | JSON | [request](../../backend/src/main/java/com/company/platform/production/ProductionController.java#L257) 发起请验。本工序岗位填写请验点及送样信息，锁定后不能增加。 |
+| POST | `/api/v1/production/requests/{id}/rounds` | JSON | JSON | [round](../../backend/src/main/java/com/company/platform/production/ProductionController.java#L262) 追加纸质反馈。授权岗位在原请验下增加一轮结果，不能跨表录入。 |
+| PUT | `/api/v1/production/requests/{id}` | JSON | JSON | [correctRequest](../../backend/src/main/java/com/company/platform/production/ProductionController.java#L267) 更正送样信息。所属车间更正岗须提供原因和当前版本。 |
+| PUT | `/api/v1/production/rounds/{id}` | JSON | JSON | [correctRound](../../backend/src/main/java/com/company/platform/production/ProductionController.java#L272) 更正检验结果。更正岗保留原轮次和变更依据，不替代复检。 |
+| POST | `/api/v1/production/batches/{id}/handoffs` | JSON | JSON | [send](../../backend/src/main/java/com/company/platform/production/ProductionController.java#L277) 发出分装移交。B33 末道工序完成后由原车间办理。 |
+| POST | `/api/v1/production/handoffs/{id}/receive` | JSON | JSON | [receive](../../backend/src/main/java/com/company/platform/production/ProductionController.java#L282) 接收分装移交。按总批次 ID 办理，B15 自产不登记虚构的发出方。 |
+| POST | `/api/v1/production/batches/{id}/milestones` | JSON | JSON | [advance](../../backend/src/main/java/com/company/platform/production/ProductionController.java#L287) 登记后续节点。按当前节点岗位或分装车间授权核对顺序、时间和凭据。 |
+| POST | `/api/v1/production/batches` | JSON | JSON | [create](../../backend/src/main/java/com/company/platform/production/ProductionController.java#L293) 管理员创建批次，重复批号返回冲突。 |
+| PUT | `/api/v1/production/batches/{id}/node` | JSON | JSON | [node](../../backend/src/main/java/com/company/platform/production/ProductionController.java#L296) 管理员提交当前版本并登记设备或进度。 |
+| POST | `/api/v1/production/batches/{id}/qc-confirm` | JSON | JSON | [confirmQc](../../backend/src/main/java/com/company/platform/production/ProductionController.java#L299) 管理员选择本批全检资料确认公开摘要，单据关联错误或进度已改变时拒绝。 |
+| POST | `/api/v1/production/batches/{id}/submissions` | JSON | JSON | [submit](../../backend/src/main/java/com/company/platform/production/ProductionController.java#L302) 岗位人员提交本批一个节点的单据或填写信息，关联本人已检测原件。 |
+| GET | `/api/v1/production/batches/{id}/attachments/{attachmentId}` | 见实现 | 二进制 | [download](../../backend/src/main/java/com/company/platform/production/ProductionController.java#L305) 同时核验批次和文件标识。无对应原单或无权限使用同一 404。 |
+| GET | `/api/v1/production/follow/{id}/files/{object}` | 见实现 | 二进制 | [file](../../backend/src/main/java/com/company/platform/production/ProductionController.java#L309) |
+| POST | `/api/v1/production/alarms` | JSON | JSON | [alarm](../../backend/src/main/java/com/company/platform/production/ProductionController.java#L319) 管理员手工登记确定或未关联批号的现场报警。 |
+| POST | `/api/v1/production/alarms/{id}/resolve` | JSON | JSON | [resolve](../../backend/src/main/java/com/company/platform/production/ProductionController.java#L322) 保留原始报警读数，另外记录恢复时刻。 |
 
 ## ScanController
 
@@ -617,12 +754,13 @@
 
 | 方法 | 完整路径 | 输入 | 输出 | 实现和说明 |
 | --- | --- | --- | --- | --- |
-| GET | `/api/v1/admin/operations/service-configurations/deployment-agent.zip` | 见实现 | 二进制 | [agent](../../backend/src/main/java/com/company/platform/operations/ServiceAdministrationController.java#L17) 仅IT可下载公开安装脚本。包内不含当前数据库密码、路径或任何密钥。 |
-| GET | `/api/v1/admin/operations/service-configurations/deployment` | 见实现 | JSON | [deployment](../../backend/src/main/java/com/company/platform/operations/ServiceAdministrationController.java#L29) |
-| PUT | `/api/v1/admin/operations/service-configurations/deployment/{id}` | JSON | JSON | [configure](../../backend/src/main/java/com/company/platform/operations/ServiceAdministrationController.java#L30) |
-| GET | `/api/v1/admin/operations/service-configurations` | 见实现 | JSON | [list](../../backend/src/main/java/com/company/platform/operations/ServiceAdministrationController.java#L34) |
-| PUT | `/api/v1/admin/operations/service-configurations/{id}` | JSON | JSON | [save](../../backend/src/main/java/com/company/platform/operations/ServiceAdministrationController.java#L35) |
-| POST | `/api/v1/admin/operations/service-configurations/check` | 见实现 | JSON | [check](../../backend/src/main/java/com/company/platform/operations/ServiceAdministrationController.java#L39) |
+| GET | `/api/v1/admin/operations/service-configurations/pdf-progress` | 见实现 | JSON | [pdfProgress](../../backend/src/main/java/com/company/platform/operations/ServiceAdministrationController.java#L21) 仅现任平台 IT 可读公盘预览总量，不返回其他部门的文件明细。 |
+| GET | `/api/v1/admin/operations/service-configurations/deployment-agent.zip` | 见实现 | 二进制 | [agent](../../backend/src/main/java/com/company/platform/operations/ServiceAdministrationController.java#L26) 仅IT可下载公开安装脚本。包内不含当前数据库密码、路径或任何密钥。 |
+| GET | `/api/v1/admin/operations/service-configurations/deployment` | 见实现 | JSON | [deployment](../../backend/src/main/java/com/company/platform/operations/ServiceAdministrationController.java#L38) |
+| PUT | `/api/v1/admin/operations/service-configurations/deployment/{id}` | JSON | JSON | [configure](../../backend/src/main/java/com/company/platform/operations/ServiceAdministrationController.java#L39) |
+| GET | `/api/v1/admin/operations/service-configurations` | 见实现 | JSON | [list](../../backend/src/main/java/com/company/platform/operations/ServiceAdministrationController.java#L43) |
+| PUT | `/api/v1/admin/operations/service-configurations/{id}` | JSON | JSON | [save](../../backend/src/main/java/com/company/platform/operations/ServiceAdministrationController.java#L44) |
+| POST | `/api/v1/admin/operations/service-configurations/check` | 见实现 | JSON | [check](../../backend/src/main/java/com/company/platform/operations/ServiceAdministrationController.java#L48) |
 
 ## SlotReadiness
 
@@ -659,3 +797,11 @@
 | DELETE | `/api/v1/storage/upload-sessions/{uploadId}` | 见实现 | JSON | [cancel](../../backend/src/main/java/com/company/platform/storage/UploadController.java#L41) 取消尚未提交的本人上传，不删除正式对象或历史。 |
 | GET | `/api/v1/jobs/{jobId}` | 见实现 | JSON | [job](../../backend/src/main/java/com/company/platform/storage/UploadController.java#L44) 查询本人后台任务，重查当前业务授权，不暴露内部处理地址。 |
 | POST | `/api/v1/jobs/{jobId}/retry` | 见实现 | JSON | [retry](../../backend/src/main/java/com/company/platform/storage/UploadController.java#L47) 仅本人、仍有原目录上传权且保护正常时重试检测技术失败，不放行可疑对象。 |
+
+## VehiclePeople
+
+| 方法 | 完整路径 | 输入 | 输出 | 实现和说明 |
+| --- | --- | --- | --- | --- |
+| GET | `/api/v1/office/vehicle-team` | 见实现 | JSON | [team](../../backend/src/main/java/com/company/platform/VehiclePeople.java#L32) 车辆账号只读本人职责。派车岗额外获得驾驶员名单，管理者可查看三项完整配置。 |
+| GET | `/api/v1/office/vehicle-team/candidates` | 查询 keyword | JSON | [candidates](../../backend/src/main/java/com/company/platform/VehiclePeople.java#L52) 仅车辆管理员按姓名工号查询有效车辆账号，每次返回前 30 个精简结果。 |
+| PUT | `/api/v1/office/vehicle-team` | JSON | JSON | [save](../../backend/src/main/java/com/company/platform/VehiclePeople.java#L64) 只允许车辆管理员提交版本和三类人员。并发变更拒绝覆盖。需先补任再撤掉未完节点最后一人。 |

@@ -120,4 +120,20 @@ describe("工作台与管理入口按实际职责分区", () => {
     expect(menu("production/admin", view).page).toBe("home");
     expect(menu("production?view=products", [...view,"PLATFORM.PRODUCTION_REGISTER"]).active).toBe("production?view=products");
   });
+  it("有生产查看权可从我的工艺进入，登记和管理岗位沿用各自的产品入口", () => {
+    const route = "production?view=products";
+    const view = "PLATFORM.PRODUCTION_VIEW";
+    expect(menu(route, []).page).toBe("home");
+    for (const [actions, title, active] of [
+      [[view], "我的工艺", route],
+      [[view, "PLATFORM.PRODUCTION_SUBMIT"], "我的工艺", route],
+      [[view, "PLATFORM.PRODUCTION_REGISTER"], "产品登记", route],
+      [[view, "PLATFORM.PRODUCTION_BATCH"], "产品目录", "production/admin?view=products"],
+    ] as const) {
+      const selected = menu(route, [...actions]);
+      const entries = selected.groups.flatMap(g => g.items).filter(i => i.code.endsWith("?view=products"));
+      expect(selected.active).toBe(active);
+      expect(entries.map(i => i.name)).toEqual([title]);
+    }
+  });
 });

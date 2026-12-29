@@ -43,10 +43,15 @@ class ProductionSupervision {
             CASE WHEN n.stage='pack' THEN 'B15' WHEN n.stage='prod' THEN n.execution_site ELSE route.workshop END)
         """;
 
+    /** 领导按实际执行车间跟踪总批号。跨车间分装时，只向有原车间权限的人返回备料和交接时点。 */
     Map<String,Object> board(Actor actor) {
         monitoring.requireLeader(actor);
         var rows=db.rows("""
-            SELECT b.id,b.product_name,b.batch_no,route.workshop,b.node_key,sc.workshop AS site,n.name AS node_name,
+            SELECT b.id,b.product_id,b.product_name,b.batch_no,b.route_code,b.recipe_version,b.batch_quantity::text,b.batch_unit,
+                route.workshop,b.node_key,sc.workshop AS site,n.name AS node_name,
+                CASE WHEN jobs.handover_count IS NOT NULL THEN b.picking_state END AS picking_state,
+                jobs.dispatched AS dispatched_at,jobs.received_at,jobs.ready_at,
+                jobs.last_handover_at,jobs.handover_count,jobs.checked AS checked_at,
                 n.stage,n.seq,(SELECT count(*) FROM portal.production_node x WHERE x.route_code=n.route_code AND x.seq<=n.seq) AS position,
                 (SELECT count(*) FROM portal.production_node x WHERE x.route_code=n.route_code) AS steps,
                 coalesce(s.equipment_snapshot,b.equipment) AS equipment,u.name AS owner,
@@ -59,9 +64,15 @@ class ProductionSupervision {
                 stale.name AS stale_name,stale.measured_at,stale.stale_minutes
             """+CURRENT+"""
             LEFT JOIN LATERAL (
-                SELECT min(occurred_at) FILTER(WHERE kind='DISPATCH') AS dispatched,min(occurred_at) FILTER(WHERE kind='HANDOVER') AS handover,
-                    max(occurred_at) FILTER(WHERE kind='CHECK') AS checked FROM portal.production_job_event WHERE batch_id=b.id
-            ) jobs ON true
+                SELECT min(occurred_at) FILTER(WHERE kind='DISPATCH') AS dispatched,
+                    min(occurred_at) FILTER(WHERE kind='RECEIVE') AS received_at,
+                    min(occurred_at) FILTER(WHERE kind='READY') AS ready_at,
+                    min(occurred_at) FILTER(WHERE kind='HANDOVER') AS handover,
+                    max(occurred_at) FILTER(WHERE kind='HANDOVER') AS last_handover_at,
+                    count(*) FILTER(WHERE kind='HANDOVER') AS handover_count,
+                    max(occurred_at) FILTER(WHERE kind='CHECK') AS checked
+                FROM portal.production_job_event WHERE batch_id=b.id
+            ) jobs ON route.workshop IN (SELECT workshop FROM portal.production_leader_workshops(?))
             LEFT JOIN portal.production_duty d ON d.batch_id=b.id AND d.node_key=b.node_key
             LEFT JOIN iam.user_account u ON u.id=d.person_id
             LEFT JOIN portal.production_time_limit t ON t.route_code=n.route_code AND t.node_key=n.key
@@ -83,7 +94,11 @@ class ProductionSupervision {
             WHERE NOT b.is_sample AND b.data_origin='ONLINE' AND (n.stage<>'stored' OR
                 (coalesce(s.started_at,e.entered,b.updated_at) AT TIME ZONE 'Asia/Shanghai')::date=(now() AT TIME ZONE 'Asia/Shanghai')::date)
             ORDER BY b.updated_at DESC
-            """,actor.userId()).stream().map(row->Sql.view(row,"id,product_name,batch_no,node_key,workshop,site,node_name,stage,position,steps,equipment,owner,started_at,created_at,updated_at,ended_at,work_minutes,wait_minutes,start_on,finish_on,stock_on,first_start,paused_seconds,stopped,stale_name,measured_at,stale_minutes")).toList();
+            """,actor.userId(),actor.userId()).stream().map(row->Sql.view(row,
+                "id,product_id,product_name,batch_no,route_code,recipe_version,batch_quantity,batch_unit,node_key,workshop,site,node_name,"+
+                "picking_state,dispatched_at,received_at,ready_at,last_handover_at,handover_count,checked_at,"+
+                "stage,position,steps,equipment,owner,started_at,created_at,updated_at,ended_at,work_minutes,wait_minutes,"+
+                "start_on,finish_on,stock_on,first_start,paused_seconds,stopped,stale_name,measured_at,stale_minutes")).toList();
         var follows=db.rows("""
             SELECT f.id,f.state,f.advice,f.deadline,u.name AS owner,f.leader_id=? AS mine,count(*) AS total
             FROM portal.production_follow f JOIN portal.production_follow_member m ON m.follow_id=f.id AND m.duty='OWNER'

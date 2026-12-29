@@ -1,5 +1,8 @@
+import type { ProcessStandard } from "./productionStandards";
+import type { TrendOptions } from "./productionTemplates";
+
 /** 指标归属确定的路线版本，同名工序按显示序号和表单区分。 */
-export interface Metric {
+export interface Metric extends TrendOptions, ProcessStandard {
   id: string;
   name: string;
   unit: string | null;
@@ -11,6 +14,15 @@ export interface Metric {
   routeCode: string;
   productName: string;
   productVersion: number | null;
+  /** 目录按工艺版本返回可比较的生产子项，旧演示数据没有项目分类。 */
+  productId?: string | null;
+  lastBatchAt?: string | null;
+  project?: string;
+  operationName?: string | null;
+  mode?: "ONCE" | "MULTI";
+  inputType?: string;
+  /** 只有历史纸单的旧工艺只提供对照，不开放规则维护。 */
+  historyOnly?: boolean;
 }
 export interface Point {
   id: string;
@@ -20,6 +32,7 @@ export interface Point {
   deviceCode: string;
 }
 export interface Limits {
+  standardValue?: string | null;
   severeLow?: string | null;
   severeHigh?: string | null;
   staleMinutes?: number | null;
@@ -49,7 +62,8 @@ export interface Directory {
 export const actions = { ACK: "确认报警", NOTE: "添加备注", DONE: "标记已处理" };
 export type Action = keyof typeof actions;
 /** 保留触发时的值和界限，当前值仅用于对照，不覆盖原始证据。 */
-export interface Alert extends Limits {
+export interface Alert extends Limits, ProcessStandard {
+  batchId?: string;
   severe?: boolean;
   followId?: string;
   id: string;

@@ -45,6 +45,16 @@ class ProductionQuality {
     List<Map<String,Object>> view(Actor actor,UUID batch) {
         var allowed=runs(actor,batch).stream().filter(r->actor.systemAdministrator() || Boolean.TRUE.equals(r.get("writer")) || Boolean.TRUE.equals(r.get("corrector"))).toList();
         if(allowed.isEmpty())return List.of();
+        var points=points(batch);
+        return allowed.stream().map(run->{
+            var group=Sql.view(run,"id,node_key,state,version,writer,corrector");
+            group.put("points",points.get(run.get("node_key")));
+            return group;
+        }).toList();
+    }
+
+    /** 只组织本批记录，由办理端和领导追溯端各自按获授权工序取用。 */
+    Map<Object,List<Map<String,Object>>> points(UUID batch) {
         var items=new HashMap<Object,List<Map<String,Object>>>();
         for(var m:db.rows("""
             SELECT m.id,m.form_id,m.name,m.unit,m.value_type FROM portal.production_metric m
@@ -96,11 +106,7 @@ class ProductionQuality {
             point.put("requests",requests.getOrDefault(p.get("id"),List.of()));
             points.computeIfAbsent(p.get("node_key"),k->new ArrayList<>()).add(point);
         }
-        return allowed.stream().map(run->{
-            var group=Sql.view(run,"id,node_key,state,version,writer,corrector");
-            group.put("points",points.get(run.get("node_key")));
-            return group;
-        }).toList();
+        return points;
     }
 
     /** 锁顺序与生产录入保持一致。已结束的生产工序可回填先前的送检，不得新增送样。 */

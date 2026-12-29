@@ -97,3 +97,8 @@ dl { display: grid; grid-template-columns: 5.2em 1fr; gap: 9px; }
   .leader .alert-row, .panel { padding: 12px; }
   .leader nav button { padding-inline: 5px; }
 }
+
+
+.trace-links { display:flex; gap:.6em; flex-wrap:wrap; }
+.leader .rule-process { padding:.85em 1em; background:var(--route); border-radius:.6em; }
+.rule-process small { margin-left:.8em; color:var(--muted); }

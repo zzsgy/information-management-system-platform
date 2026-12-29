@@ -1,5 +1,6 @@
 import { api, profile, requestFetch, responseError } from "./api";
 import { interactionRequest } from "./interaction";
+import type { ProcessStandard } from "./productionStandards";
 
 /** 生产监控固定任职与车间用途配套，多个领导角色共用同一查看范围。 */
 export const productionRoleScopes: Record<string,string> = {
@@ -55,8 +56,18 @@ export function nodeWorkshop(location: string) {
 /** 按物料自己的单位核对余额，不跨单位求和。 */
 export interface MaterialBalance { id:string; name:string; planned:number; received:number; remaining:number; unit:string }
 export interface ProductionIssue { id:string; nodeKey:string; description:string; assignee:string; createdAt:string; reporter?:string; decision?:string; resolution?:string; decider?:string; decidedAt?:string }
-export interface ProductionProduct { id:string; name:string; workshop:string; routeCode:string; templateCode:string; ownerId:string; owner:string; version:number }
-export interface ProductionPerson { id:string; name:string; employeeNo:string }
+/** 已启用产品。工艺维护权限由服务端按登记岗及产品负责人逐项判定。 */
+export interface ProductionProduct {
+  id:string; name:string; specification?:string; workshop:string; routeCode:string; templateCode:string;
+  ownerId:string; owner:string; version:number; canEdit?:boolean;
+  /** 建批时核对产品负责人能否办理生产指令。 */
+  ownerAccess?: ProductionPerson["ownerAccess"];
+}
+export interface ProductionPerson {
+  id:string; name:string; employeeNo:string;
+  /** 仅登记岗指派负责人时返回的当前生产权限范围。 */
+  ownerAccess?: "NONE" | "VIEW" | "SUBMIT";
+}
 export interface ProductionCatalog { products:ProductionProduct[]; people:ProductionPerson[] }
 export const pickLabels:Record<string,string> = {DRAFT:"待送达生产指令",SENT:"指令已送达，待仓库签收",RECEIVED:"已签收，仓库备料中",READY:"备料完成，待交接",PARTIAL:"仓库还有料待交，生产已接收一部分",DELIVERED:"仓库已交齐，生产待核对签字",CHECKED:"领料已核对签字"};
 /** 交齐并签字至投产之间仍显示领料已完成；进入生产后用本批工序展示。 */
@@ -126,6 +137,8 @@ export interface ProductionSubmission {
 }
 /** 详情只返回当前账号可查看的提交。 */
 export interface ProductionDetail extends ProductionBatch {
+  /** 建批时固定的产品工艺版本，历史批次可能没有版本号。 */
+  recipeVersion?: number | null;
   batchQuantity?:number; batchUnit?:string; procedureNo?:string; procedureVersion?:string; recordNo?:string;
   authorName?:string; approverName?:string; reviewerName?:string;
   duties?:{nodeKey:string;personId:string;name:string}[];
@@ -144,7 +157,7 @@ export interface ProductionDetail extends ProductionBatch {
 }
 /** 员工、管理台和经营大屏共用同一次业务查询。 */
 export interface ProductionOverview {
-  canRegister?:boolean; versions?:ProductionRoute[];
+  canRegister?:boolean; canEditProducts?:boolean; versions?:ProductionRoute[];
   /** 可维护批次、进度和报警。 */ canManage: boolean;
   /** 单独持有设备维护职责时，仍然不能管理批次或查看其原件。 */ canManageEquipment: boolean;
   /** 可提交节点单据。 */ canSubmit: boolean;
@@ -246,14 +259,24 @@ export interface ReadingRevision {
   recorder: string; pointTag: string | null; reason: string | null;
 }
 export interface StepReading { id: string; occurrence: number; revisions: ReadingRevision[] }
-export interface ExecutionMetric {
+export interface ExecutionMetric extends ProcessStandard {
   id: string; name: string; valueType: "NUMBER" | "TEXT"; mode: "ONCE" | "MULTI";
   unit: string; readings: StepReading[];
+  /** 详细步骤和自动计时来源均来自本批次绑定的工艺。 */
+  operationCode: string;
+  inputType: "NUMBER" | "TEXT" | "DATETIME" | "DURATION";
+  required: boolean;
+  project: string;
+  durationStartId?: string | null;
+  durationEndId?: string | null;
 }
 export interface ExecutionStep {
   key: string; name: string; displayNo: string; stepCode: string; executionSite: string;
   state: "OPEN" | "CLOSED" | null; ready: boolean; writer: boolean; corrector: boolean;
   runId?: string; runVersion?: number; pausedAt?: string; startedAt?: string; endedAt?: string;
+  /** 仅当前可办理或可查阅的工序返回详细配置和已结束的实际起止时长。 */
+  operations?: {code:string; name:string; note:string}[];
+  elapsedMinutes?: number | null;
   parameters?: string; equipmentSnapshot?: string;
   equipment?: { id: string; name: string; code: string; enabled: boolean }[];
   points?: { id: string; tag: string }[];
@@ -274,7 +297,7 @@ export interface QualityRequest {
 }
 export interface QualityPoint {
   id: string; code: string; name: string; formName: string;
-  metrics: Omit<ExecutionMetric, "mode" | "readings">[];
+  metrics: Pick<ExecutionMetric, "id" | "name" | "valueType" | "unit">[];
   requests: QualityRequest[];
 }
 export interface QualityGroup {

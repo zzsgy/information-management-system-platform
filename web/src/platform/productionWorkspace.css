@@ -341,97 +341,7 @@
 
 .production-work .pr-registry { scroll-margin-top: 84px; }
 
-/* 工序多时只滚动左侧目录，右侧始终编辑选中的同一条工序。 */
-.production-work .pr-template {
-  container-type: inline-size;
-  min-width: 0;
-}
-.production-work .pr-template-layout {
-  display: grid;
-  grid-template-columns: minmax(205px, 23%) minmax(0, 1fr);
-  gap: 16px;
-  margin-top: 12px;
-  align-items: start;
-}
-.production-work .pr-step-list {
-  max-height: 62vh;
-  overflow-y: auto;
-  display: grid;
-  gap: 3px;
-  padding: 4px;
-  background: var(--surface-muted);
-  border: 1px solid var(--line);
-  border-radius: 10px;
-}
-.production-work .pr-step-list button {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 9px;
-  text-align: left;
-  background: transparent;
-  border: 1px solid transparent;
-  border-radius: 7px;
-  padding: 9px;
-  color: var(--ink);
-  overflow-wrap: anywhere;
-  font-size: 13px;
-}
-.production-work .pr-step-list button:hover { background: var(--surface); }
-.production-work .pr-step-list [aria-current="step"] {
-  color: var(--brand);
-  border-color: var(--brand);
-  background: var(--surface);
-}
-.production-work .pr-step-list span { font-variant-numeric: tabular-nums; max-width: 62px; }
-.production-work .pr-step-list strong { font-weight: 500; }
-.production-work .pr-step-fields, .production-work .pr-step-form {
-  display: grid;
-  gap: 12px;
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-.production-work .pr-step-fields > p { margin: 0; }
-.production-work .pr-step-form {
-  background: var(--surface-muted);
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  padding: 14px;
-}
-.production-work .pr-template-head {
-  display: flex;
-  gap: 10px;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-}
-.production-work .pr-step-grid, .production-work .pr-metric-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) minmax(0, 3fr);
-  gap: 9px;
-  align-items: end;
-}
-.production-work .pr-code-name { grid-template-columns: minmax(0, 1fr) minmax(0, 3fr) auto; }
-.production-work .pr-metric-grid {
-  grid-template-columns: 1fr 1.6fr 1fr .9fr 1.45fr auto;
-  padding-top: 10px;
-  border-top: 1px solid var(--line);
-}
-.production-work .pr-template label { min-width: 0; }
-.production-work .pr-template .text-button { min-height: 32px; }
-@container (max-width: 990px) {
-  .production-work .pr-metric-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-}
-@container (max-width: 740px) {
-  .production-work .pr-template-layout { grid-template-columns: minmax(0, 1fr); }
-  .production-work .pr-step-list { max-height: 175px; }
-}
-@container (max-width: 490px) {
-  .production-work .pr-step-grid, .production-work .pr-metric-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .production-work .pr-step-grid > :last-child { grid-column: 1/-1; }
-}
-
-/* 工序实测和历史共享同一表单选择，长文本及位号须在右侧办理区内折行。 */
+/* 工序实测和历史共享同一步骤，长文本及位号须在右侧办理区内折行。 */
 .production-work .pr-book { min-width: 0; }
 .production-work .pr-book > header { margin-bottom: 0; }
 .production-work .pr-book p { margin: 0; }
@@ -451,11 +361,92 @@
   font-size: 13px;
   overflow-wrap: anywhere;
 }
-.production-work .pr-record-tabs button { white-space: normal; overflow-wrap: anywhere; }
-.production-work .pr-record-tabs [aria-pressed="true"] { color: var(--brand); border-color: var(--brand); }
-.production-work .pr-reading-line { display: flex; gap: 10px; flex-wrap: wrap; }
-.production-work .pr-reading-line label { flex: 1 1 180px; }
-.production-work .pr-reading-history > h3 { margin-top: 16px; }
+.production-work .run-groups, .production-work .run-entry, .production-work .pr-reading-history {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  overflow-wrap: anywhere;
+}
+.production-work .run-top, .production-work .run-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.production-work .run-group { border-radius: 10px; border: 1px solid var(--line); }
+.production-work .run-selected { border-color: color-mix(in srgb, var(--brand) 48%, var(--line)); }
+.production-work .run-toggle {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 12px;
+  background: var(--surface);
+  border: 0;
+  border-radius: 10px;
+  width: 100%;
+  padding: 13px 16px;
+  color: var(--ink);
+  text-align: left;
+  white-space: normal;
+  font-size: 14px;
+}
+.production-work .run-toggle:hover { background: var(--surface-muted); }
+.production-work .run-selected .run-toggle { background: var(--brand-soft); color: var(--brand); }
+.production-work .run-no {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  border-radius: 9px;
+  background: var(--surface-muted);
+}
+.production-work .run-selected .run-no { color: var(--brand-contrast, white); background: var(--brand); }
+.production-work .run-caption { display: grid; gap: 3px; line-height: 1.5; overflow-wrap: anywhere; }
+.production-work .run-caption small { font-weight: 400; white-space: pre-line; }
+.production-work .run-entry { padding: 16px; }
+.production-work .run-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 225px), 1fr));
+  gap: 12px;
+}
+.production-work .run-field { display: grid; align-content: start; gap: 6px; min-width: 0; }
+.production-work .run-field label > span:first-child { color: var(--ink); font-weight: 550; }
+.production-work .run-required { color: var(--danger); }
+.production-work .run-value {
+  padding: 10px;
+  background: var(--surface-muted);
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+  border-radius: 7px;
+}
+.production-work .run-time {
+  padding: 10px 14px;
+  display: grid;
+  align-content: center;
+  gap: 4px;
+  color: var(--ink);
+  background: var(--brand-soft);
+  border-radius: 9px;
+  font-size: 13px;
+}
+.production-work .run-time output { color: var(--brand); font-size: 19px; font-weight: 650; }
+.production-work .run-standard { display: flex; flex-wrap: wrap; gap: 4px 10px; overflow-wrap: anywhere; }
+.production-work :is(.run-standard strong, .run-deviation) { color: var(--warning); font-weight: 600; }
+.production-work .run-bar { align-items: end; justify-content: flex-start; }
+.production-work .run-bar button[type=submit] { margin-left: auto; }
+.production-work .run-bar .text-button { margin-bottom: 5px; }
+.production-work .run-missing { color: var(--text-secondary); font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
+.production-work .pr-reading-history { border-top: 1px solid var(--line); padding-top: 14px; }
+.production-work .pr-reading-history .run-top select { width: auto; max-width: 100%; }
+@media (max-width: 580px) {
+  .production-work .run-entry { padding: 10px; }
+  .production-work .run-toggle { gap: 6px; padding: 10px; }
+  .production-work .run-toggle > small { grid-area: 2 / 2 / 3 / 4; }
+  .production-work .run-bar label { width: 100%; }
+}
 .production-work .pr-reading-history .pr-record { overflow-wrap: anywhere; }
 .production-work .pr-reading-history .pr-fieldset { width: 100%; margin: 8px 0; }
 .production-work .pr-reading-title b { color: var(--brand); }

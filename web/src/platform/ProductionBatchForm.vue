@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ProductionBatchRoute from "./ProductionBatchRoute.vue";
 import { ref, computed, watch, onBeforeUnmount } from "vue";
 import { api, dateTime, profile } from "./api";
 import ProductionEquipmentField from "./ProductionEquipmentField.vue";
@@ -25,6 +26,7 @@ const props = defineProps<{
   equipmentItems: ProductionEquipment[];
 }>();
 const emit = defineEmits<{ saved: []; busy: [locked: boolean] }>();
+const showRecipe = ref(false);
 /** 管理员仅可维护当前或下一节点；原始材料可在所属节点单独补录。 */
 const currentIndex = computed(() =>
   props.route.nodes.findIndex((n) => n.key === props.batch.nodeKey),
@@ -195,10 +197,14 @@ async function download(item: ProductionSubmission) {
       <div>
         <p class="pr-eyebrow">{{ batch.workshop }} · {{ route.name }}</p>
         <h2>{{ batch.productName }}</h2>
-        <p class="pr-batch-no">{{ batch.batchNo }}</p>
+        <p class="pr-batch-no">{{ batch.batchNo }}<template v-if="batch.recipeVersion"> · 工艺 V{{ batch.recipeVersion }}</template></p>
       </div>
       <span class="pr-pill">{{ batch.nodeName }}</span>
     </header>
+    <details v-if="batch.productId && batch.executionRoute" class="pr-timeline" @toggle="showRecipe = ($event.target as HTMLDetailsElement).open">
+      <summary>查看本批生产工艺</summary>
+      <ProductionBatchRoute v-if="showRecipe" :route="batch.executionRoute" :version="batch.recipeVersion" />
+    </details>
     <dl class="pr-snapshot">
       <div>
         <dt>当前位置</dt>

@@ -2,11 +2,18 @@
 import { computed,onMounted,onUnmounted,ref,watch } from "vue";
 import { api,can,ApiError } from "./api";
 import { productionWriter, type ProductionPerson } from "./productionApi";
-import { clock,day,duration,timing,prioritize,groupedAlerts,comparison,type WallAlert,type WallRow,type WallData,type Sample,type Follow } from "./productionWall";
+import { clock,day,duration,timing,prioritize,groupedAlerts,comparison,type WallAlert,type WallRow,type WallData,type Follow } from "./productionWall";
 import { useProductionVoice } from "./productionVoice";
 import { demoAction, type DemoSession } from "./productionWallDemo";
-const props=defineProps<{ session?:DemoSession; offline?:boolean; transferRequest?:WallAlert }>();
-const emit=defineEmits<{received:[];simulation:[boolean];analysis:[]; history:[]; alerts:[]; detail:[]}>();
+import ProductionMonitor from "./ProductionMonitor.vue";
+import ProductionProgress from "./ProductionProgress.vue";
+import type { TraceTarget } from "./productionTrace";
+import { historyRange, type BatchReference } from "./productionBatchComparison";
+import type { TrendTarget } from "./productionMonitor";
+
+const wallPage=defineModel<"trend"|"flow"|"alerts">("page",{required:true});
+const props=defineProps<{ visible:boolean; session?:DemoSession; offline?:boolean; transferRequest?:WallAlert }>();
+const emit=defineEmits<{trace:[target:TraceTarget];rule:[id:string];alert:[target:{id:string;done:boolean}];received:[];simulation:[boolean];analysis:[]; history:[]; alerts:[]; detail:[]}>();
 const demo=ref(!!props.session), now=ref(Date.now()),last=ref(""),error=ref(""),message=ref("");
 const board=ref<WallData>(props.session?.board??{alerts:[],rows:[],follows:[]});
 const realWrite=productionWriter();
@@ -15,8 +22,9 @@ const manage=computed(()=>demo.value||can("PLATFORM.PRODUCTION_RULE"));
 const {enabled,volume,status,mutedUntil,enable,play,mute,off}=useProductionVoice();
 const shop=ref(""),person=ref("");
 const history=ref<{stats:{batches:number;average:number;shortest:number;longest:number};plans:{recordedAt:string;name:string;startOn?:string;finishOn?:string;stockOn?:string}[]}>();
-const people=ref<ProductionPerson[]>(props.session?.people??[]),sample=ref<Sample[]>([]);
-const page=ref(0),index=ref(0),trend=ref(0),followPage=ref(0),news=ref(0);
+const people=ref<ProductionPerson[]>(props.session?.people??[]),sample=ref<{batch:string;value:number}[]>([]);
+const referenceNote=ref('');
+const index=ref(0),followPage=ref(0),news=ref(0);
 const pinned=ref(""),pinUntil=ref(0);
 const dialog=ref<HTMLDialogElement>(),mode=ref(""),chosen=ref<WallAlert>(),row=ref<WallRow>(),follow=ref<Follow>();
 const busy=ref(false),owner=ref(""),advice=ref(""),helpers=ref<string[]>([]),copies=ref<string[]>([]),deadline=ref(""),append=ref("");
@@ -27,31 +35,44 @@ const active=computed(()=>board.value.rows.filter(r=>r.stage!=="stored"));
 const alerts=computed(()=>prioritize(board.value.alerts));
 const groups=computed(()=>groupedAlerts(board.value.alerts));
 const focus=computed(()=>groups.value.find(a=>a.id===pinned.value)||groups.value[index.value%groups.value.length]);
-const compare=computed(()=>groups.value[trend.value%groups.value.length]);
+const compare=focus;
 const follows=computed(()=>board.value.follows.filter(f=>f.state!=="DONE"));
 const caseItem=computed(()=>follows.value[followPage.value%follows.value.length]);
-const shops=computed(()=>["B33","B15"].map(code=>{
-  const rows=active.value.filter(r=>r.workshop===code);
-  return {code,contact:board.value.shops?.find(s=>s.workshop===code),count:rows.length,counts:[["prep"],["prod"],["pack"],["inspect","qa"]].map(stages=>rows.filter(r=>stages.includes(r.stage)).length)};
-}));
-const timed=computed(()=>active.value.map(r=>({...r,...timing(r,now.value)})));
-const pages=computed(()=>Math.max(1,Math.ceil(active.value.length/5)));
-const rows=computed(()=>timed.value.slice(page.value%pages.value*5,(page.value%pages.value+1)*5));
-const kpis=computed(()=>[
-  ["跟踪批次",active.value.length,"批"],["车间生产",active.value.filter(r=>r.stage==="prod").length,"批"],
-  ["今日入库",board.value.rows.length-active.value.length,"批"],["当前预警",groups.value.length,"组"],
-  ["时间提醒",timed.value.filter(r=>r.notices.length).length,"批"],["跟进事项",follows.value.length,"项"]
-]);
+const scope=ref<"active"|"prod"|"stored"|"timing">();
+const trendTarget=defineModel<TrendTarget>("trendTarget");
+const reminders=computed(()=>active.value.filter(r=>timing(r,now.value).notices.length));
+function progress(filter?:typeof scope.value){
+  scope.value=filter;
+  wallPage.value="flow";
+}
+function traceAlert(a:WallAlert){
+  if(!a.batchId)return;
+  dialog.value?.close();
+  emit('trace',{batchId:a.batchId,batchNo:a.batchNo,metricId:a.metricId,readingId:a.readingId,rev:a.rev});
+}
+function showTrend(target:WallRow | WallAlert){
+  if("metricId" in target) {
+    trendTarget.value={metricId:target.metricId,batchId:target.batchId || target.batchNo,batchNo:target.batchNo};
+  } else {
+    const routeCode=target.routeCode || props.session?.demoBatches.find(b=>b.id===target.id)?.routeCode;
+    trendTarget.value={routeCode,nodeKey:target.nodeKey,batchId:target.id,batchNo:target.batchNo};
+  }
+  dialog.value?.close();
+  wallPage.value="trend";
+}
+watch(wallPage,(current,old)=>{
+  if(old==="flow")scope.value=undefined;
+  if(current==="alerts")index.value=0;
+});
 const points=computed(()=>{
   if(!compare.value)return [];
-  const data=comparison(sample.value,compare.value),values=data.map(r=>r.value),min=Math.min(...values),max=Math.max(...values);
+  const data=sample.value,values=data.map(r=>r.value),min=Math.min(...values),max=Math.max(...values);
   return data.map((d,i)=>({...d,x:data.length===1?50:7+i*86/(data.length-1),y:max===min?50:78-56*(d.value-min)/(max-min)}));
 });
 const band=computed(()=>{
   const values=points.value.slice(0,-1).map(p=>p.value);
-  if(!values.length)return;
-  const low=Math.min(...values),high=Math.max(...values),value=points.value.at(-1)!.value;
-  return {low,high,label:value>high?"↑ 偏高":value<low?"↓ 偏低":"区间内"};
+  const {range,status}=historyRange(Number(compare.value?.triggerValue),values);
+  return range && {...range,label:status==="偏高"?"↑ 偏高":status==="偏低"?"↓ 偏低":status};
 });
 const hover=ref("");
 const warning=(a:WallAlert)=>a.direction==="HIGH"?"超上限 ↑":"低于下限 ↓";
@@ -87,15 +108,26 @@ async function load(){
     error.value="数据刷新失败，请检查权限或连接";
   }finally{loading=false;}
 }
-watch(()=>compare.value?.id,async ()=>{
+watch(()=>props.visible && wallPage.value==="alerts" ? compare.value?.id : undefined,async ()=>{
   const a=compare.value;
   sample.value=[];
-  if(!a)return;
+  if(!a || !props.visible || wallPage.value!=="alerts")return;
+  referenceNote.value="";
+  if(props.session){
+    sample.value=comparison(props.session.trends[a.metricId],a);
+    return;
+  }
   try{
-    const data=props.session?props.session.trends[a.metricId]:
-      (await api<{items:Sample[]}>("/production/trends?metricId="+a.metricId,{},false)).items;
-    if(compare.value?.id===a.id)sample.value=data;
-  }catch{if(compare.value===a)sample.value=[];}
+    const {items}=await api<{items:BatchReference[]}>("/production/leader/batches/"+a.batchId+"/references",{},false);
+    if(compare.value?.id!==a.id)return;
+    const match=items.find(r=>r.metricId===a.metricId);
+    if(!match || match.readingId!==a.readingId){
+      referenceNote.value="此预警来自单次检测，未对应大屏代表值。可追溯触发记录。";
+      return;
+    }
+    sample.value=(match.referenceValues||[]).map((value,i)=>({batch:match.referenceNos![i],value:Number(value)}))
+      .concat({batch:a.batchNo,value:Number(a.triggerValue)});
+  }catch{if(compare.value?.id===a.id)referenceNote.value="历史参考暂时无法读取";}
 },{immediate:true});
 if(props.session)watch(()=>groups.value.map(soundKey),(keys,old)=>{
   const added=groups.value.filter(a=>!old.includes(soundKey(a)));
@@ -109,9 +141,8 @@ function tick(){
   if(dialog.value?.open)return;
   const paused=(name:string)=>hover.value===name;
   if(pinUntil.value<=now.value)pinned.value="";
-  if(ticks%10===0 && !paused("alerts") && !pinned.value)index.value++;
-  if(ticks%15===0 && !paused("rows"))page.value++;
-  if(ticks%15===0 && !paused("chart"))trend.value++;
+  if(ticks%10===0 && !paused("alerts") && !paused("chart") && !pinned.value)index.value++;
+
   if(ticks%12===0 && !paused("follow"))followPage.value++;
   if(ticks%6===0 && !paused("events"))news.value++;
 }
@@ -235,10 +266,18 @@ async function testVoice(){
 
 <template>
   <main class="wall" :class="{simulation:demo}" aria-label="领导经营总览">
-    <div class="wall-bar">
-      <span :class="demo||error?'gold':'teal'">●　{{demo?'全流程模拟演示 · 不写入正式数据':error||('实时监控 · '+(last||'读取中'))}}</span>
-      <span v-if="message" class="teal" role="status">{{message}}</span>
+    <div class="wall-summary">
+      <div class="wall-counters">
+        <button @click="progress('active')">跟踪中 <b>{{active.length}}</b> 批</button>
+        <button @click="progress('prod')">生产中 <b>{{active.filter(r=>r.stage==='prod').length}}</b> 批</button>
+        <button @click="progress('stored')">今日入库 <b>{{board.rows.length-active.length}}</b> 批</button>
+        <button @click="progress('timing')">时间提醒 <b :class="{gold:reminders.length}">{{reminders.length}}</b> 批</button>
+        <button @click="wallPage='alerts'">管理预警 <b :class="{red:groups.length}">{{groups.length}}</b> 组</button>
+        <button @click="wallPage='alerts'">待跟进 <b>{{follows.length}}</b> 项</button>
+      </div>
       <span class="wall-grow"></span>
+      <span :class="demo||error?'gold':'teal'">● {{demo?'全流程模拟演示 · 不写入正式数据':error||('实时监控 · '+(last||'读取中'))}}</span>
+      <span v-if="message" class="teal" role="status">{{message}}</span>
       <span v-if="status" class="gold">{{status}}</span>
       <button @click="open('声音提醒')">{{ !enabled?'声音关闭':mutedUntil?'暂时静音':'声音开启' }}</button>
       <button v-if="demo" @click="testVoice">试听播报</button>
@@ -246,53 +285,33 @@ async function testVoice(){
       <button v-if="demo" @click="emit('simulation',true)">重置演示</button>
       <button v-if="!demo" @click="emit('analysis')">经营分析 ↗</button>
       <button v-else @click="emit('detail')">批次与录入 · {{session?.demoBatches.length}} 批 ↗</button>
-      <b>{{day(now)}}　{{clock(new Date(now).toISOString())}}</b>
+
     </div>
-    <div class="wall-totals">
-      <div v-for="([label,count,unit],i) in kpis" :key="label">
-        <span>{{label}}</span><strong :class="{teal:i===0,red:i===3&&alerts.some(a=>a.severe),gold:i===4&&count}">{{count}}</strong>{{unit}}
-      </div>
-    </div>
-    <div class="wall-panes">
-      <section class="wall-progress" @mouseenter="hover='rows'" @mouseleave="hover=''">
-        <header><h2>现场批次进度</h2><small>按生产归属</small><span class="wall-grow"></span>
-          <button @click="page++">{{page%pages+1}} / {{pages}}　›</button><button class="link" @click="emit('detail')">生产明细 ↗</button></header>
-        <div class="wall-shops">
-          <div v-for="s in shops" :key="s.code">
-            <button v-if="manage&&s.contact" class="contact" :title="'设置车间负责人 · '+(s.contact.name||'待指定')" @click="siteOwner(s.code)">{{s.code}} ⚙</button>
-            <strong v-else>{{s.code}}</strong><b>{{s.count}} 批</b>
-            <span v-for="(v,i) in s.counts" :key="i">{{['投产前','生产','分装','待检至放行'][i]}} <b>{{v}}</b></span>
-          </div>
-        </div>
-        <div class="wall-batch labels"><span>产品 / 批号</span><span>位置 · 当前工序</span><span>流程进度</span><span>工序历时</span><span>状态</span></div>
-        <button class="wall-batch" v-for="r in rows" :key="r.id" @click="inspect(active.find(item=>item.id===r.id)!)">
-          <span><b>{{r.productName}}</b><small>{{r.batchNo}}</small></span>
-          <span>{{r.site}} · {{r.nodeName}}<small>{{r.equipment||r.owner||'—'}}</small></span>
-          <span>{{r.position}} / {{r.steps}}<i><em :style="{width:r.position/r.steps*100+'%'}"></em></i></span>
-          <span>{{duration(r.total)}}</span>
-          <span :class="r.notices.length?'gold':r.stopped?'blue':'teal'">{{r.notices[0]||(r.stopped?'已暂停':r.endedAt?'等待中':'跟踪中')}}{{r.notices.length>1?' +'+(r.notices.length-1):''}}</span>
-        </button>
-        <p v-if="!rows.length" class="wall-empty">暂无跟踪中批次</p>
-      </section>
+    <div class="pw-stage">
+      <ProductionMonitor v-show="wallPage==='trend'" :visible="visible && wallPage==='trend'" :session="session"
+        :target="trendTarget" @trace="emit('trace',$event)" @consumed="trendTarget=undefined" @rule="emit('rule',$event)" @alert="emit('alert',$event)" />
+      <ProductionProgress v-if="wallPage==='flow'" :rows="board.rows" :now="now" :initial-scope="scope" :can-trace="!demo" @trace="emit('trace',{batchId:$event.id,batchNo:$event.batchNo,nodeKey:$event.nodeKey})" @inspect="inspect" @trend="showTrend"/>
+      <div v-if="wallPage==='alerts'" class="wall-panes">
       <section class="wall-alarm" :class="{fresh:pinned && pinUntil-now>20000}" @mouseenter="hover='alerts'" @mouseleave="hover=''">
         <header><h2>重点预警</h2><small>{{alerts.length}} 条 · {{groups.length}} 组</small><span class="wall-grow"></span>
-          <button v-if="focus" @click="pinned='';index++">{{groups.indexOf(focus)+1}} / {{groups.length}}　›</button>
+          <button v-if="focus && groups.length>1" @click="pinned='';index++">{{groups.indexOf(focus)+1}} / {{groups.length}} ›</button>
           <button class="link" @click="emit('alerts')">全部预警 ↗</button></header>
         <template v-if="focus">
           <button class="wall-hero" :class="{severe:focus.severe}" @click="choose(focus)">
-            <span><b>{{focus.executionSite}} · {{focus.productName}}</b>　{{focus.batchNo}}</span>
-            <span class="wall-metric">{{focus.nodeName}} · {{focus.metricName}}　<strong>{{focus.triggerValue}}</strong> {{focus.unit}}</span>
-            <span><b>{{focus.severe?'严重':'普通'}} · {{warning(focus)}}</b>　{{human(focus)}} {{focus.unit}}　实测 {{clock(focus.measuredAt)}}</span>
+            <span><b>{{focus.executionSite}} · {{focus.productName}}</b> · 批号 {{focus.batchNo}}</span>
+            <span class="wall-metric">{{focus.nodeName}} · {{focus.metricName}} · <strong>{{focus.triggerValue}}</strong> {{focus.unit}}</span>
+            <span><b>{{focus.severe?'严重':'普通'}} · {{warning(focus)}}</b> · {{human(focus)}} {{focus.unit}} · 实测 {{clock(focus.measuredAt)}}</span>
           </button>
           <div class="wall-bar">
             <small>{{focus.equipmentSnapshot}} {{focus.pointTag}}</small>
             <span class="wall-grow"></span>
             <button @click="choose(focus)">查看详情</button>
+            <button v-if="!demo && focus.batchId" @click="traceAlert(focus)">追溯触发记录</button>
             <button class="wall-solid" v-if="handle&&!focus.followId" @click="transfer(focus)">转交跟进</button>
             <button v-else-if="focus.followId" @click="choose(focus)">已转交</button>
           </div>
           <button v-for="a in groups.filter(a=>a.id!==focus?.id).slice(0,2)" :key="a.id" class="wall-brief" @click="choose(a)">
-            <span>{{a.executionSite}}　{{a.batchNo}}</span><span>{{a.metricName}} {{a.triggerValue}} {{a.unit}}</span>
+            <span>{{a.executionSite}} · {{a.batchNo}}</span><span>{{a.metricName}} {{a.triggerValue}} {{a.unit}}</span>
             <b :class="a.severe?'red':'gold'">{{warning(a)}}</b>
           </button>
         </template>
@@ -300,7 +319,7 @@ async function testVoice(){
       </section>
       <section class="wall-chart" @mouseenter="hover='chart'" @mouseleave="hover=''">
         <header><h2>历史批次对比</h2><small>同指标 · 同位号</small><span class="wall-grow"></span>
-          <button v-if="compare" @click="trend++">下一项　›</button><button class="link" @click="emit('history')">历史批次 ↗</button></header>
+          <button v-if="compare" class="link" @click="showTrend(compare)">查看批次趋势 ↗</button></header>
         <template v-if="compare">
           <div class="wall-bar"><b>{{compare.productName}} · {{compare.nodeName}} · {{compare.metricName}}（{{compare.unit}}）</b>
             <span class="wall-grow"></span><template v-if="band">前 {{points.length-1}} 批 {{band.low}}–{{band.high}} <b class="gold">本批 {{band.label}}</b></template></div>
@@ -313,15 +332,15 @@ async function testVoice(){
               <small :style="{left:p.x+'%'}">{{i===points.length-1?'本批 · ':''}}{{p.batch.split('-').at(-1)}}</small>
             </template>
           </div>
-          <p v-else class="wall-empty">暂无可比的历史实测</p>
+          <p v-else class="wall-empty">{{referenceNote || '可比批次不足 3 批，暂不判断历史偏离'}}</p>
         </template>
-        <p v-else class="wall-empty">暂无待对比预警，可从历史批次查看记录</p>
+        <p v-else class="wall-empty">当前没有待对比的预警，可在趋势总览选择监测项目</p>
       </section>
       <section class="wall-track" @mouseenter="hover='follow'" @mouseleave="hover=''">
         <header><h2>跟进事项</h2><small>待确认结束 {{follows.filter(f=>f.state==='REVIEW').length}}</small><span class="wall-grow"></span>
-          <button v-if="caseItem" @click="followPage++">{{followPage%follows.length+1}} / {{follows.length}}　›</button></header>
+          <button v-if="follows.length>1" @click="followPage++">{{followPage%follows.length+1}} / {{follows.length}} ›</button></header>
         <button class="wall-case" v-if="caseItem" @click="checkFollow(caseItem)">
-          <span><b>{{caseItem.owner}}</b> · 主办　{{caseItem.total}} 条记录</span>
+          <span><b>{{caseItem.owner}}</b> · 主办 · {{caseItem.total}} 条记录</span>
           <b :class="caseItem.state==='OPEN'&&caseItem.deadline&&Date.parse(caseItem.deadline)<now?'red':'teal'">
             {{caseItem.state==="REVIEW"?"待确认结束":caseItem.deadline?(Date.parse(caseItem.deadline)<now?"反馈超时":"期限 "+clock(caseItem.deadline).slice(0,5)):"跟进中"}}</b>
           <strong>{{caseItem.advice}}</strong>
@@ -332,6 +351,16 @@ async function testVoice(){
             <small>{{clock(r.updatedAt)}}</small><span>{{r.batchNo}} · {{r.nodeName}}</span></template>
         </div>
       </section>
+      <section class="wall-contacts">
+        <header><h2>车间负责人</h2><span class="wall-grow"></span><button class="link" @click="progress()">批次进度 ↗</button></header>
+        <div class="wall-bar" v-for="s in board.shops" :key="s.workshop">
+          <b>{{s.workshop}}</b><span>{{s.name || "未指定"}}</span>
+          <span class="wall-grow"></span><span>跟踪中 {{active.filter(r=>r.site===s.workshop).length}} 批</span>
+          <button v-if="manage" @click="siteOwner(s.workshop)">设置负责人</button>
+        </div>
+        <p v-if="!board.shops?.length" class="wall-empty">暂无可见车间</p>
+      </section>
+      </div>
     </div>
     <dialog ref="dialog" @close="mode=''" @click.self="dialog?.close()">
       <article>
@@ -351,13 +380,13 @@ async function testVoice(){
             <button class="wall-solid" :disabled="!person" @click="save('设置负责人')">保存负责人</button>
           </template>
           <template v-if="mode==='批次时效'&&row">
-            <b>{{row.batchNo}} · {{row.nodeName}}　{{row.stopped?'已暂停':''}}</b>
-            <p>工序总历时 {{duration(timeLabel(row).total)}}　作业 {{duration(timeLabel(row).active)}}　暂停 {{duration(row.pausedSeconds)}}　等待 {{duration(timeLabel(row).wait)}}</p>
-            <p v-if="history?.stats.batches">同工艺版本 · 本工序历史 {{history.stats.batches}} 批　平均 {{duration(history.stats.average)}}　最短 {{duration(history.stats.shortest)}}　最长 {{duration(history.stats.longest)}}</p>
+            <b>{{row.batchNo}} · {{row.nodeName}}{{row.stopped?' · 已暂停':''}}</b>
+            <p>工序总历时 {{duration(timeLabel(row).total)}} · 作业 {{duration(timeLabel(row).active)}} · 暂停 {{duration(row.pausedSeconds)}} · 等待 {{duration(timeLabel(row).wait)}}</p>
+            <p v-if="history?.stats.batches">同工艺版本 · 本工序历史 {{history.stats.batches}} 批 · 平均 {{duration(history.stats.average)}} · 最短 {{duration(history.stats.shortest)}} · 最长 {{duration(history.stats.longest)}}</p>
             <details v-if="history?.plans.length"><summary>计划调整记录</summary>
-              <p v-for="plan in history.plans" :key="plan.recordedAt">{{day(Date.parse(plan.recordedAt))}} · {{plan.name}}　开工 {{plan.startOn||'—'}}　完工 {{plan.finishOn||'—'}}　入库 {{plan.stockOn||'—'}}</p>
+              <p v-for="plan in history.plans" :key="plan.recordedAt">{{day(Date.parse(plan.recordedAt))}} · {{plan.name}} · 开工 {{plan.startOn||'—'}} · 完工 {{plan.finishOn||'—'}} · 入库 {{plan.stockOn||'—'}}</p>
             </details>
-            <p>批次历时 {{duration((now-Date.parse(row.createdAt))/1000)}}　{{row.owner}}</p>
+            <p>批次历时 {{duration((now-Date.parse(row.createdAt))/1000)}} · {{row.owner}}</p>
             <p class="gold">{{timeLabel(row).notices.join(' · ')}} {{row.staleName}} {{row.measuredAt?'上次实测 '+clock(row.measuredAt):''}}</p>
             <fieldset :disabled="!manage">
               <div class="wall-bar">
@@ -375,10 +404,14 @@ async function testVoice(){
           </template>
           <template v-if="(mode==='预警详情'||mode==='转交跟进')&&chosen">
             <b>{{chosen.executionSite}} · {{chosen.productName}} · {{chosen.batchNo}}</b>
-            <p>{{chosen.nodeName}} · {{chosen.metricName}} {{chosen.triggerValue}} {{chosen.unit}}　{{warning(chosen)}}　{{human(chosen)}} {{chosen.unit}}</p>
-            <p>实测 {{day(Date.parse(chosen.measuredAt))}} {{clock(chosen.measuredAt)}}　{{chosen.equipmentSnapshot}} {{chosen.pointTag}}</p>
+            <p>{{chosen.nodeName}} · {{chosen.metricName}} {{chosen.triggerValue}} {{chosen.unit}} · {{warning(chosen)}} · {{human(chosen)}} {{chosen.unit}}</p>
+            <p>实测 {{day(Date.parse(chosen.measuredAt))}} {{clock(chosen.measuredAt)}} · {{chosen.equipmentSnapshot}} {{chosen.pointTag}}</p>
             <template v-if="mode==='预警详情'">
-              <p>车间负责人 · {{board.shops?.find(s=>s.workshop===chosen?.executionSite)?.name||'待指定'}}　岗位负责人 · {{board.rows.find(r=>r.batchNo===chosen?.batchNo)?.owner||'待核对'}}　{{chosen.status==='NEW'?'未确认':'已确认'}}</p>
+              <div class="wall-bar">
+                <button v-if="!demo && chosen.batchId" @click="traceAlert(chosen)">追溯触发记录</button>
+                <button class="link" @click="showTrend(chosen)">查看批次趋势 ↗</button>
+              </div>
+              <p>车间负责人 · {{board.shops?.find(s=>s.workshop===chosen?.executionSite)?.name||'待指定'}} · 岗位负责人 · {{board.rows.find(r=>r.id===(chosen?.batchId || chosen?.batchNo))?.owner||'待核对'}} · {{chosen.status==='NEW'?'未确认':'已确认'}}</p>
               <p v-for="entry in session?.alerts.find(a=>a.id===chosen?.id)?.actions" :key="entry.seq">{{entry.operator}} · {{entry.note || '已确认'}}</p>
               <template v-if="handle">
                 <textarea v-model.trim="note" placeholder="可填写核实建议或电话联系结果" rows="2"></textarea>
@@ -426,7 +459,7 @@ async function testVoice(){
 </template>
 
 <style scoped>
-.wall{display:grid;grid-template-rows:2.1em 5.4em minmax(0,1fr);gap:.8em;font-size:clamp(13px,min(1.08vw,1.82vh),30px);min-width:0;min-height:0;font-variant-numeric:tabular-nums}
+.wall{display:grid;grid-template-rows:auto minmax(0,1fr);padding-bottom:var(--gap);gap:.8em;font-size:clamp(13px,min(1.08vw,1.82vh),30px);min-width:0;min-height:0;font-variant-numeric:tabular-nums}
 .wall .wall-bar,.wall header,.wall-ticker{display:flex;align-items:center;gap:.85em}
 .wall .wall-bar,.wall small,.wall-ticker{font-size:.9em;color:var(--sub)}
 .wall .wall-grow{flex:1}
@@ -442,24 +475,18 @@ async function testVoice(){
 .wall header button{font-size:.85em;padding:.32em .65em}
 .wall header{min-height:2.1em}
 .wall h2{margin:0;color:var(--text);font-size:1.14em}
-.wall-totals,.wall-panes section,.wall dialog{background:var(--panel);border:1px solid var(--line);border-radius:.86em;color:var(--text)}
-.wall-totals{display:grid;grid-template-columns:repeat(6,1fr);align-items:center}
-.wall-totals div{padding-left:1.5em;border-left:1px solid var(--line);font-size:.9em;color:var(--sub)}
-.wall-totals div:first-child{border:none}
-.wall-totals span{display:block;font-weight:500;letter-spacing:.06em}
-.wall-totals strong{font-size:2.35em;line-height:1.15;margin-right:.3em}
-.wall-panes{display:grid;grid-template-columns:minmax(0,1.62fr) minmax(0,1fr);grid-template-rows:minmax(0,1.63fr) minmax(0,1fr);gap:.8em;min-height:0}
-.wall-panes section{min-height:0;min-width:0;overflow:auto;padding:.85em 1.15em;display:flex;flex-direction:column;gap:.58em}
-.wall-shops{display:grid;grid-template-columns:1fr 1fr;gap:.8em}
-.wall-shops div{display:flex;align-items:center;justify-content:space-between;gap:.3em;background:var(--raised);padding:.85em;border-radius:.55em;font-size:.86em;color:var(--sub)}
-.wall .contact{font-weight:600;background:none;padding:0;border:none}
-.wall .contact,.wall-shops strong,.wall-shops strong+b{color:var(--accent);font-size:1.13em}
-.wall-shops strong+b{padding-right:.75em;border-right:1px solid var(--line)}
-.wall .wall-batch{display:grid;grid-template-columns:1.1fr 1.45fr .67fr .67fr .67fr;gap:.6em;align-items:center;padding:.05em .4em;text-align:left;font-size:.94em;background:transparent;border:none;border-radius:0;border-top:1px solid var(--line);flex:1;min-height:2.45em;color:var(--text)}
-.wall .wall-labels{font-size:.85em;color:var(--muted);flex:none;min-height:1.3em;border:0}
-.wall-batch small{display:block;font-size:.82em;color:var(--muted)}
-.wall-batch i,.wall-batch em{display:block;height:.32em;border-radius:1em;background:var(--line);width:85%;margin-top:.25em}
-.wall-batch em{background:var(--accent)}
+.wall-panes section,.wall dialog{background:var(--panel);border:1px solid var(--line);border-radius:.86em;color:var(--text)}
+.wall-summary,.wall-counters{display:flex;align-items:center;gap:.6em;flex-wrap:wrap;color:var(--sub);font-size:.86em}
+.wall-counters{gap:0;font-size:1.05em}
+.wall .wall-counters button{background:transparent;border:none;border-right:1px solid var(--line);padding:.15em .92em;border-radius:0}
+.wall .wall-counters button:first-child{padding-left:0}
+.wall .wall-counters button:hover{color:var(--accent)}
+.wall .wall-counters b{font-size:1.28em;margin:0 .12em}
+.pw-stage{overflow:auto;min-height:0;min-width:0;scrollbar-width:thin}
+.wall-panes{display:grid;min-height:100%;grid-template-columns:minmax(0,1.42fr) minmax(0,1fr);grid-template-rows:minmax(18em,1fr) minmax(16em,.87fr);gap:.9em}
+.wall-panes section{min-height:0;min-width:0;overflow:auto;padding:1.15em 1.25em;display:flex;flex-direction:column;gap:.8em}
+.wall-chart{grid-row:2}
+.wall-contacts .wall-bar{border-top:1px solid var(--line);padding:.8em 0}
 .wall .wall-hero{--flag:var(--orange);display:grid;align-content:space-evenly;gap:.32em;flex:1;text-align:left;color:var(--sub);padding:.9em 1.1em;border:1px solid color-mix(in srgb,var(--flag) 30%,transparent);border-left:.28em solid var(--flag);background:color-mix(in srgb,var(--flag) 8%,var(--panel))}
 .wall-hero.severe{--flag:var(--red)}
 .wall .wall-hero strong,.wall .wall-hero span:last-child b{color:var(--flag)}
@@ -486,8 +513,8 @@ async function testVoice(){
 .wall dialog .wall-bar{flex-wrap:wrap;margin:1em 0}
 .wall label,.wall summary{display:block;margin:.65em 0;color:var(--sub)}
 .wall summary{cursor:pointer}
-.wall :is(input:not([type=checkbox]),select,textarea){display:block;color:var(--text);background:var(--bg);border:1px solid var(--line);width:100%;padding:.6em;border-radius:.4em;font:inherit;margin-top:.3em}
+.wall > dialog :is(input:not([type=checkbox]),select,textarea){display:block;color:var(--text);background:var(--bg);border:1px solid var(--line);width:100%;padding:.6em;border-radius:.4em;font:inherit;margin-top:.3em}
 .wall .wall-bar label{flex:1;min-width:9em}
-@media(max-width:1080px),(max-height:685px){.wall{grid-template-rows:auto auto auto;overflow:auto}.wall-panes{grid-template-rows:28em 18em}.wall-totals{padding:.6em 0}.wall-bar{flex-wrap:wrap}}
-@media(max-width:960px){.wall-panes{display:flex;flex-direction:column}.wall-panes section{flex-shrink:0}.wall-plot{min-height:9em}.wall-shops{grid-template-columns:1fr}.wall-totals{grid-template-columns:repeat(3,1fr)}.wall .wall-batch{min-width:42em}}
+@media(max-width:1100px),(max-height:685px){.wall{grid-template-rows:auto auto;overflow:auto}.wall-bar{flex-wrap:wrap}.pw-stage{overflow:visible}}
+@media(max-width:960px){.wall-panes{display:flex;flex-direction:column}.wall-panes section{flex-shrink:0}.wall-plot{min-height:9em}.wall .wall-counters button{padding-inline:.55em}}
 </style>

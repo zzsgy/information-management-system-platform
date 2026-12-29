@@ -101,7 +101,7 @@ export function changeDemoRule(
   directory: Directory,
   rule: Pick<
     Rule,
-    "metricId" | "pointId" | "enabled" | "lowLimit" | "highLimit" | "severeHigh" | "severeLow" | "staleMinutes"
+    "metricId" | "pointId" | "enabled" | "lowLimit" | "highLimit" | "standardValue" | "severeHigh" | "severeLow" | "staleMinutes"
   >,
   at = new Date().toISOString(),
 ) {
@@ -112,9 +112,12 @@ export function changeDemoRule(
     hi = num(highLimit),
     sl = num(severeLow),
     sh = num(severeHigh);
-  if ([lo, hi, sl, sh].some((x) => x !== null && !Number.isFinite(x))) throw new Error("请填写有效数字");
+  const standard = num(rule.standardValue);
+  if ([lo, hi, sl, sh, standard].some((x) => x !== null && !Number.isFinite(x))) throw new Error("请填写有效数字");
   if (lo === null && hi === null) throw new Error("至少填写一个界限");
   if (lo !== null && hi !== null && lo > hi) throw new Error("下限不能大于上限");
+  if (standard !== null && ((lo !== null && standard < lo) || (hi !== null && standard > hi)))
+    throw new Error("标准值应在上下限范围内");
   if (sl !== null && (lo === null || sl >= lo)) throw new Error("严重下限应低于普通下限");
   if (sh !== null && (hi === null || sh <= hi)) throw new Error("严重上限应高于普通上限");
   if (staleMinutes != null && (!Number.isInteger(staleMinutes) || staleMinutes < 1))

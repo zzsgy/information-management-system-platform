@@ -3,12 +3,16 @@ import { computed, onMounted, onUnmounted, ref } from "vue";
 import { api } from "./api";
 import { uploadArchivePdf } from "./archiveFiles";
 import { downloadProductionFile, productionTime, productionWriter } from "./productionApi";
+import { minutesBetween } from "./productionExecution";
 
 interface Version { productId: string; name: string; workshop: string; routeCode: string; version: number | null }
 interface Metric {
   stepCode: string; stepName: string; formCode: string; formName: string;
   metricCode: string; name: string; mode: string; valueType: string; unit: string | null;
   pointCode: string | null; pointName: string | null;
+  operationCode: string | null; operationName: string | null; project: string;
+  metricId: string; inputType: string; durationStartId: string | null; durationEndId: string | null;
+  startRef: string | null; endRef: string | null;
 }
 interface Fields {
   headers: string[][]; metrics: Metric[];
@@ -21,10 +25,11 @@ interface Report {
 }
 interface Batch {
   id: string; batchNo: string; recordNo: string; dataOrigin: string; recorder: string; createdAt: string;
-  qcDocumentNo: string | null; qcResult: string | null;
+  historyDate: string | null; qcDocumentNo: string | null; qcResult: string | null;
 }
 interface Detail {
-  readings: { step: string; equipmentSnapshot: string; form: string; metric: string; occurrence: number;
+  readings: { step: string; equipmentSnapshot: string; operation: string | null; form: string; metric: string;
+    inputType: string; project: string; occurrence: number;
     pointTag: string; value: string; unit: string; measuredAt: string; roundId: string | null }[];
   rounds: { id: string; step: string; name: string; seq: number; roundNo: number; reportNo: string;
     conclusion: string; finishedAt: string }[];
@@ -37,6 +42,16 @@ const versions = ref<Version[]>([]), selected = ref<Version>();
 const fields = ref<Fields>(), busy = ref(false), message = ref(""), error = ref("");
 const file = ref<File>(), preview = ref<Report>(), manual = ref<Report>();
 const header = ref<Record<string,string>>({}), rows = ref<Entry[]>([]);
+/** 预览只读取同一工艺版本下已选记录项的起止值，不额外提交时长行。 */
+const durations = computed(() => {
+  const times = new Map(rows.value.filter(row => row.metric?.inputType === "DATETIME")
+    .map(row => [row.metric!.metricId, row.data.实测值]));
+  return fields.value?.metrics.flatMap(m => {
+    if (!m.durationStartId || !m.durationEndId) return [];
+    const minutes = minutesBetween(times.get(m.durationStartId), times.get(m.durationEndId));
+    return minutes == null ? [] : [{ metric: m, minutes }];
+  }) ?? [];
+});
 const search = ref(""), ledger = ref<Batch[]>([]), detail = ref<Detail>(), expanded = ref<Batch>();
 const result = computed(() => tab.value === tabs[0] ? preview.value : manual.value);
 const ready = computed(() => preview.value?.items.filter(i => i.state === "READY").length ?? 0);
@@ -116,7 +131,7 @@ function exportErrors() {
 }
 function selectMetric(row: Entry) {
   const m = row.metric!;
-  row.data = { 工序编码: m.stepCode, 表单编码: m.formCode, 指标编码: m.metricCode,
+  row.data = { 工序编码: m.stepCode, 步骤编码: m.operationCode ?? "", 表单编码: m.formCode, 指标编码: m.metricCode,
     设备编号: "", 中控位号: "", 单位: m.unit ?? "", 请验点: m.pointCode ?? "", 原始序号: m.mode === "ONCE" ? "1" : "" };
 }
 function devices(row: Entry) {
@@ -163,7 +178,8 @@ function show(batch: Batch) {
       <div v-show="tab === tabs[0]" class="pane flow">
         <div class="line">
           <div><h2><span class="num">1</span>按纸单整理数据</h2>
-            <p>每个总批号登记一次，按「编码对照」填写工序记录与质量结果。每份文件最多 5000 行。</p></div>
+            <p>按「编码对照」核对工序、详细步骤和记录项。生产日期按原件填写，每个总批号只登记一次。每份文件最多 5000 行。</p>
+            <p>起止时间填在对应记录项的「实测值」列。两端齐全会自动计算时长，只有耗时的纸单可直接填分钟数。</p></div>
           <button class="secondary" :disabled="busy" @click="download">下载 Excel 模板</button>
         </div>
         <div>
@@ -182,11 +198,12 @@ function show(batch: Batch) {
       </div>
 
       <form v-if="tab === tabs[1] && fields" class="pane" @submit.prevent="submit">
-        <div><h2>批次信息</h2><p>一次补录一个历史批次。按纸单填写可核实的内容，时间按北京时间记录。请核对完整后一次提交。</p></div>
+        <div><h2>批次信息</h2><p>一次补录一个历史批次。时间按北京时间填写，未知的生产日期和测量时间请留空。核对后一次提交。</p></div>
         <fieldset :disabled="busy || manual?.state === 'FINISHED'">
-          <div class="grid">
+          <div class="grid batch-fields">
             <label v-for="key in fields.headers[0]" :key="key">{{ key }}
-              <input v-model="header[key]" :required="key === '总批号'" :placeholder="key === '总批号' ? '必填，保留前导零' : '选填'" />
+              <input v-if="key === '生产日期'" type="date" v-model="header[key]" />
+              <input v-else v-model="header[key]" :required="key === '总批号'" :placeholder="key === '总批号' ? '必填，保留前导零' : '选填'" />
             </label>
           </div>
           <div v-for="(row, i) in rows" :key="i" class="entry">
@@ -198,7 +215,7 @@ function show(batch: Batch) {
                   <option disabled :value="undefined">请选择</option>
                   <option v-for="m in fields.metrics.filter(m => !!m.pointCode === (row.sheet === 2))"
                     :key="JSON.stringify([m.stepCode,m.formCode,m.pointCode,m.metricCode])" :value="m">
-                    {{ m.stepCode }} {{ m.stepName }} / {{ m.formName }} / {{ m.pointName ? m.pointName + ' / ' : '' }}{{ m.name }}
+                    {{ m.stepCode }} {{ m.stepName }} / {{ m.operationName ? m.operationName + ' / ' : '' }}{{ m.formName }} / {{ m.pointName ? m.pointName + ' / ' : '' }}{{ m.name }}（{{ m.metricCode }}）
                   </option>
                 </select>
               </label>
@@ -220,12 +237,27 @@ function show(batch: Batch) {
                   <label>检验结论<input v-model="row.data.检验结论" required /></label>
                   <label>完成时间<input v-model="row.data.完成时间" type="datetime-local" step="1" /></label>
                 </template>
-                <label v-if="row.metric.mode === 'MULTI'">原始序号<input v-model="row.data.原始序号" type="text" inputmode="numeric" required /></label>
+                <label v-if="row.metric.mode === 'MULTI'">原始序号<input v-model="row.data.原始序号" type="text" inputmode="numeric" pattern="[0-9]+" required /></label>
                 <label>实测值{{ row.metric.unit ? '（' + row.metric.unit + '）' : '' }}
-                  <input v-model="row.data.实测值" required :placeholder="row.metric.valueType === 'NUMBER' ? '填写数值' : '填写文本'" />
+                  <input v-if="row.metric.inputType === 'DATETIME'" v-model="row.data.实测值" type="datetime-local" step="1" required />
+                  <input v-else v-model="row.data.实测值" required :placeholder="row.metric.inputType === 'DURATION' ? '原件上的分钟数' : row.metric.valueType === 'NUMBER' ? '填写数值' : '填写文本'" />
                 </label>
                 <label>测量时间<input v-model="row.data.测量时间" type="datetime-local" step="1" /></label>
               </template>
+            </div>
+            <p v-if="row.metric" class="mapping">
+              <span v-if="row.metric.operationCode">步骤 {{ row.metric.operationCode }} · {{ row.metric.operationName }}</span>
+              <span v-if="row.metric.project">监测项目 {{ row.metric.project }}</span>
+              <span v-if="row.metric.inputType === 'DATETIME'">在实测值中填写事件发生时间，测量时间可另填。</span>
+              <span v-if="row.metric.inputType === 'DURATION'">已录入起止记录（{{ row.metric.startRef }} → {{ row.metric.endRef }}）时，无需再填本行。</span>
+            </p>
+          </div>
+          <div v-if="durations.length" class="calculated">
+            <h2>自动计算时长</h2>
+            <div v-for="d in durations" :key="d.metric.metricId" class="line">
+              <span>{{ d.metric.stepName }} · {{ d.metric.name }}</span>
+              <strong v-if="d.minutes < 0" class="FAILED">结束时间早于开始时间</strong>
+              <strong v-else>{{ d.minutes }} min</strong>
             </div>
           </div>
           <div class="actions">
@@ -264,9 +296,10 @@ function show(batch: Batch) {
           <span>显示最近录入的 100 批</span>
         </form>
         <div v-if="ledger.length" class="scroll">
-          <table><thead><tr><th>总批号</th><th>批记录号</th><th>来源</th><th>录入人</th><th>录入时间</th><th>成品报告号</th><th>成品结论</th></tr></thead>
+          <table><thead><tr><th>总批号</th><th>生产日期</th><th>批记录号</th><th>来源</th><th>录入人</th><th>录入时间</th><th>成品报告号</th><th>成品结论</th></tr></thead>
             <tbody><tr v-for="b in ledger" :key="b.id" :class="{ chosen: expanded?.id === b.id }">
               <td><button class="text-button" :disabled="busy" @click="show(b)">{{ b.batchNo }}</button></td>
+              <td>{{ b.historyDate || '未知' }}</td>
               <td>{{ b.recordNo || '—' }}</td><td>{{ b.dataOrigin === 'EXCEL' ? 'Excel 导入' : '手工补录' }}</td>
               <td>{{ b.recorder }}</td><td>{{ productionTime(b.createdAt) }}</td>
               <td>{{ b.qcDocumentNo || '—' }}</td><td>{{ b.qcResult || '—' }}</td>
@@ -277,10 +310,11 @@ function show(batch: Batch) {
         <template v-if="detail && expanded">
           <h2>批次 {{ expanded.batchNo }} · 工序记录与检验结果</h2>
           <div v-if="detail.readings.length" class="scroll">
-            <table><thead><tr><th>工序 / 表单</th><th>设备 / 位号</th><th>指标</th><th>序号</th><th>实测值</th><th>测量时间</th><th>请验 / 轮次</th></tr></thead>
+            <table><thead><tr><th>工序 / 步骤 / 表单</th><th>设备 / 位号</th><th>监测项目</th><th>指标</th><th>序号</th><th>实测值</th><th>测量时间</th><th>请验 / 轮次</th></tr></thead>
               <tbody><tr v-for="(r, i) in detail.readings" :key="i">
-                <td>{{ r.step }} / {{ r.form }}</td><td>{{ r.equipmentSnapshot || '未知' }} / {{ r.pointTag || '未知' }}</td>
-                <td>{{ r.metric }}</td><td>{{ r.occurrence }}</td><td>{{ r.value }} {{ r.unit }}</td>
+                <td>{{ r.step }} / {{ r.operation ? r.operation + ' / ' : '' }}{{ r.form }}</td><td>{{ r.equipmentSnapshot || '未知' }} / {{ r.pointTag || '未知' }}</td>
+                <td>{{ r.project || '—' }}</td><td>{{ r.metric }}</td><td>{{ r.occurrence }}</td>
+                <td>{{ r.inputType === 'DATETIME' ? r.value.replace('T', ' ') : r.value }} {{ r.unit }}</td>
                 <td>{{ r.measuredAt ? productionTime(r.measuredAt) : '未知' }}</td>
                 <td>{{ r.roundId ? roundLabels.get(r.roundId) : '—' }}</td>
               </tr></tbody>
@@ -322,6 +356,10 @@ h2 { margin:0; font-size:16px; }
 .num { display:inline-grid; place-items:center; border-radius:50%; width:25px; height:25px; font-size:14px; color:var(--brand); background:var(--brand-soft); margin-right:9px; }
 .summary { color:var(--text-secondary); font-size:13px; margin-right:auto; }
 .entry .line { margin-bottom:12px; }
+.mapping { display:flex; gap:4px 18px; flex-wrap:wrap; overflow-wrap:anywhere; }
+.mapping:empty { display:none; }
+.calculated { display:grid; gap:10px; border-radius:10px; padding:16px; background:var(--brand-soft); }
+.calculated .line { font-size:14px; }
 fieldset { margin:0; padding:0; border:0; }
 label { display:grid; gap:6px; font-size:13px; min-width:0; }
 .version { width:min(390px,100%); }
@@ -336,6 +374,7 @@ th,.chosen { background:var(--surface-muted); }
 th { position:sticky; top:0; }
 .FAILED { color:var(--danger); }
 .DONE { color:var(--brand); }
+@media(min-width:1001px) { .batch-fields { grid-template-columns:repeat(5,minmax(0,1fr)); } }
 @media(max-width:1000px) { .grid { grid-template-columns:repeat(2,minmax(0,1fr)); } }
 @media(max-width:640px) {
   .box { padding:0 12px; }

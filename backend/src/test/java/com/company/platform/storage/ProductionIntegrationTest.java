@@ -19,6 +19,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.security.MessageDigest;
 import java.time.Duration;
+import java.time.LocalDate;
 import java.util.*;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -33,7 +34,8 @@ class ProductionIntegrationTest {
     @DynamicPropertySource
     static void isolated(DynamicPropertyRegistry r) throws Exception {
         String url=Objects.toString(System.getenv("IMS_PLATFORM_DB_URL"),"");
-        if(!url.matches("jdbc:postgresql://127\\.0\\.0\\.1:55733/ims_platform_dev_[0-9]+"))throw new IllegalStateException("必须使用独立的生产模块验收库");
+        // 两个端口均只用于本机隔离验收，库名仍须带本次运行的数字后缀。
+        if(!url.matches("jdbc:postgresql://127\\.0\\.0\\.1:5573[34]/ims_platform_dev_[0-9]+"))throw new IllegalStateException("必须使用独立的生产模块验收库");
         Path base=Path.of(System.getenv("IMS_PRODUCTION_FILE_ROOT"));
         Files.createDirectories(base);
         r.add("platform.storage.primary",()->base.resolve("primary").toString());
@@ -87,17 +89,122 @@ class ProductionIntegrationTest {
         staff=user("PRODUCTION_STAFF");viewer=user("PRODUCTION_VIEWER");other=user("PRODUCTION_STAFF");
     }
     @Autowired com.company.platform.portal.PortalWork portal;
-    /** 实际登记产品、建批、代领两次、确认领料，核验同一数据在大屏、工作台消息、待办、批次上的状态。 */
+
+    /** 登记员创建新产品草稿，只有所指派的负责人能在查看权基础上继续编辑和启用。 */
+    @Test @SuppressWarnings("unchecked")
+    void productDraftAssignmentAndActivation(){
+        Actor registrar=user("PRODUCTION_REGISTRAR");
+        var people=(List<Map<String,Object>>)production.catalog(registrar).get("people");
+        assertEquals("VIEW",people.stream().filter(p->viewer.userId().equals(p.get("id"))).findFirst().orElseThrow().get("ownerAccess"));
+        assertEquals("SUBMIT",people.stream().filter(p->staff.userId().equals(p.get("id"))).findFirst().orElseThrow().get("ownerAccess"));
+        assertEquals("NONE",people.stream().filter(p->admin.userId().equals(p.get("id"))).findFirst().orElseThrow().get("ownerAccess"));
+        var unsupported=Sql.map("name","只读账号-"+key(),"template","B33_WHITE_V1","ownerId",admin.userId());
+        assertEquals(400,assertThrows(ApiFault.class,()->production.saveProductDraft(registrar,key(),key(),unsupported)).status);
+        var recipe=Sql.map("name","草稿-"+key(),"specification","100 L","template","B33_WHITE_V1","ownerId",viewer.userId());
+        assertEquals(403,assertThrows(ApiFault.class,()->production.saveProductDraft(viewer,key(),key(),recipe)).status);
+        assertEquals(403,assertThrows(ApiFault.class,()->production.product(viewer,key(),key(),null,recipe)).status);
+        assertEquals(403,assertThrows(ApiFault.class,()->production.saveProductDraft(admin,key(),key(),recipe)).status);
+        recipe.put("steps",List.of(Map.of("name","缺少编辑所需字段")));
+        assertEquals(400,assertThrows(ApiFault.class,()->production.saveProductDraft(registrar,key(),key(),recipe)).status);
+        recipe.put("steps",List.of(instructionStep("","")));
+        UUID op=key();
+        var receipt=production.saveProductDraft(registrar,op,key(),recipe);
+        UUID draft=(UUID)receipt.get("id");
+        assertEquals(1,receipt.get("version"));
+        var overview=production.overview(viewer);
+        assertEquals(true,overview.get("canEditProducts"));
+        assertEquals(false,overview.get("canRegister"));
+        assertEquals(List.of(),production.catalog(viewer).get("products"));
+        assertEquals(List.of(),production.catalog(viewer).get("people"));
+        assertTrue(production.productDrafts(other).isEmpty());
+        Actor manager=user("PRODUCTION_MANAGER");
+        assertEquals(404,assertThrows(ApiFault.class,()->production.createBatch(manager,key(),key(),
+            Map.of("productId",draft,"productVersion",1))).status);
+        var assigned=production.productDrafts(viewer).getFirst();
+        assertEquals(draft,assigned.get("id"));
+        assertNull(assigned.get("productId"));
+        var edit=(Map<String,Object>)assigned.get("body");
+        assertEquals("100 L",edit.get("specification"));
+        edit.put("draftId",draft);edit.put("draftVersion",1);
+        assertEquals(403,assertThrows(ApiFault.class,()->production.saveProductDraft(other,key(),key(),edit)).status);
+        assertEquals(400,assertThrows(ApiFault.class,()->production.product(viewer,key(),key(),null,edit)).status);
+        assertEquals(1,production.productDrafts(viewer).getFirst().get("version"));
+        edit.put("steps",List.of(instructionStep("溶糖","核对琼脂糖用量")));
+        assertEquals(2,production.saveProductDraft(viewer,key(),key(),edit).get("version"));
+        assertEquals(receipt,production.saveProductDraft(registrar,op,key(),recipe));
+        assertEquals(409,assertThrows(ApiFault.class,()->production.product(registrar,key(),key(),null,edit)).status);
+        assertEquals(409,assertThrows(ApiFault.class,()->production.discardProductDraft(viewer,key(),key(),draft,Map.of("draftVersion",1))).status);
+        edit.put("draftVersion",2);
+        assertEquals(403,assertThrows(ApiFault.class,()->production.product(other,key(),key(),null,edit)).status);
+        UUID product=(UUID)production.product(viewer,key(),key(),null,edit).get("id");
+        assertTrue(production.productDrafts(viewer).isEmpty());
+        var published=((List<Map<String,Object>>)production.catalog(viewer).get("products")).getFirst();
+        assertEquals(product,published.get("id"));
+        assertEquals("100 L",published.get("specification"));
+        assertEquals("VIEW",published.get("ownerAccess"));
+        assertEquals(true,published.get("canEdit"));
+        assertEquals(1,published.get("version"));
+    }
+
+    /** 旧产品暂存或放弃不影响已生效的工艺。非登记岗不能转交负责人或认领其他产品。 */
+    @Test @SuppressWarnings("unchecked")
+    void productRevisionDraftPreservesCurrentRouteAndOwnerScope(){
+        Actor registrar=user("PRODUCTION_REGISTRAR");
+        var recipe=Sql.map("name","在用产品-"+key(),"template","B33_WHITE_V1","ownerId",viewer.userId(),
+            "steps",List.of(instructionStep("溶糖","核对温度")));
+        UUID product=(UUID)production.product(registrar,key(),key(),null,recipe).get("id");
+        var published=production.catalog(viewer);
+        recipe.put("version",1);recipe.put("ownerId",other.userId());
+        assertEquals(403,assertThrows(ApiFault.class,()->production.product(viewer,key(),key(),product,recipe)).status);
+        assertEquals(403,assertThrows(ApiFault.class,()->production.product(other,key(),key(),product,recipe)).status);
+        recipe.put("productId",product);
+        assertEquals(403,assertThrows(ApiFault.class,()->production.saveProductDraft(viewer,key(),key(),recipe)).status);
+        assertEquals(403,assertThrows(ApiFault.class,()->production.saveProductDraft(other,key(),key(),recipe)).status);
+        recipe.put("ownerId",viewer.userId());recipe.put("steps",List.of(instructionStep("乳化","检查转速")));
+        UUID draft=(UUID)production.saveProductDraft(viewer,key(),key(),recipe).get("id");
+        assertEquals(published,production.catalog(viewer));
+        assertEquals(product,production.productDrafts(viewer).getFirst().get("productId"));
+        assertEquals(409,assertThrows(ApiFault.class,()->production.saveProductDraft(registrar,key(),key(),recipe)).status);
+        assertEquals(403,assertThrows(ApiFault.class,()->production.discardProductDraft(other,key(),key(),draft,Map.of("draftVersion",1))).status);
+        production.discardProductDraft(viewer,key(),key(),draft,Map.of("draftVersion",1));
+        assertEquals(published,production.catalog(viewer));
+        UUID revision=(UUID)production.saveProductDraft(viewer,key(),key(),recipe).get("id");
+        recipe.remove("productId");
+        assertEquals(409,assertThrows(ApiFault.class,()->production.product(viewer,key(),key(),product,recipe)).status);
+        recipe.put("draftId",revision);recipe.put("draftVersion",1);
+        assertEquals(400,assertThrows(ApiFault.class,()->production.product(viewer,key(),key(),null,recipe)).status);
+        production.product(viewer,key(),key(),product,recipe);
+        assertTrue(production.productDrafts(viewer).isEmpty());
+        var changed=((List<Map<String,Object>>)production.catalog(viewer).get("products")).getFirst();
+        assertEquals(2,changed.get("version"));
+        assertEquals("",changed.get("specification"));
+        assertEquals(2,db.count("SELECT count(*) FROM portal.production_product_route WHERE product_id=?",product));
+
+        // 登记岗暂存转交时，新负责人须待正式启用后才能开始维护这份在用工艺。
+        recipe.remove("draftId");recipe.remove("draftVersion");
+        recipe.put("version",2);recipe.put("productId",product);recipe.put("ownerId",other.userId());
+        UUID handover=(UUID)production.saveProductDraft(registrar,key(),key(),recipe).get("id");
+        assertTrue(production.productDrafts(viewer).isEmpty());
+        assertTrue(production.productDrafts(other).isEmpty());
+        recipe.remove("productId");recipe.put("draftId",handover);recipe.put("draftVersion",1);
+        assertEquals(403,assertThrows(ApiFault.class,()->production.product(other,key(),key(),product,recipe)).status);
+        production.product(registrar,key(),key(),product,recipe);
+        assertEquals(403,assertThrows(ApiFault.class,()->production.catalog(viewer)).status);
+        assertEquals(true,production.overview(other).get("canEditProducts"));
+    }
+
+    /** 登记产品和建批后模拟旧台账，通过原交接入口验收代领、异常、消息和待办。 */
     @Test @SuppressWarnings("unchecked")
     void productMaterialHandoverAndNotifications(){
         Actor registrar=user("PRODUCTION_REGISTRAR");
-        var recipe=Sql.map("name","试验产品-"+key(),"template","B33_WHITE_V1","ownerId",staff.userId(),"steps",List.of(Map.of("name","溶糖","parameters","示例参数")));
+        var recipe=Sql.map("name","试验产品-"+key(),"template","B33_WHITE_V1","ownerId",staff.userId(),"steps",List.of(instructionStep("溶糖","示例参数")));
         assertEquals(403,assertThrows(ApiFault.class,()->production.product(other,key(),key(),null,recipe)).status);
         UUID product=(UUID)production.product(registrar,key(),key(),null,recipe).get("id");
         UUID batch=(UUID)production.createBatch(user("PRODUCTION_MANAGER"),key(),key(),Sql.map("productId",product,"productVersion",1,"batchNo","验收-"+key(),"quantity","100","unit","kg",
             "procedureNo","GY","procedureVersion","A","recordNo","JL","author","制定","approver","批准","reviewer","审核",
             "materials",List.of(Map.of("name","原料","quantity","100","unit","kg")))).get("id");
-        recipe.put("version",1);recipe.put("steps",List.of(Map.of("name","乳化","parameters","修改后")));
+        db.update("UPDATE portal.production_batch SET entry_mode='LEGACY' WHERE id=?",batch);
+        recipe.put("version",1);recipe.put("steps",List.of(instructionStep("乳化","修改后")));
         production.product(registrar,key(),key(),product,recipe);
         var detail=production.detail(staff,batch);
         assertEquals("溶糖",db.required("SELECT name FROM portal.production_node WHERE route_code=? AND stage='prod'",detail.get("executionRoute")).get("name"));
@@ -192,12 +299,13 @@ class ProductionIntegrationTest {
         var manager=user("PRODUCTION_MANAGER");
         UUID machine=(UUID)production.saveEquipment(manager,key(),key(),null,Sql.map("workshop",template.substring(0,3),"code","SIM-"+key(),"name","模拟设备",
             "nodeName","模拟工序","enabled",true,"status","EXAMPLE","points",List.of(Map.of("tag","SIM-01","confirmed",true),Map.of("tag","SIM-02","confirmed",false)))).get("id");
-        var metrics=List.of(Map.of("code","N","name","示例读数","valueType","NUMBER","unit","kg","mode","MULTI"),
-            Map.of("code","T","name","备注","valueType","TEXT","mode","ONCE"));
+        var metrics=List.of(Map.of("code","N","name","示例读数","valueType","NUMBER","unit","kg","mode","MULTI","operationCode","DO"),
+            Map.of("code","T","name","备注","valueType","TEXT","mode","ONCE","operationCode","DO"));
         var forms=List.of(Sql.map("code","F","name","记录表","metrics",metrics),
             Sql.map("code","Q","name","检验表","metrics",metrics,"testPoints",List.of(Map.of("code","Q1","name","送检"))));
-        var steps=List.of(Sql.map("name","模拟工序","displayNo","05","stepCode","A","equipmentIds",List.of(machine),"forms",forms),
-            Sql.map("name","模拟工序","displayNo","11","stepCode","B","equipmentIds",List.of(),"forms",forms));
+        var operations=List.of(Map.of("code","DO","name","采集"));
+        var steps=List.of(Sql.map("name","模拟工序","displayNo","05","stepCode","A","equipmentIds",List.of(machine),"forms",forms,"operations",operations),
+            Sql.map("name","模拟工序","displayNo","11","stepCode","B","equipmentIds",List.of(),"forms",forms,"operations",operations));
         var product=production.product(user("PRODUCTION_REGISTRAR"),key(),key(),null,Sql.map(
             "name","阶段三-"+key(),"template",template,"ownerId",staff.userId(),"steps",steps)).get("id");
         UUID batch=(UUID)production.createBatch(manager,key(),key(),Sql.map("productId",product,"productVersion",1,"batchNo","批-"+key(),
@@ -368,6 +476,209 @@ class ProductionIntegrationTest {
         return loginAgain(actor);
     }
 
+    /** 不同工序、单位、项目和工艺版本的同名测量不能混画。跨上海午夜的建批日期包含首尾两天。 */
+    @Test @SuppressWarnings("unchecked")
+    void leaderTrendsCompareOnlyCompatibleMetricsAndKeepMissingBatches(){
+        var registrar=user("PRODUCTION_REGISTRAR");
+        var manager=user("PRODUCTION_MANAGER");
+        var leader=leader("PRODUCTION_RULE","B33");
+        var remote=leader("PRODUCTION_LEADER_VIEW","B15");
+        var sugar=instructionStep("溶糖","");
+        var emulsion=instructionStep("乳化","");
+        emulsion.put("stepCode","EM");emulsion.put("displayNo","02");
+        var fields=List.of(
+            Map.of("code","T1","name","开始温度","operationCode","DO","inputType","NUMBER","unit","℃","project","温度","mode","MULTI"),
+            Map.of("code","T2","name","结束温度","operationCode","DO","inputType","NUMBER","unit","℃","project","温度","mode","ONCE"),
+            Map.of("code","T3","name","其他单位","operationCode","DO","inputType","NUMBER","unit","K","project","温度","mode","ONCE"),
+            Map.of("code","T4","name","环境温度","operationCode","DO","inputType","NUMBER","unit","℃","project","环境","mode","ONCE"));
+        for(var step:List.of(sugar,emulsion))step.put("forms",List.of(Sql.map("code","F","name","过程记录","metrics",fields)));
+        var recipe=Sql.map("name","多项对比-"+key(),"template","B33_WHITE_V1","ownerId",staff.userId(),"steps",List.of(sugar,emulsion));
+        UUID product=(UUID)production.product(registrar,key(),key(),null,recipe).get("id");
+        var batches=new ArrayList<UUID>();
+        for(int i=0;i<3;i++){
+            UUID batch=(UUID)production.createBatch(manager,key(),key(),Sql.map("productId",product,"productVersion",1,
+                "batchNo","测试-"+i,"quantity","1","unit","kg","procedureNo","GY","procedureVersion","01","recordNo","JL",
+                "author","制定","approver","批准","reviewer","审核","materials",List.of(Map.of("name","物料","quantity","1","unit","kg")))).get("id");
+            db.update("UPDATE portal.production_batch SET created_at=timestamptz '2026-11-30 15:59:00Z'+?*interval '1 minute' WHERE id=?",i,batch);
+            batches.add(batch);
+        }
+        recipe.put("version",1);
+        production.product(registrar,key(),key(),product,recipe);
+        var catalog=((List<Map<String,Object>>)production.leaderRules(leader).get("metrics")).stream()
+            .filter(m->product.equals(m.get("productId"))).toList();
+        var original=catalog.stream().filter(m->Integer.valueOf(1).equals(m.get("productVersion"))).toList();
+        assertEquals(8,original.size());
+        assertEquals("2026-11-30T16:01:00Z",original.getFirst().get("lastBatchAt"));
+        assertEquals("温度",original.getFirst().get("project"));
+        assertEquals("溶糖",original.getFirst().get("operationName"));
+        var first=(UUID)original.getFirst().get("id");
+        var second=(UUID)original.get(1).get("id");
+        var ids=List.of(first,second);
+        var changed=catalog.stream().filter(m->Integer.valueOf(2).equals(m.get("productVersion"))).findFirst().orElseThrow();
+        for(var mix:List.of(original.get(2),original.get(3),original.get(4),changed)){
+            var mixed=List.of(first,(UUID)mix.get("id"));
+            assertEquals(400,assertThrows(ApiFault.class,()->production.leaderTrends(leader,mixed,3,null,null,null,"ALL")).status);
+        }
+        assertEquals(403,assertThrows(ApiFault.class,()->production.leaderTrends(staff,ids,3,null,null,null,"ALL")).status);
+        assertEquals(404,assertThrows(ApiFault.class,()->production.leaderTrends(remote,ids,3,null,null,null,"ALL")).status);
+        assertEquals(400,assertThrows(ApiFault.class,()->production.leaderTrends(leader,ids,31,null,null,null,"ALL")).status);
+        var day=LocalDate.of(2026,12,1);
+        assertEquals(400,assertThrows(ApiFault.class,()->production.leaderTrends(leader,ids,3,day,day.minusDays(1),null,"ALL")).status);
+        assertEquals(4,production.leaderTrends(leader,ids,3,day,day,null,"ALL").size());
+        assertTrue(production.leaderTrends(leader,ids,3,day,day,batches.getFirst(),"ALL").isEmpty());
+        assertEquals(batches.subList(0,2),production.leaderTrends(leader,List.of(first),2,null,null,batches.get(1),"ALL")
+            .stream().map(r->r.get("batchId")).toList());
+        assertEquals(batches.getLast(),production.leaderTrends(leader,ids,1,null,null,null,"ALL").getFirst().get("batchId"));
+
+        var rule=Sql.map("metricId",first,"version",0,"enabled",true,"standardValue","101","highLimit","100","severeHigh","120");
+        assertEquals(400,assertThrows(ApiFault.class,()->production.saveRule(leader,key(),key(),rule)).status);
+        rule.put("standardValue","95");
+        production.saveRule(leader,key(),key(),rule);
+        UUID batch=batches.getFirst();
+        pickMaterials(batch);
+        var run=execute(staff,batch,"START",Sql.map("nodeKey","step_4","batchVersion",production.detail(staff,batch).get("version"),
+            "startedAt","2026-12-01T02:00:00Z"));
+        var reading=execute(staff,run,"RECORD",Sql.map("operationCode","DO","runVersion",1,"measuredAt","2026-12-01T02:05:00Z",
+            "values",List.of(Map.of("metricId",first,"value","99"))));
+        execute(staff,run,"RECORD",Sql.map("operationCode","DO","runVersion",2,"measuredAt","2026-12-01T02:02:00Z",
+            "values",List.of(Map.of("metricId",first,"value","92"),Map.of("metricId",second,"value","0"))));
+        // 调整规则后修订较晚的实测，仍按 V1 判定，较早的补录也不会覆盖较晚的读数。
+        rule.put("version",1);rule.put("standardValue","125");rule.put("highLimit","150");rule.remove("severeHigh");
+        production.saveRule(leader,key(),key(),rule);
+        execute(staff,reading,"REVISE",Sql.map("rev",1,"reason","核对原始记录","measuredAt","2026-12-01T02:05:00Z","value","130"));
+        var trends=production.leaderTrends(leader,ids,3,null,null,null,"ALL");
+        assertEquals(6,trends.size());
+        var latest=trends.stream().filter(r->first.equals(r.get("metricId"))).findFirst().orElseThrow();
+        assertEquals("130",latest.get("value"));
+        assertEquals(2,latest.get("count"));
+        assertEquals(2,latest.get("rev"));
+        assertEquals("95",latest.get("standardValue"));
+        assertEquals("100",latest.get("highLimit"));
+        assertEquals(1,latest.get("ruleVersion"));
+        assertEquals("HIGH",latest.get("outcome"));
+        assertEquals(true,latest.get("severe"));
+        assertEquals("NEW",latest.get("alertStatus"));
+        assertEquals("95",production.leaderAlert(leader,(UUID)latest.get("alertId")).get("standardValue"));
+        var zero=trends.stream().filter(r->second.equals(r.get("metricId"))).findFirst().orElseThrow();
+        assertEquals("0",zero.get("value"));
+        assertEquals("NO_RULE",zero.get("outcome"));
+        assertNull(trends.getLast().get("value"));
+        assertNull(trends.getLast().get("outcome"));
+        assertEquals(0,trends.getLast().get("count"));
+        assertFalse(production.trends(staff,first,batch).toString().contains("standardValue"));
+    }
+
+    /** 取值只影响曲线。最大值指向触发预警的那次实测，平均值没有单条实测的时间、判定或位号。 */
+    @Test @SuppressWarnings("unchecked")
+    void trendChoicesAreVersionedAndNeverReplaceProductionReadings(){
+        var registrar=user("PRODUCTION_REGISTRAR");
+        var leader=leader("PRODUCTION_RULE","B33");
+        var step=instructionStep("溶糖","");
+        var metrics=new ArrayList<Map<String,Object>>();
+        for(String method:List.of("MAX","MIN","AVG","OCCURRENCE","LAST")){
+            var field=Sql.map("code","T"+metrics.size(),"name",method,"operationCode","DO","inputType","NUMBER",
+                "unit","℃","project","温度","mode","MULTI","trendMethod",method);
+            metrics.add(field);
+        }
+        var peak=metrics.getFirst();
+        peak.put("trendColor","#1A80C0");peak.put("trendDefault",true);
+        metrics.getLast().put("trendEnabled",false);
+        step.put("forms",List.of(Sql.map("code","F","name","过程记录","metrics",metrics)));
+        var recipe=Sql.map("name","批次取值-"+key(),"template","B33_WHITE_V1","ownerId",staff.userId(),"steps",List.of(step));
+        metrics.get(3).put("trendOccurrence",2);
+        UUID product=(UUID)production.product(registrar,key(),key(),null,recipe).get("id");
+        var catalog=((List<Map<String,Object>>)production.leaderRules(leader).get("metrics")).stream()
+            .filter(m->product.equals(m.get("productId"))).toList();
+        assertEquals(5,catalog.size());
+        assertEquals(true,catalog.getFirst().get("trendDefault"));
+        assertEquals("#1A80C0",catalog.getFirst().get("trendColor"));
+        assertEquals(2,catalog.get(3).get("trendOccurrence"));
+        var all=catalog.stream().map(m->(UUID)m.get("id")).toList();
+        var ids=all.subList(0,4);
+        String route=(String)catalog.getFirst().get("routeCode");
+        var forms=(List<Map<String,Object>>)templates.steps(staff,route).getFirst().get("forms");
+        var saved=(List<Map<String,Object>>)forms.getFirst().get("metrics");
+        assertEquals("MAX",saved.getFirst().get("trendMethod"));
+        assertEquals(false,saved.getLast().get("trendEnabled"));
+        for(UUID id:all)production.saveRule(leader,key(),key(),Sql.map("metricId",id,"version",0,"enabled",true,"highLimit","95"));
+        UUID batch=(UUID)production.createBatch(user("PRODUCTION_MANAGER"),key(),key(),Sql.map("productId",product,"productVersion",1,
+            "batchNo","新批","quantity","1","unit","kg","procedureNo","GY","procedureVersion","01","recordNo","JL",
+            "author","制定","approver","批准","reviewer","审核","materials",List.of(Map.of("name","物料","quantity","1","unit","kg")))).get("id");
+        pickMaterials(batch);
+        var run=execute(staff,batch,"START",Sql.map("nodeKey","step_4","batchVersion",production.detail(staff,batch).get("version"),
+            "startedAt","2026-12-01T02:00:00Z"));
+        for(int i=0;i<3;i++){
+            String reading=List.of("98","92","90").get(i);
+            execute(staff,run,"RECORD",Sql.map("operationCode","DO","runVersion",i+1,"measuredAt","2026-12-01T02:0"+(i+1)+":00Z",
+                "values",all.stream().map(id->Map.of("metricId",id,"value",reading)).toList()));
+            if(i==0){
+                var missing=production.leaderTrends(leader,List.of(ids.get(3)),1,null,null,null,"ONLINE").getFirst();
+                assertNull(missing.get("value"));assertNull(missing.get("alertId"));assertEquals(1,missing.get("count"));
+            }
+        }
+        var online=production.leaderTrends(leader,ids,30,null,null,null,"ONLINE");
+        assertEquals(4,online.size());
+        var byMethod=new HashMap<String,Map<String,Object>>();
+        for(var item:online)byMethod.put((String)item.get("method"),item);
+        assertEquals("98",byMethod.get("MAX").get("value"));
+        assertEquals(1,byMethod.get("MAX").get("occurrence"));
+        assertNotNull(byMethod.get("MAX").get("alertId"));
+        assertEquals("90",byMethod.get("MIN").get("value"));
+        assertEquals("92",byMethod.get("OCCURRENCE").get("value"));
+        var mean=byMethod.get("AVG");
+        assertEquals("93.333333",mean.get("value"));
+        assertEquals(3,mean.get("count"));
+        for(String key:List.of("measuredAt","occurrence","rev","outcome","alertId","ruleVersion"))assertNull(mean.get(key));
+        assertEquals(3,production.trends(staff,all.getLast(),batch).size());
+        assertEquals(5,production.leaderAlerts(leader).stream().filter(a->batch.equals(a.get("batchId"))).count());
+
+        var rows=List.of(Map.of("sheet",0,"cells",List.of("旧批","原件","","","2021-03-04")),
+            Map.of("sheet",1,"cells",List.of("旧批","OP","","","F","T0","1","108","℃","2021-03-05 12:00","DO")));
+        var result=production.importHistory(importer("B33"),key(),key(),"MANUAL",null,Sql.map("productId",product,"routeCode",route,"rows",rows));
+        assertEquals("FINISHED",result.get("state"));
+        var day=LocalDate.of(2021,3,4);
+        var paper=production.leaderTrends(leader,ids,10,day,day,null,"HISTORY");
+        assertEquals(ids.size(),paper.size());
+        var old=paper.stream().filter(r->"MAX".equals(r.get("method"))).findFirst().orElseThrow();
+        assertEquals("MANUAL",old.get("dataOrigin"));
+        assertEquals("2021-03-03T16:00:00Z",old.get("batchAt"));
+        assertEquals(false,old.get("dateFromReading"));
+        assertEquals("108",old.get("value"));
+        assertNull(old.get("alertId"));assertNull(old.get("outcome"));
+        assertTrue(production.leaderTrends(leader,ids,10,day,day,null,"ONLINE").isEmpty());
+        var mixed=production.leaderTrends(leader,List.of(ids.getFirst()),10,null,null,null,"ALL");
+        assertEquals(List.of("旧批","新批"),mixed.stream().map(m->m.get("batchNo")).toList());
+        assertNull(old.get("referenceValues"));
+        assertNotNull(mixed.getLast().get("readingId"));
+        assertNull(mean.get("readingId"));
+        var historian=importer("B33");
+        for(int i=1;i<=6;i++){
+            String no="参照"+i;
+            var history=List.of(Sql.map("sheet",0,"cells",List.of(no,"原件","","","2021-04-0"+i)),
+                Sql.map("sheet",1,"cells",List.of(no,"OP","","","F","T0","1",String.valueOf(80+i),"℃","2021-04-0"+i+" 12:00","DO")));
+            assertEquals("FINISHED",production.importHistory(historian,key(),key(),"MANUAL",null,
+                Sql.map("productId",product,"routeCode",route,"rows",history)).get("state"));
+        }
+        var single=production.leaderTrends(leader,List.of(ids.getFirst()),1,null,null,null,"ONLINE").getFirst();
+        assertEquals(List.of("82","83","84","85","86"),single.get("referenceValues"));
+        var references=production.leaderReferences(leader,batch);
+        assertEquals(4,references.size());
+        var reference=references.stream().filter(r->"MAX".equals(r.get("method"))).findFirst().orElseThrow();
+        for(String field:List.of("readingId","value","referenceIds","referenceNos","referenceValues"))
+            assertEquals(single.get(field),reference.get(field));
+        assertNull(references.stream().filter(r->"MIN".equals(r.get("method"))).findFirst().orElseThrow().get("referenceValues"));
+        assertTrue(production.leaderReferences(leader("PRODUCTION_RULE","B15"),batch).isEmpty());
+        assertEquals(403,assertThrows(ApiFault.class,()->production.leaderReferences(staff,batch)).status);
+        assertEquals(1,production.leaderTrends(leader,ids,10,null,null,(UUID)old.get("batchId"),"ALL").stream()
+            .map(m->m.get("batchId")).distinct().count());
+        // 异常会标记当前测试事务回滚，先完成需要保存点的历史导入。
+        assertEquals(404,assertThrows(ApiFault.class,()->production.leaderTrends(leader,all,10,null,null,null,"ALL")).status);
+        assertEquals(400,assertThrows(ApiFault.class,()->production.leaderTrends(leader,ids,10,null,null,null,"OTHER")).status);
+        recipe.put("name","序号缺失-"+key());
+        metrics.get(3).remove("trendOccurrence");
+        assertEquals(400,assertThrows(ApiFault.class,()->production.product(registrar,key(),key(),null,recipe)).status);
+    }
+
     @Test void matchingUsesConfirmedPointAndOriginalRuleOnCorrection(){
         var f=createRunFixture();
         var owner=leader("PRODUCTION_RULE","B33");
@@ -406,6 +717,11 @@ class ProductionIntegrationTest {
             Sql.map("action","ACK","version",alert.get("version")))).status);
         assertEquals("LOW",alert.get("direction"));
         assertEquals(1,alert.get("ruleVersion"));
+        var sample=production.leaderTrends(reader,List.of(f.repeat()),10,null,null,null,"ALL").getFirst();
+        assertEquals("SIM-01",sample.get("pointTag"));
+        assertEquals("11",sample.get("lowLimit"));
+        assertEquals("LOW",sample.get("outcome"));
+        assertEquals(alertId,sample.get("alertId"));
         assertTrue(production.leaderAlerts(remote).isEmpty());
         assertEquals(404,assertThrows(ApiFault.class,()->production.leaderAlert(remote,(UUID)alert.get("id"))).status);
         rule.put("enabled",false);rule.put("version",1);
@@ -579,8 +895,10 @@ class ProductionIntegrationTest {
             """).stream().map(row->row.get("id")).toList();
         assertEquals(2,devices.size());
         var form=Sql.map("code","F","name","模拟记录","metrics",List.of(
-            Map.of("code","T","name","说明","valueType","TEXT","mode","ONCE")));
-        var step=Sql.map("name","模拟工序","stepCode","A","displayNo","01","equipmentIds",devices,"forms",List.of(form));
+            Map.of("code","T","name","说明","valueType","TEXT","mode","ONCE","operationCode","DO")));
+        var step=instructionStep("模拟工序","按现场设备记录");
+        step.put("equipmentIds",devices);
+        step.put("forms",List.of(form));
         var product=production.product(user("PRODUCTION_REGISTRAR"),key(),key(),null,Sql.map(
             "name","双设备验收-"+key(),"template","B33_WHITE_V1","ownerId",staff.userId(),"steps",List.of(step))).get("id");
         var manager=user("PRODUCTION_MANAGER");
@@ -630,6 +948,148 @@ class ProductionIntegrationTest {
         assertEquals("step_5",production.detail(staff,f.batch()).get("nodeKey"));
         assertEquals(1,db.count("SELECT count(*) FROM portal.production_step_run WHERE batch_id=? AND state='OPEN'",f.batch()));
     }
+    /** 同一道工序跨表、跨操作并跨午夜。请验表即使标注必填也不参与普通生产记录的结束检查。 */
+    @Test @SuppressWarnings("unchecked")
+    void operationSubmissionCalculatesAndRevisesDuration(){
+        var operations=List.of(Map.of("code","A","name","开始溶糖","note","核对原料"),
+            Map.of("code","B","name","结束溶糖","note",""),Map.of("code","C","name","复核","note","只需核对记录"));
+        var start=Sql.map("code","T","name","起始","operationCode","A","inputType","DATETIME","mode","ONCE");
+        var end=Sql.map("code","T","name","终止","operationCode","B","inputType","DATETIME","mode","ONCE");
+        var duration=Sql.map("code","MIN","name","溶糖时长","operationCode","B","inputType","DURATION","mode","ONCE",
+            "unit","min","project","时长","startRef",Map.of("formCode","F1","metricCode","T"),
+            "endRef",Map.of("formCode","F2","metricCode","T"));
+        var note=Sql.map("code","LOT","name","批号","operationCode","A","inputType","TEXT","mode","ONCE");
+        var temperature=Sql.map("code","N","name","温度","operationCode","B","inputType","NUMBER","mode","MULTI","required",true);
+        var inspection=Sql.map("code","R","name","结论","operationCode","A","inputType","TEXT","mode","ONCE","required",true);
+        var forms=List.of(Sql.map("code","F1","name","溶糖表一","metrics",List.of(start,duration)),
+            Sql.map("code","F2","name","溶糖表二","metrics",List.of(note,end,temperature)),
+            Sql.map("code","Q","name","请验表","metrics",List.of(inspection),"testPoints",List.of(Map.of("code","Q1","name","送检"))));
+        var step=instructionStep("溶糖","");
+        step.put("forms",forms);step.put("operations",operations);
+        var product=production.product(user("PRODUCTION_REGISTRAR"),key(),key(),null,Sql.map("name","跨表时长-"+key(),
+            "template","B33_WHITE_V1","ownerId",staff.userId(),"steps",List.of(step))).get("id");
+        Actor manager=user("PRODUCTION_MANAGER");
+        var batchInput=Sql.map("productId",product,
+            "productVersion",1,"batchNo","时长-"+key(),"quantity","1","unit","kg","procedureNo","GY","procedureVersion","01",
+            "recordNo","JL","author","制定","approver","批准","reviewer","审核",
+            "materials",List.of(Map.of("name","物料","quantity","1","unit","kg")));
+        UUID batch=(UUID)production.createBatch(manager,key(),key(),batchInput).get("id");
+        String route=(String)production.detail(staff,batch).get("executionRoute");
+        var savedForms=(List<Map<String,Object>>)templates.steps(staff,route).getFirst().get("forms");
+        var savedTimer=((List<Map<String,Object>>)savedForms.getFirst().get("metrics")).getLast();
+        assertEquals(duration.get("startRef"),savedTimer.get("startRef"));
+        assertEquals(duration.get("endRef"),savedTimer.get("endRef"));
+        pickMaterials(batch);
+        UUID run=execute(staff,batch,"START",Map.of("nodeKey","step_4","batchVersion",production.detail(staff,batch).get("version"),
+            "startedAt","2026-12-01T15:50:00Z"));
+        var item=((List<Map<String,Object>>)production.recordBook(staff,batch).get("items")).getFirst();
+        var hidden=((List<Map<String,Object>>)production.recordBook(other,batch).get("items")).getFirst();
+        assertFalse(hidden.containsKey("operations") || hidden.containsKey("forms") || hidden.containsKey("elapsedMinutes"));
+        assertNull(item.get("elapsedMinutes"));
+        assertEquals(operations,item.get("operations"));
+        var tables=(List<Map<String,Object>>)item.get("forms");
+        assertEquals(2,tables.size());
+        var first=(List<Map<String,Object>>)tables.getFirst().get("metrics");
+        var second=(List<Map<String,Object>>)tables.getLast().get("metrics");
+        var from=first.getFirst().get("id");
+        var to=second.get(1).get("id");
+        var timer=first.getLast();
+        assertEquals("DURATION",timer.get("inputType"));
+        assertEquals("时长",timer.get("project"));
+        assertEquals("B",timer.get("operationCode"));
+        assertEquals(from,timer.get("durationStartId"));
+        assertEquals(to,timer.get("durationEndId"));
+        assertEquals(true,second.getLast().get("required"));
+        var qc=db.required("""
+            SELECT m.id FROM portal.production_metric m JOIN portal.production_form f ON f.id=m.form_id
+            JOIN portal.production_batch b ON b.route_code=f.route_code WHERE b.id=? AND f.code='Q'
+            """,batch).get("id");
+
+        // 一次提交不能夹带其他步骤、请验表或手填时长。日期按上海时区严格核对。
+        var input=Sql.map("runVersion",1,"operationCode","A","measuredAt","2026-12-01T15:58:01Z");
+        var beginning=Map.of("metricId",from,"value","2026-12-01T23:58:01");
+        for(var foreign:List.of(qc,to)){
+            input.put("values",List.of(beginning,Map.of("metricId",foreign,"value","2026-12-01T23:59")));
+            assertEquals(400,assertThrows(ApiFault.class,()->execute(staff,run,"RECORD",input)).status);
+        }
+        for(String invalid:List.of("2026-11-31T23:59","2026-12-01T24:00","2026-12-01T23:55:00Z","2026-12-01T23:49")){
+            input.put("values",List.of(Map.of("metricId",from,"value",invalid)));
+            assertEquals(400,assertThrows(ApiFault.class,()->execute(staff,run,"RECORD",input)).status);
+        }
+        input.put("values",List.of(beginning,Map.of("metricId",second.getFirst().get("id"),"value","LOT-01")));
+        input.put("formId",tables.getFirst().get("id"));
+        assertEquals(400,assertThrows(ApiFault.class,()->execute(staff,run,"RECORD",input)).status);
+        input.remove("formId");
+        assertEquals(0,db.count("SELECT count(*) FROM portal.production_reading WHERE run_id=?",run));
+        execute(staff,run,"RECORD",input);
+        assertEquals(2,db.count("SELECT count(*) FROM portal.production_reading WHERE run_id=?",run));
+        var closing=Sql.map("runVersion",2,"endedAt","2026-12-01T16:10:00Z");
+        assertTrue(assertThrows(ApiFault.class,()->execute(staff,run,"FINISH",closing)).getMessage().contains("温度"));
+        input.put("runVersion",2);input.put("operationCode","B");
+        input.put("values",List.of(Map.of("metricId",timer.get("id"),"value","1")));
+        assertEquals(400,assertThrows(ApiFault.class,()->execute(staff,run,"RECORD",input)).status);
+        input.put("values",List.of(Map.of("metricId",second.getLast().get("id"),"value","0")));
+        execute(staff,run,"RECORD",input);
+        closing.put("runVersion",3);
+        assertTrue(assertThrows(ApiFault.class,()->execute(staff,run,"FINISH",closing)).getMessage().contains("起止时间"));
+
+        // 旧表单入口也参与自动计算。拒绝负数，终止值补全后只产生一条时长读数。
+        input.remove("operationCode");input.put("formId",tables.getLast().get("id"));input.put("runVersion",3);
+        input.put("measuredAt","2026-12-01T16:01:03Z");
+        input.put("values",List.of(Map.of("metricId",to,"value","2026-12-01T23:56")));
+        assertEquals(400,assertThrows(ApiFault.class,()->execute(staff,run,"RECORD",input)).status);
+        input.put("values",List.of(Map.of("metricId",to,"value","2026-12-02T00:01:03")));
+        UUID endReading=execute(staff,run,"RECORD",input);
+        var automatic=db.required("SELECT id,numeric_value::text AS minutes,unit,measured_at FROM portal.production_current_reading WHERE run_id=? AND metric_id=?",run,timer.get("id"));
+        UUID automaticId=(UUID)automatic.get("id");
+        assertEquals("3.03",automatic.get("minutes"));
+        assertEquals("min",automatic.get("unit"));
+        assertEquals("2026-12-01T16:01:03Z",automatic.get("measured_at"));
+        var change=Sql.map("rev",1,"reason","核对起止记录","measuredAt","2026-12-01T16:01:06Z","value","7");
+        assertEquals(400,assertThrows(ApiFault.class,()->execute(staff,automaticId,"REVISE",change)).status);
+        change.put("value","2026-12-01T23:58");
+        assertEquals(400,assertThrows(ApiFault.class,()->execute(staff,endReading,"REVISE",change)).status);
+        change.put("value","2026-12-02T00:01:06");
+        execute(staff,endReading,"REVISE",change);
+        closing.put("runVersion",5);
+        execute(staff,run,"FINISH",closing);
+        var finished=((List<Map<String,Object>>)production.recordBook(staff,batch).get("items")).getFirst();
+        assertEquals(20.0,((Number)finished.get("elapsedMinutes")).doubleValue());
+
+        // 已锁定的时间仅由获准车间的更正岗修订，原时长版本保持可追溯。
+        var special=user("PRODUCTION_CORRECT");
+        setScope(special,"PRODUCTION_CORRECT",List.of("CORRECT:B33"));
+        var corrector=loginAgain(special);
+        change.put("rev",2);change.put("value","2026-12-02T00:11");
+        assertEquals(400,assertThrows(ApiFault.class,()->execute(corrector,endReading,"REVISE",change)).status);
+        change.put("value","2026-12-02T00:02");
+        execute(corrector,endReading,"REVISE",change);
+        assertEquals(List.of("3.03","3.08","3.98"),db.rows("""
+            SELECT numeric_value::text AS minutes FROM portal.production_reading_revision WHERE reading_id=? ORDER BY rev
+            """,automaticId).stream().map(r->r.get("minutes")).toList());
+        assertEquals(3,db.required("SELECT rev FROM portal.production_current_reading WHERE id=?",automaticId).get("rev"));
+        assertEquals("CLOSED",db.required("SELECT state FROM portal.production_step_run WHERE id=?",run).get("state"));
+        var timing=production.leaderTrends(admin,List.of((UUID)timer.get("id")),10,null,null,null,"ALL").getFirst();
+        assertEquals("3.98",timing.get("value"));
+        assertEquals("2026-12-01T23:58:01",timing.get("startTime"));
+        assertEquals("2026-12-02T00:02",timing.get("endTime"));
+
+        // 同产品下一批可先录终止时间。另一端不能取到上一批的值。
+        batchInput.put("batchNo","时长-"+key());
+        UUID next=(UUID)production.createBatch(manager,key(),key(),batchInput).get("id");
+        pickMaterials(next);
+        UUID nextRun=execute(staff,next,"START",Map.of("nodeKey","step_4","batchVersion",production.detail(staff,next).get("version"),
+            "startedAt","2026-12-01T15:50:00Z"));
+        input.put("runVersion",1);
+        execute(staff,nextRun,"RECORD",input);
+        assertEquals(0,db.count("SELECT count(*) FROM portal.production_reading WHERE run_id=? AND metric_id=?",nextRun,timer.get("id")));
+        input.put("runVersion",2);input.put("formId",tables.getFirst().get("id"));
+        input.put("values",List.of(Map.of("metricId",from,"value","2026-12-02T00:01:03")));
+        execute(staff,nextRun,"RECORD",input);
+        assertEquals("0",db.required("SELECT numeric_value::text AS minutes FROM portal.production_current_reading WHERE run_id=? AND metric_id=?",
+            nextRun,timer.get("id")).get("minutes"));
+    }
+
     @Test void readingsAreVersionedAndClosedChangesRequireWorkshop(){
         var f=createRunFixture();
         pickMaterials(f.batch());
@@ -720,13 +1180,21 @@ class ProductionIntegrationTest {
         var ids=db.rows("SELECT id FROM portal.production_equipment WHERE workshop='B33' AND code IN ('TK101','TK102') ORDER BY id")
             .stream().map(row->row.get("id")).toList();
         assertEquals(2,ids.size());
-        var measure=Sql.map("code","X","name","示例读数","valueType","NUMBER","unit","kg","mode","MULTI");
-        var result=Sql.map("code","X","name","结论","valueType","TEXT","unit","","mode","ONCE");
-        var forms=List.of(Sql.map("code","A","name","记录一","metrics",List.of(measure),"testPoints",List.of()),
+        var measure=Sql.map("code","X","name","示例读数","valueType","NUMBER","unit","kg","mode","MULTI",
+            "operationCode","A","inputType","NUMBER","required",true,"project","重量");
+        var start=Sql.map("code","T","name","开始时间","valueType","TEXT","unit","","mode","ONCE",
+            "operationCode","B","inputType","DATETIME","required",true,"project","");
+        var result=Sql.map("code","X","name","结论","valueType","TEXT","unit","","mode","ONCE",
+            "operationCode","","inputType","TEXT","required",false,"project","");
+        var forms=List.of(Sql.map("code","A","name","记录一","metrics",List.of(start,measure),"testPoints",List.of()),
             Sql.map("code","B","name","记录二","metrics",List.of(result),"testPoints",List.of(
                 Map.of("code","Q1","name","清洗中"),Map.of("code","Q2","name","清洗完成"))));
-        var step=Sql.map("name","清洗 B","parameters","备注","stepCode","W1","displayNo","05","equipmentIds",ids,"forms",forms);
-        var later=Sql.map("name","清洗 B","parameters","","stepCode","W2","displayNo","11","equipmentIds",List.of(),"forms",List.of());
+        // 操作顺序故意与编码顺序相反，验证读回时保留配置顺序。
+        var operations=List.of(Map.of("code","B","name","开始清洗","note",""),Map.of("code","A","name","清洗后称重","note",""));
+        var step=Sql.map("name","清洗 B","parameters","备注","stepCode","W1","displayNo","05","equipmentIds",ids,"forms",forms,"operations",operations);
+        var later=instructionStep("清洗 B","核对清洗状态");
+        later.put("stepCode","W2");
+        later.put("displayNo","11");
         var body=Sql.map("name","模板-"+key(),"template","B33_FINISHED_V1","ownerId",staff.userId(),"steps",List.of(step,later));
         UUID product=(UUID)production.product(registrar,key(),key(),null,body).get("id");
         UUID batch=(UUID)production.createBatch(manager,key(),key(),Sql.map("productId",product,"productVersion",1,"batchNo","验收-"+key(),"quantity","1","unit","kg",
@@ -738,12 +1206,16 @@ class ProductionIntegrationTest {
         assertEquals("B15",db.required("SELECT execution_site FROM portal.production_node WHERE route_code=? AND key='fill'",original).get("execution_site"));
         assertEquals("B33",db.required("SELECT execution_site FROM portal.production_node WHERE route_code=? AND step_code='W1'",original).get("execution_site"));
         body.put("version",1);
+        step.put("operations",operations.reversed());
         body.put("steps",List.of(later,step));
         production.product(registrar,key(),key(),product,body);
         var current=(String)db.required("SELECT route_code FROM portal.production_product WHERE id=?",product).get("route_code");
         assertNotEquals(original,current);
+        // 只移动操作步骤时，岗位记录表的先后次序也要跟随新版。
+        forms.getFirst().put("metrics",List.of(measure,start));
         assertEquals(List.of(later,step),templates.steps(staff,current));
         assertEquals(original,production.detail(staff,batch).get("executionRoute"));
+        assertEquals(1,production.detail(staff,batch).get("recipeVersion"));
         assertEquals(first,templates.steps(staff,original));
         body.put("version",2);
         body.put("steps",List.of(Map.of("name","旧版覆盖")));
@@ -754,7 +1226,7 @@ class ProductionIntegrationTest {
     @Test void invalidTemplatesAreRejected() {
         var registrar=user("PRODUCTION_REGISTRAR");
         var manager=user("PRODUCTION_MANAGER");
-        var step=Sql.map("name","生产","stepCode","A","displayNo","01","equipmentIds",List.of(),"forms",List.of());
+        var step=instructionStep("生产","按工艺要求操作");
         var body=Sql.map("name","无效-"+key(),"template","B33_WHITE_V1","ownerId",staff.userId(),"steps",List.of(step));
         var entry=Sql.map("workshop","B15","code","TEST-15","name","模拟设备","nodeName","工序","status","EXAMPLE","enabled",true);
         UUID foreign=(UUID)production.saveEquipment(manager,key(),key(),null,entry).get("id");
@@ -765,7 +1237,7 @@ class ProductionIntegrationTest {
             assertEquals(400,assertThrows(ApiFault.class,()->production.product(registrar,key(),key(),null,body)).status);
         }
         step.put("equipmentIds",List.of());
-        var metric=Sql.map("code","M","name","读数","mode","ONCE","valueType","NUMBER","highLimit",99);
+        var metric=Sql.map("code","M","name","读数","mode","ONCE","valueType","NUMBER","operationCode","DO","highLimit",99);
         var form=Sql.map("code","F","name","表单","metrics",List.of(metric));
         step.put("forms",List.of(form));
         assertEquals(400,assertThrows(ApiFault.class,()->production.product(registrar,key(),key(),null,body)).status);
@@ -984,7 +1456,7 @@ class ProductionIntegrationTest {
         Actor maker=user("PRODUCTION_CREATE");
         var product=production.product(user("PRODUCTION_REGISTRAR"),key(),key(),null,Sql.map(
             "name","模拟产品-"+key(),"template","B33_WHITE_V1","ownerId",staff.userId(),
-            "steps",List.of(Map.of("name","模拟步骤","parameters","测试")))).get("id");
+            "steps",List.of(instructionStep("模拟步骤","测试")))).get("id");
         var input=Sql.map("productId",product,"productVersion",1,"batchNo","隔离-"+key(),"quantity","1","unit","kg",
             "procedureNo","GY","procedureVersion","A","recordNo","JL","author","制定","approver","批准","reviewer","审核",
             "materials",List.of(Map.of("name","原料","quantity","1","unit","kg")));
@@ -1007,15 +1479,22 @@ class ProductionIntegrationTest {
         var result=production.createBatch(allowed,op,key(),input);
         assertEquals(result,production.createBatch(allowed,op,key(),input));
         UUID id=(UUID)result.get("id");
-        assertEquals("LEGACY",production.detail(allowed,id).get("entryMode"));
-        db.update("UPDATE portal.production_batch SET entry_mode='STRUCTURED' WHERE id=?",id);
+        assertEquals("STRUCTURED",production.detail(allowed,id).get("entryMode"));
         assertEquals(409,assertThrows(ApiFault.class,()->production.updateNode(staff,key(),key(),id,node(id,"instruction"))).status);
-        assertEquals(409,assertThrows(ApiFault.class,()->production.job(staff,key(),key(),id,"MATERIAL",Map.of("kind","DISPATCH"))).status);
         assertEquals(409,assertThrows(ApiFault.class,()->evidence(staff,id,"instruction","01","模拟",null)).status);
         assertEquals(409,assertThrows(ApiFault.class,()->production.confirmQc(staff,key(),key(),id,Map.of())).status);
         assertEquals(0,db.count("SELECT count(*) FROM portal.production_submission WHERE batch_id=?",id));
         assertEquals("DRAFT",production.detail(staff,id).get("pickingState"));
+        // 没有记录表的纯说明工艺也必须能正常领料、执行并交给后续节点。
+        pickMaterials(id);
+        var picked=production.detail(staff,id);
+        assertEquals("CHECKED",picked.get("pickingState"));
+        UUID run=execute(staff,id,"START",Map.of("nodeKey","step_4","batchVersion",picked.get("version"),"startedAt","2026-12-01T02:00:00Z"));
+        execute(staff,run,"FINISH",Map.of("runVersion",1,"endedAt","2026-12-01T03:00:00Z"));
+        execute(staff,id,"SEND",nextForm(id,"transfer"));
+        assertEquals("transfer",production.detail(staff,id).get("nodeKey"));
         db.update("UPDATE portal.production_batch SET data_origin='MANUAL' WHERE id=?",id);
+        assertEquals(409,assertThrows(ApiFault.class,()->production.job(staff,key(),key(),id,"ASSIGN",Map.of("nodeKey","pick","personId",other.userId()))).status);
         assertFalse(production.overview(staff).get("batches").toString().contains(id.toString()));
         assertFalse(production.boardInsights(staff).toString().contains(id.toString()));
         setScope(allowed,"PRODUCTION_VIEWER",List.of());
@@ -1147,10 +1626,84 @@ class ProductionIntegrationTest {
         for(int i=0;i<values.length;i++)row.createCell(i).setCellValue(values[i]);
     }
 
+    /** 隔离库可同时有多个已启用产品，按本用例建批时固定的工艺版本取导入模板。 */
+    private Map<String,Object> historyRoute(Actor author, RunFixture fixture) {
+        var code=production.detail(staff,fixture.batch()).get("executionRoute");
+        return history.versions(author).stream().filter(r->code.equals(r.get("routeCode"))).findFirst().orElseThrow();
+    }
+
+    /** 新模板可按步骤读取原件日期和跨日时间。仅耗时可补录，冲突与错误归属按整批拒收。 */
+    @Test @SuppressWarnings("unchecked")
+    void historyImportsOperationTimesAndChecksDirectMinutes() throws Exception {
+        var step=instructionStep("溶糖","");
+        step.put("forms",List.of(Sql.map("code","F","name","升温记录","metrics",List.of(
+            Sql.map("code","FROM","name","开始","inputType","DATETIME","operationCode","DO","mode","ONCE"),
+            Sql.map("code","TO","name","结束","inputType","DATETIME","operationCode","DO","mode","ONCE"),
+            Sql.map("code","MIN","name","升温时长","inputType","DURATION","operationCode","DO","mode","ONCE","unit","min","project","时长",
+                "startRef",Map.of("formCode","F","metricCode","FROM"),"endRef",Map.of("formCode","F","metricCode","TO"))))));
+        UUID product=(UUID)production.product(user("PRODUCTION_REGISTRAR"),key(),key(),null,Sql.map("name","历史计时-"+key(),
+            "template","B33_WHITE_V1","ownerId",staff.userId(),"steps",List.of(step))).get("id");
+        var author=importer("B33");
+        var version=history.versions(author).stream().filter(v->product.equals(v.get("productId"))).findFirst().orElseThrow();
+        String route=(String)version.get("routeCode");
+        var fields=(List<Map<String,Object>>)history.fields(author,product,route).get("metrics");
+        var timer=fields.stream().filter(m->"DURATION".equals(m.get("inputType"))).findFirst().orElseThrow();
+        assertEquals("DO",timer.get("operationCode"));
+        assertEquals("时长",timer.get("project"));
+        assertEquals("F / FROM",timer.get("startRef"));
+        var out=new java.io.ByteArrayOutputStream();
+        try(var book=new org.apache.poi.xssf.usermodel.XSSFWorkbook(new ByteArrayInputStream(history.template(author,product,route)))){
+            var batches=book.getSheetAt(0);
+            var log=book.getSheetAt(1);
+            assertEquals("生产日期",batches.getRow(1).getCell(4).toString());
+            assertEquals("步骤编码",log.getRow(1).getCell(10).toString());
+            fill(batches,"H1");
+            var day=batches.getRow(2).createCell(4);
+            var style=book.createCellStyle();
+            style.setDataFormat(book.createDataFormat().getFormat("yyyy-mm-dd hh:mm:ss"));
+            day.setCellValue(LocalDate.of(2025,1,2));day.setCellStyle(style);
+            fill(log,"H1","OP","","","F","TO","","2025-01-03 00:01:03","","","DO");
+            fill(log,"H1","OP","","","F","FROM","","","","","DO");
+            var from=log.getRow(3).getCell(7);
+            from.setCellValue(java.time.LocalDateTime.of(2025,1,2,23,58,1));from.setCellStyle(style);
+            fill(batches,"H2");
+            fill(log,"H2","OP","","","F","FROM","","2025-01-02 12:10");
+            fill(log,"H2","OP","","","F","TO","","2025-01-02 12:40");
+            fill(log,"H2","OP","","","F","MIN","","31","min");
+            book.write(out);
+        }
+        var upload=checkedUpload(author,product,out.toByteArray(),true);
+        var preview=production.importHistory(author,key(),key(),"PREVIEW",null,Sql.map("productId",product,"routeCode",route,"uploadId",upload));
+        assertTrue(preview.get("errors").toString().contains("30 分钟不一致"),preview.toString());
+        production.importHistory(author,key(),key(),"COMMIT",(UUID)preview.get("id"),Map.of());
+        var ledger=history.ledger(author,product,route,"H");
+        assertEquals(1,ledger.size());
+        assertEquals("2025-01-02",ledger.getFirst().get("historyDate"));
+        assertEquals(1,db.required("SELECT recipe_version FROM portal.production_batch WHERE id=?",ledger.getFirst().get("id")).get("recipe_version"));
+        var direct=Sql.map("productId",product,"routeCode",route,"rows",List.of(
+            Map.of("sheet",0,"cells",List.of("H3","","","","2025-01-04")),
+            Map.of("sheet",1,"cells",List.of("H3","OP","","","F","MIN","","0","min","","DO"))));
+        assertEquals("FINISHED",production.importHistory(author,key(),key(),"MANUAL",null,direct).get("state"));
+        var trend=production.leaderTrends(leader("PRODUCTION_RULE","B33"),List.of((UUID)timer.get("metricId")),10,null,null,null,"HISTORY");
+        assertEquals(List.of("3.03","0"),trend.stream().map(r->r.get("value")).toList());
+        assertEquals("2025-01-02T23:58:01",trend.getFirst().get("startTime"));
+        assertEquals("2025-01-03T00:01:03",trend.getFirst().get("endTime"));
+        assertNull(trend.getLast().get("startTime"));
+        assertNull(trend.getLast().get("measuredAt"));
+        var bad=Sql.map("productId",product,"routeCode",route,"rows",List.of(
+            Map.of("sheet",0,"cells",List.of("H4","","","","2025-02-29")),
+            Map.of("sheet",1,"cells",List.of("H4","OP","","","F","MIN","","-1","min","","DO")),
+            Map.of("sheet",1,"cells",List.of("H4","OP","","","F","FROM","","2025-01-02 12:10","","","WRONG")),
+            Map.of("sheet",1,"cells",List.of("H4","OP","","","F","TO","","2025-02-29 12:10","","","DO"))));
+        var failed=production.importHistory(author,key(),key(),"MANUAL",null,bad);
+        assertEquals(4,((List<?>)failed.get("errors")).size());
+        assertTrue(history.ledger(author,product,route,"H4").isEmpty());
+    }
+
     @Test void historyRoundTripIsScopedAndCommitsOnlyEligibleBatches() throws Exception {
         var f=createRunFixture();
         var author=importer("B33");
-        var route=history.versions(author).getFirst();
+        var route=historyRoute(author,f);
         var product=(UUID)route.get("productId");
         var code=(String)route.get("routeCode");
         assertTrue(history.versions(importer("B15")).isEmpty());
@@ -1161,6 +1714,12 @@ class ProductionIntegrationTest {
         var out=new java.io.ByteArrayOutputStream();
         try(var book=new org.apache.poi.xssf.usermodel.XSSFWorkbook(new ByteArrayInputStream(history.template(author,product,code)))){
             assertEquals("@",book.getSheetAt(0).getColumnStyle(0).getDataFormatString());
+            // 已经下载的首版工作簿没有生产日期和步骤编码。
+            for(int i=0;i<3;i++){
+                var sheet=book.getSheetAt(i);
+                sheet.getRow(0).getCell(0).setCellValue("IMS-PRODUCTION-1");
+                if(i<2)sheet.getRow(1).removeCell(sheet.getRow(1).getCell(i==0?4:10));
+            }
             fill(book.getSheetAt(0),"0001","JL01","QC01","合格");
             fill(book.getSheetAt(0),"0002");
             fill(book.getSheetAt(0),"0003");
@@ -1205,6 +1764,15 @@ class ProductionIntegrationTest {
         assertEquals("2021-03-04T06:10:06Z",trend.getFirst().get("measuredAt"));
         assertNull(trend.getLast().get("measuredAt"));
         assertEquals("0",trend.getLast().get("value"));
+        var archived=production.leaderTrends(owner,List.of(f.repeat()),10,null,null,null,"HISTORY");
+        assertEquals(List.of("0003","0001"),archived.stream().map(m->m.get("batchNo")).toList());
+        assertNull(archived.getFirst().get("batchAt"));
+        assertNull(archived.getFirst().get("value"));
+        assertEquals("EXCEL",archived.getLast().get("dataOrigin"));
+        assertEquals("2021-03-04T06:10:06Z",archived.getLast().get("batchAt"));
+        assertEquals(true,archived.getLast().get("dateFromReading"));
+        assertEquals(2,archived.getLast().get("count"));
+        assertNull(archived.getLast().get("alertId"));
         var batches=production.leaderBatches(owner);
         assertEquals(List.of("EXCEL","MANUAL","ONLINE"),batches.stream().map(b->b.get("dataOrigin").toString()).sorted().toList());
         assertNull(batches.stream().filter(b->"0003".equals(b.get("batchNo"))).findFirst().orElseThrow().get("lastAt"));
@@ -1218,9 +1786,9 @@ class ProductionIntegrationTest {
     }
 
     @Test void invalidManualRecordsCannotWritePartialBatch(){
-        createRunFixture();
+        var f=createRunFixture();
         var author=importer("B33");
-        var route=history.versions(author).getFirst();
+        var route=historyRoute(author,f);
         var body=Sql.map("productId",route.get("productId"),"routeCode",route.get("routeCode"),"rows",List.of(
             Map.of("sheet",0,"cells",List.of("0004","","","")),
             Map.of("sheet",1,"cells",List.of("0004","A","","","F","T","","已记录","","")),
@@ -1230,5 +1798,403 @@ class ProductionIntegrationTest {
         var failed=production.importHistory(author,key(),key(),"MANUAL",null,body);
         assertEquals(3,((List<?>)failed.get("errors")).size());
         assertEquals(0,db.count("SELECT count(*) FROM portal.production_batch WHERE batch_no='0004'"));
+    }
+
+    /** 仅需操作说明的生产工序，独立于记录表和设备配置。 */
+    private static Map<String,Object> instructionStep(String name,String note) {
+        return Sql.map("name",name,"parameters","","displayNo","01","stepCode","OP","equipmentIds",List.of(),"forms",List.of(),
+            "operations",List.of(Map.of("code","DO","name",name,"note",note)));
+    }
+
+    /** 未参与趋势的实测值和自动时长均按建批工艺核对。超出工艺范围照实保存，不生成管理预警。 */
+    @Test @SuppressWarnings("unchecked")
+    void processStandardsFollowRecipeVersionIndependentlyOfManagementRules(){
+        var registrar=user("PRODUCTION_REGISTRAR");
+        var step=instructionStep("溶糖","");
+        var temperature=Sql.map("code","TEMP","name","温度","operationCode","DO","inputType","NUMBER","mode","MULTI",
+            "unit","℃","project","温度","trendEnabled",false,"processTarget","0","processLow","-2.5","processHigh","2");
+        var timer=Sql.map("code","MIN","name","升温时长","operationCode","DO","inputType","DURATION","mode","ONCE",
+            "unit","min","project","时长","startRef",Map.of("formCode","F","metricCode","FROM"),
+            "endRef",Map.of("formCode","F","metricCode","TO"),"processHigh","35");
+        var metrics=List.of(Sql.map("code","FROM","name","起始","operationCode","DO","inputType","DATETIME","mode","ONCE"),
+            Sql.map("code","TO","name","终止","operationCode","DO","inputType","DATETIME","mode","ONCE"),timer,temperature);
+        step.put("forms",List.of(Sql.map("code","F","name","工艺记录","metrics",metrics)));
+        var recipe=Sql.map("name","工艺标准-"+key(),"template","B33_WHITE_V1","ownerId",staff.userId(),"steps",List.of(step));
+        UUID product=(UUID)production.product(registrar,key(),key(),null,recipe).get("id");
+        UUID batch=(UUID)production.createBatch(user("PRODUCTION_MANAGER"),key(),key(),Sql.map("productId",product,"productVersion",1,
+            "batchNo","标准-"+key(),"quantity","1","unit","kg","procedureNo","GY","procedureVersion","01","recordNo","JL",
+            "author","制定","approver","批准","reviewer","审核","materials",List.of(Map.of("name","物料","quantity","1","unit","kg")))).get("id");
+        String route=(String)production.detail(staff,batch).get("executionRoute");
+        var copy=templates.steps(staff,route);
+        var forms=(List<Map<String,Object>>)copy.getFirst().get("forms");
+        var fields=(List<Map<String,Object>>)forms.getFirst().get("metrics");
+        assertFalse(fields.getFirst().containsKey("processTarget"));
+        assertEquals("35",fields.get(2).get("processHigh"));
+        assertNull(fields.get(2).get("processLow"));
+        assertEquals(false,fields.getLast().get("trendEnabled"));
+        assertEquals("-2.5",fields.getLast().get("processLow"));
+        fields.getLast().put("processHigh","8");
+        recipe.put("steps",copy);recipe.put("version",1);recipe.put("productId",product);
+        var draft=production.saveProductDraft(registrar,key(),key(),recipe);
+        var edit=(Map<String,Object>)production.productDrafts(staff).getFirst().get("body");
+        assertEquals(copy,edit.get("steps"));
+        edit.put("draftId",draft.get("id"));edit.put("draftVersion",draft.get("version"));
+        production.product(staff,key(),key(),product,edit);
+
+        pickMaterials(batch);
+        UUID run=execute(staff,batch,"START",Map.of("nodeKey","step_4","batchVersion",production.detail(staff,batch).get("version"),
+            "startedAt","2026-12-01T02:00:00Z"));
+        var item=((List<Map<String,Object>>)production.recordBook(staff,batch).get("items")).getFirst();
+        var tables=(List<Map<String,Object>>)item.get("forms");
+        var values=(List<Map<String,Object>>)tables.getFirst().get("metrics");
+        assertEquals("35",values.get(2).get("processHigh"));
+        assertEquals("0",values.getLast().get("processTarget"));
+        assertEquals("2",values.getLast().get("processHigh"));
+        assertFalse(values.getLast().containsKey("highLimit"));
+        execute(staff,run,"RECORD",Sql.map("operationCode","DO","runVersion",1,"measuredAt","2026-12-01T02:45:00Z",
+            "values",List.of(Map.of("metricId",values.get(0).get("id"),"value","2026-12-01T10:02"),
+                Map.of("metricId",values.get(1).get("id"),"value","2026-12-01T10:44"),Map.of("metricId",values.getLast().get("id"),"value","5"))));
+        assertEquals(2,db.count("SELECT count(*) FROM portal.production_current_reading WHERE run_id=? AND numeric_value IN (42,5)",run));
+        assertEquals(0,db.count("SELECT count(*) FROM portal.production_alert a JOIN portal.production_reading r ON a.reading_id=r.id WHERE r.run_id=?",run));
+    }
+
+    @Test void invalidProcessStandardsCannotBePublished(){
+        var registrar=user("PRODUCTION_REGISTRAR");
+        var step=instructionStep("溶糖","");
+        var field=Sql.map("code","N","name","温度","operationCode","DO","inputType","NUMBER","mode","ONCE");
+        step.put("forms",List.of(Sql.map("code","F","name","工艺记录","metrics",List.of(field))));
+        var recipe=Sql.map("template","B33_WHITE_V1","ownerId",staff.userId(),"steps",List.of(step));
+        for(var standard:List.of(Map.of("processTarget","1e2"),Map.of("processLow","0","processHigh","-1"),
+            Map.of("processTarget","-0.1","processLow","0"),Map.of("processHigh","0","inputType","TEXT"))){
+            recipe.put("name","无效标准-"+key());
+            field.putAll(standard);
+            assertEquals(400,assertThrows(ApiFault.class,()->production.product(registrar,key(),key(),null,recipe)).status);
+            field.keySet().removeAll(standard.keySet());
+        }
+    }
+
+    /** 用旧列构造迁移前已有的指标，读取时不得虚构操作或更改原类型。 */
+    @Test void legacyTemplateRemainsReadableWithoutOperations() {
+        UUID form=key();
+        db.update("""
+            INSERT INTO portal.production_form(id,route_code,node_key,code,name,sort_order)
+            VALUES(?,'B33_WHITE_V1','work_01','F','旧表',1)
+            """,form);
+        db.update("""
+            INSERT INTO portal.production_metric(id,form_id,code,name,value_type,unit,mode,sort_order)
+            VALUES(?,?,'T','温度','NUMBER','℃','ONCE',1)
+            """,key(),form);
+        var step=templates.steps(staff,"B33_WHITE_V1").getFirst();
+        assertEquals(List.of(),step.get("operations"));
+        var expected=Sql.map("code","T","name","温度","valueType","NUMBER","unit","℃","mode","ONCE",
+            "operationCode","","inputType","NUMBER","required",false,"project","");
+        assertEquals(List.of(Sql.map("code","F","name","旧表","metrics",List.of(expected),"testPoints",List.of())),step.get("forms"));
+    }
+
+    /** 同一产品第二道工序不能借用第一道工序的操作编码，也不能以旧式请求跳过启用检查。 */
+    @Test void activationRequiresCompleteOperationsWithinEachStep() {
+        var registrar=user("PRODUCTION_REGISTRAR");
+        var step=instructionStep("乳化","");
+        step.put("stepCode","EM");
+        step.put("displayNo","02");
+        var body=Sql.map("name","操作检查-"+key(),"template","B33_WHITE_V1","ownerId",staff.userId(),
+            "steps",List.of(instructionStep("溶糖","核对物料"),step));
+        step.remove("operations");
+        rejectOperation(registrar,body,"至少添加一个操作步骤");
+        step.put("operations",List.of());
+        rejectOperation(registrar,body,"至少添加一个操作步骤");
+        var operation=Map.of("code","MIX","name","混合");
+        step.put("operations",List.of(operation,operation));
+        rejectOperation(registrar,body,"操作步骤编码重复");
+        step.put("operations",List.of(operation));
+        rejectOperation(registrar,body,"操作说明或添加记录项");
+        var metric=Sql.map("code","T","name","开始时间","mode","ONCE","valueType","TEXT","inputType","DATETIME");
+        step.put("forms",List.of(Sql.map("code","F","name","记录表","metrics",List.of(metric))));
+        rejectOperation(registrar,body,"选择本工序的操作步骤");
+        metric.put("operationCode","DO");
+        rejectOperation(registrar,body,"选择本工序的操作步骤");
+        metric.put("operationCode","MIX");
+        metric.put("project","时长");
+        rejectOperation(registrar,body,"仅数值记录项");
+        metric.remove("project");
+        metric.put("required","true");
+        rejectOperation(registrar,body,"是否必填");
+        metric.put("required",true);
+        metric.put("valueType","NUMBER");
+        rejectOperation(registrar,body,"存储类型不一致");
+        metric.put("valueType","TEXT");
+        var timer=Sql.map("code","D","name","乳化时长","valueType","NUMBER","inputType","DURATION","operationCode","MIX","mode","ONCE",
+            "project","时长","unit","min","startRef",Map.of("formCode","F","metricCode","T"));
+        var form=Sql.map("code","F","name","记录表","metrics",List.of(metric,timer));
+        step.put("forms",List.of(form));
+        rejectOperation(registrar,body,"有效的开始和结束时间");
+        timer.put("endRef",timer.get("startRef"));
+        rejectOperation(registrar,body,"两个不同的单次日期时间");
+        var end=new LinkedHashMap<>(metric);
+        end.put("code","E");end.put("mode","MULTI");
+        timer.put("endRef",Map.of("formCode","F","metricCode","E"));
+        form.put("metrics",List.of(metric,end,timer));
+        rejectOperation(registrar,body,"两个不同的单次日期时间");
+        end.put("mode","ONCE");
+        form.put("testPoints",List.of(Map.of("code","Q","name","送检")));
+        rejectOperation(registrar,body,"请验表不支持自动时长");
+        assertEquals(0,db.count("SELECT count(*) FROM portal.production_product WHERE name=?",body.get("name")));
+    }
+
+    /** 校验产品登记接口的错误位置，防止其他字段不合法导致误通过。 */
+    private void rejectOperation(Actor registrar,Map<String,Object> body,String reason) {
+        var failure=assertThrows(ApiFault.class,()->production.product(registrar,key(),key(),null,body));
+        assertEquals(400,failure.status);
+        assertTrue(failure.getMessage().contains("乳化")&&failure.getMessage().contains(reason),failure.getMessage());
+    }
+
+    @SuppressWarnings("unchecked")
+    private List<Map<String,Object>> traceRows(Map<String,Object> parent,String field){
+        return (List<Map<String,Object>>)parent.get(field);
+    }
+
+    private Map<String,Object> traceNode(Map<String,Object> trace,String key){
+        return traceRows(trace,"nodes").stream().filter(n->key.equals(n.get("key"))).findFirst().orElseThrow();
+    }
+
+    /** 以同名工序、位号、重复实测、修改和跟进结案检验追溯，原始触发值仍定位到首次记录。 */
+    @Test void leaderTraceRetainsRevisionsAndCompletedFollow(){
+        var f=createRunFixture();
+        var reader=leader("PRODUCTION_LEADER_VIEW","B33");
+        var handler=leader("PRODUCTION_HANDLE","B33");
+        var remote=leader("PRODUCTION_LEADER_VIEW","B15");
+        production.saveRule(leader("PRODUCTION_RULE","B33"),key(),key(),
+            Sql.map("metricId",f.repeat(),"version",0,"enabled",true,"highLimit","10"));
+        pickMaterials(f.batch());
+        var issue=production.job(staff,key(),key(),f.batch(),"REPORT",Map.of("nodeKey","pick","description","复核领料单"));
+        production.job(staff,key(),key(),f.batch(),"DECIDE",Map.of("issueId",issue.get("id"),"decision","继续办理","resolution","批号已核对"));
+        var run=execute(staff,f.batch(),"START",starting(f));
+        execute(staff,run,"INTERRUPTION",Sql.map("runVersion",1,"reason","核实设备","at","2026-12-01T02:01:00Z","resume",false));
+        execute(staff,run,"INTERRUPTION",Sql.map("runVersion",2,"at","2026-12-01T02:03:00Z","resume",true));
+        var reading=execute(staff,run,"RECORD",Sql.map("formId",f.form(),"runVersion",3,"measuredAt","2026-12-01T02:04:00Z",
+            "values",List.of(Map.of("metricId",f.repeat(),"value","12","pointId",f.point()))));
+        var alertId=production.leaderAlerts(reader).getFirst().get("id");
+        UUID follow=(UUID)production.transfer(handler,key(),key(),Sql.map("alerts",List.of(alertId),"owner",staff.userId(),
+            "helpers",List.of(),"copies",List.of(),"advice","核实原始单据")).get("id");
+        execute(staff,reading,"REVISE",Sql.map("rev",1,"reason","核对纸单","measuredAt","2026-12-01T02:04:00Z","value","8"));
+        execute(staff,run,"RECORD",Sql.map("formId",f.form(),"runVersion",5,"measuredAt","2026-12-01T02:05:00Z",
+            "values",List.of(Map.of("metricId",f.repeat(),"value","9"))));
+        production.respond(staff,key(),key(),follow,Sql.map("action","提交反馈","category","经核实正常","note","已更正"));
+        production.respond(handler,key(),key(),follow,Map.of("action","确认结束","note","已复核原始单据"));
+        execute(staff,run,"FINISH",Map.of("runVersion",6,"endedAt","2026-12-01T02:06:00Z"));
+
+        var trace=production.leaderTrace(reader,f.batch());
+        assertEquals(5,traceRows(trace,"jobEvents").size());
+        assertEquals("物料",traceRows(trace,"materials").getFirst().get("name"));
+        assertEquals("批号已核对",traceRows(traceNode(trace,"pick"),"decisions").getFirst().get("resolution"));
+        var step=traceNode(trace,"step_4");
+        assertEquals("CLOSED",step.get("state"));
+        assertEquals(run,step.get("runId"));
+        assertEquals("2026-12-01T02:06:00Z",step.get("endedAt"));
+        assertTrue(step.get("equipmentSnapshot").toString().contains("模拟设备"));
+        assertEquals("采集",traceRows(step,"operations").getFirst().get("name"));
+        assertEquals("2026-12-01T02:03:00Z",traceRows(step,"pauses").getFirst().get("resumedAt"));
+        assertNull(traceNode(trace,"step_5").get("runId"));
+        var metric=traceRows(traceRows(step,"forms").getFirst(),"metrics").getFirst();
+        assertEquals(f.repeat(),metric.get("id"));
+        var readings=traceRows(metric,"readings");
+        assertEquals(2,readings.size());
+        assertEquals(reading,readings.getFirst().get("id"));
+        var revisions=traceRows(readings.getFirst(),"revisions");
+        assertEquals(List.of("8","12"),revisions.stream().map(v->v.get("value")).toList());
+        assertEquals("核对纸单",revisions.getFirst().get("reason"));
+        assertEquals("SIM-01",revisions.getLast().get("pointTag"));
+        var alert=traceRows(trace,"alerts").getFirst();
+        assertEquals(alertId,alert.get("id"));
+        assertEquals(reading,alert.get("readingId"));
+        assertEquals(1,alert.get("rev"));
+        assertEquals(true,alert.get("corrected"));
+        assertEquals("12",alert.get("triggerValue"));
+        assertEquals(follow,alert.get("followId"));
+        assertEquals("DONE",alert.get("status"));
+        assertEquals("已复核原始单据",alert.get("lastNote"));
+        assertFalse(production.recordBook(staff,f.batch()).toString().contains(alertId.toString()));
+        assertEquals(403,assertThrows(ApiFault.class,()->production.leaderTrace(staff,f.batch())).status);
+        assertEquals(404,assertThrows(ApiFault.class,()->production.leaderTrace(reader,key())).status);
+        assertEquals(404,assertThrows(ApiFault.class,()->production.leaderTrace(remote,f.batch())).status);
+    }
+
+    /** 以 B15 代录权限接收同一个总批，按既定路线完成沉降、匀浆和分装。 */
+    private void transferAndPack(UUID batch){
+        var receiver=user("PRODUCTION_CREATE");
+        setScope(receiver,"PRODUCTION_CREATE",List.of("ENTRY:B15"));
+        db.update("""
+            INSERT INTO iam.user_role(id,user_id,role_id,valid_from,assigned_by,module,role_code)
+            SELECT ?,?,id,CURRENT_TIMESTAMP,?,module,code FROM iam.role WHERE module='PLATFORM' AND code='PRODUCTION_STAFF'
+            """,key(),receiver.userId(),admin.userId());
+        var operator=loginAgain(receiver);
+        execute(staff,batch,"SEND",nextForm(batch,"transfer"));
+        var receipt=nextForm(batch,"transfer");
+        receipt.put("personName","分装接收人");
+        execute(operator,batch,"RECEIVE",receipt);
+        for(String key:List.of("settle","blend","fill")){
+            var form=nextForm(batch,key);
+            form.put("documentNo","分装交接凭据");
+            execute(operator,batch,"ADVANCE",form);
+        }
+    }
+
+    /** 同一总批从 B33 交到 B15，再回原车间全检放行，各自只能查看本车间办理记录。 */
+    @Test void leaderTraceSeparatesHandoffWorkshops(){
+        var batch=finishedBatch("B33_WHITE_V1");
+        var no=production.detail(staff,batch).get("batchNo");
+        var source=leader("PRODUCTION_LEADER_VIEW","B33");
+        var packing=leader("PRODUCTION_LEADER_VIEW","B15");
+        assertTrue(production.leaderBatches(source).stream().anyMatch(b->batch.equals(b.get("id"))));
+        assertTrue(production.leaderBatches(packing).stream().noneMatch(b->batch.equals(b.get("id"))));
+        transferAndPack(batch);
+        assertTrue(production.leaderBatches(packing).stream().anyMatch(b->batch.equals(b.get("id"))));
+        confirmAndStore(batch,no,"B33");
+        var packed=production.leaderBatches(packing).stream().filter(b->batch.equals(b.get("id"))).toList();
+        assertEquals(1,packed.size());
+        assertEquals("B15",packed.getFirst().get("executionSite"));
+        assertEquals(true,packed.getFirst().get("stored"));
+        assertNull(packed.getFirst().get("firstAt"));
+        assertTrue(production.leaderRecords(packing,List.of(batch)).isEmpty());
+        var both=production.leaderBatches(admin).stream().filter(b->batch.equals(b.get("id"))).toList();
+        assertEquals(1,both.size());
+        assertEquals("B33",both.getFirst().get("executionSite"));
+        var b33=production.leaderTrace(source,batch);
+        var b15=production.leaderTrace(packing,batch);
+        assertEquals(no,b33.get("batchNo"));
+        assertEquals(no,b15.get("batchNo"));
+        assertEquals(false,traceNode(b33,"fill").get("visible"));
+        assertFalse(b33.toString().contains("分装接收人"));
+        assertFalse(b33.toString().contains("分装交接凭据"));
+        assertEquals("QC-01",b33.get("qcDocumentNo"));
+        assertEquals("release01",traceRows(traceNode(b33,"release"),"documents").getFirst().get("documentNo"));
+        assertEquals("stored01",traceRows(traceNode(b33,"stored"),"documents").getFirst().get("documentNo"));
+        assertEquals(false,b15.get("sourceVisible"));
+        assertTrue(traceRows(b15,"materials").isEmpty());
+        assertTrue(traceRows(b15,"jobEvents").isEmpty());
+        assertTrue(traceRows(traceNode(b15,"step_4"),"forms").isEmpty());
+        assertFalse(traceNode(b15,"step_4").containsKey("equipmentSnapshot"));
+        assertFalse(b15.toString().contains("QC-01"));
+        assertFalse(b15.toString().contains("stored01"));
+        assertTrue(b15.get("handoff").toString().contains("分装接收人"));
+        assertEquals("分装交接凭据",traceRows(traceNode(b15,"fill"),"documents").getFirst().get("documentNo"));
+        assertEquals(traceRows(b33,"nodes").size(),traceRows(b15,"nodes").size());
+    }
+
+    /** 新工艺按同一总批贯穿发料、两道生产工序、中间复检、跨车间分装、成品全检、放行和入库。 */
+    @Test void configuredBatchKeepsItsRecordsFromInstructionToStorage(){
+        var sugar=instructionStep("溶糖","");
+        var duration=Sql.map("code","MIN","name","升温时长","operationCode","DO","inputType","DURATION","mode","ONCE",
+            "unit","min","project","时长","required",true,"processTarget","20","processLow","15","processHigh","25",
+            "startRef",Map.of("formCode","F","metricCode","FROM"),"endRef",Map.of("formCode","F","metricCode","TO"));
+        sugar.put("forms",List.of(Sql.map("code","F","name","溶糖记录","metrics",List.of(
+            Sql.map("code","FROM","name","升温开始","operationCode","DO","inputType","DATETIME","mode","ONCE"),
+            Sql.map("code","TO","name","升温结束","operationCode","DO","inputType","DATETIME","mode","ONCE"),duration))));
+        var emulsion=instructionStep("乳化","");
+        emulsion.put("stepCode","EM");emulsion.put("displayNo","02");
+        emulsion.put("forms",List.of(
+            Sql.map("code","F","name","乳化记录","metrics",List.of(Sql.map("code","RPM","name","转速","operationCode","DO",
+                "inputType","NUMBER","mode","ONCE","project","转速","unit","Hz","required",true))),
+            Sql.map("code","Q","name","乳化中检","testPoints",List.of(Map.of("code","Q1","name","乳化后送样")),
+                "metrics",List.of(Sql.map("code","SIZE","name","粒径","inputType","NUMBER","mode","ONCE","unit","μm")))));
+
+        // 登记员指派负责人，负责人启用工艺。建批和岗位录入只使用服务返回的工艺及记录项标识。
+        var recipe=Sql.map("name","全流程验收-"+key(),"template","B33_WHITE_V1","ownerId",staff.userId());
+        var draft=production.saveProductDraft(user("PRODUCTION_REGISTRAR"),key(),key(),recipe);
+        recipe.put("draftId",draft.get("id"));recipe.put("draftVersion",draft.get("version"));
+        recipe.put("steps",List.of(sugar,emulsion));
+        var product=production.product(staff,key(),key(),null,recipe).get("id");
+        var no="验收-"+key();
+        var batch=(UUID)production.createBatch(user("PRODUCTION_MANAGER"),key(),key(),Sql.map("productId",product,"productVersion",1,
+            "batchNo",no,"quantity","100","unit","L","procedureNo","GY","procedureVersion","01","recordNo","JL",
+            "author","制定","approver","批准","reviewer","审核","materials",List.of(Map.of("name","琼脂糖","quantity","1","unit","kg")))).get("id");
+        pickMaterials(batch);
+        var book=production.recordBook(staff,batch);
+        var steps=traceRows(book,"items");
+        assertEquals(List.of("溶糖","乳化"),steps.stream().map(s->s.get("name")).toList());
+        var heat=execute(staff,batch,"START",Map.of("nodeKey",steps.getFirst().get("key"),"batchVersion",book.get("batchVersion"),
+            "startedAt","2026-12-01T02:00:00Z"));
+        var times=traceRows(traceRows(steps.getFirst(),"forms").getFirst(),"metrics");
+        var timer=times.getLast();
+        assertEquals("25",timer.get("processHigh"));
+        // 上海本地时间 10:00 至 10:30，工艺超限但未设置管理预警。
+        execute(staff,heat,"RECORD",Sql.map("operationCode","DO","runVersion",1,"measuredAt","2026-12-01T02:30:00Z",
+            "values",List.of(Map.of("metricId",timer.get("durationStartId"),"value","2026-12-01T10:00"),
+                Map.of("metricId",timer.get("durationEndId"),"value","2026-12-01T10:30"))));
+        execute(staff,heat,"FINISH",Map.of("runVersion",2,"endedAt","2026-12-01T02:31:00Z"));
+
+        var mix=execute(staff,batch,"START",Map.of("nodeKey",steps.getLast().get("key"),
+            "batchVersion",production.detail(staff,batch).get("version"),"startedAt","2026-12-01T02:32:00Z"));
+        var speed=traceRows(traceRows(steps.getLast(),"forms").getFirst(),"metrics").getFirst();
+        execute(staff,mix,"RECORD",Sql.map("operationCode","DO","runVersion",1,"measuredAt","2026-12-01T02:33:00Z",
+            "values",List.of(Map.of("metricId",speed.get("id"),"value","14.5"))));
+        var inspection=traceRows(production.recordBook(staff,batch),"quality").getFirst();
+        assertEquals(mix,inspection.get("id"));
+        var point=traceRows(inspection,"points").getFirst();
+        var size=traceRows(point,"metrics").getFirst().get("id");
+        var request=execute(staff,mix,"REQUEST",Sql.map("pointId",point.get("id"),"runVersion",2,
+            "senderName","送样人","sentAt","2026-12-01T02:34:00Z"));
+        execute(staff,request,"ROUND",Sql.map("runVersion",3,"reportNo","中检01","conclusion","待复核",
+            "finishedAt","2026-12-01T02:40:00Z","values",List.of(Map.of("metricId",size,"value","101"))));
+        execute(staff,request,"ROUND",Sql.map("runVersion",4,"reportNo","复检02","conclusion","合格",
+            "finishedAt","2026-12-01T02:50:00Z","values",List.of(Map.of("metricId",size,"value","98"))));
+        execute(staff,mix,"FINISH",Map.of("runVersion",5,"endedAt","2026-12-01T03:00:00Z"));
+        transferAndPack(batch);
+        confirmAndStore(batch,no,"B33");
+
+        // 入库后从跨车间只读大屏重新取数，核对工艺标准、趋势读数和两类检验报告的来源。
+        var archived=production.leaderBatches(admin).stream().filter(b->batch.equals(b.get("id"))).findFirst().orElseThrow();
+        assertEquals(true,archived.get("stored"));
+        var trace=production.leaderTrace(admin,batch);
+        assertEquals(no,trace.get("batchNo"));assertEquals(1,trace.get("recipeVersion"));
+        assertEquals("stored",trace.get("nodeKey"));assertEquals(5,traceRows(trace,"jobEvents").size());
+        assertTrue(traceRows(trace,"alerts").isEmpty());
+        var sugarTrace=traceNode(trace,"step_4");
+        assertEquals(heat,sugarTrace.get("runId"));
+        var elapsed=traceRows(traceRows(sugarTrace,"forms").getFirst(),"metrics").getLast();
+        var reading=traceRows(elapsed,"readings").getFirst();
+        var trend=production.leaderTrends(admin,List.of((UUID)timer.get("id")),1,null,null,batch,"ONLINE").getFirst();
+        assertEquals(reading.get("id"),trend.get("readingId"));
+        assertEquals("30",trend.get("value"));assertEquals("25",trend.get("processHigh"));assertNull(trend.get("alertId"));
+        var sample=traceRows(traceRows(traceNode(trace,"step_5"),"quality").getFirst(),"requests").getFirst();
+        assertEquals(request,sample.get("id"));
+        assertEquals(List.of("101","98"),traceRows(sample,"rounds").stream().map(r->traceRows(r,"values").getFirst().get("value")).toList());
+        assertEquals("B15",traceNode(trace,"fill").get("executionSite"));
+        assertEquals("分装交接凭据",traceRows(traceNode(trace,"fill"),"documents").getFirst().get("documentNo"));
+        assertEquals("QC-01",trace.get("qcDocumentNo"));
+        assertEquals("release01",traceRows(traceNode(trace,"release"),"documents").getFirst().get("documentNo"));
+        assertEquals("stored01",traceRows(traceNode(trace,"stored"),"documents").getFirst().get("documentNo"));
+    }
+
+    /** 历史补录保留纸单日期、缺失的实测时间和分轮复检，不虚构在线开工、领料或管理预警。 */
+    @Test void leaderTraceReadsHistoricalQualityRounds(){
+        var f=createRunFixture();
+        var author=importer("B33");
+        var route=historyRoute(author,f);
+        var product=(UUID)route.get("productId");
+        var code=(String)route.get("routeCode");
+        var rows=List.of(Map.of("sheet",0,"cells",List.of("0003","JL","","","2021-03-04")),
+            Map.of("sheet",1,"cells",List.of("0003","A","","","F","N","1","5","kg","","DO")),
+            Map.of("sheet",2,"cells",List.of("0003","A","Q","Q1","1","1","R1","待复核","","N","1","4","kg","")),
+            Map.of("sheet",2,"cells",List.of("0003","A","Q","Q1","1","2","R2","复检完成","","","","","","")));
+        var result=production.importHistory(author,key(),key(),"MANUAL",null,Sql.map("productId",product,"routeCode",code,"rows",rows));
+        assertEquals("FINISHED",result.get("state"),result.toString());
+        var id=(UUID)history.ledger(author,product,code,"0003").getFirst().get("id");
+        var reader=leader("PRODUCTION_LEADER_VIEW","B33");
+        var trace=production.leaderTrace(reader,id);
+        assertEquals("MANUAL",trace.get("dataOrigin"));
+        assertEquals("2021-03-04",trace.get("historyDate"));
+        assertTrue(traceRows(trace,"jobEvents").isEmpty());
+        assertTrue(traceRows(trace,"alerts").isEmpty());
+        var step=traceNode(trace,"step_4");
+        assertEquals("HISTORY",step.get("state"));
+        assertNull(step.get("startedAt"));
+        var metric=traceRows(traceRows(step,"forms").getFirst(),"metrics").getFirst();
+        var value=traceRows(traceRows(metric,"readings").getFirst(),"revisions").getFirst();
+        assertEquals("5",value.get("value"));
+        assertNull(value.get("measuredAt"));
+        var request=traceRows(traceRows(step,"quality").getFirst(),"requests").getFirst();
+        assertEquals(List.of("R1","R2"),traceRows(request,"rounds").stream().map(r->r.get("reportNo")).toList());
+        assertEquals(403,assertThrows(ApiFault.class,()->production.leaderTrace(author,id)).status);
     }
 }

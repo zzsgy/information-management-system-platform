@@ -4,6 +4,7 @@ import com.company.platform.*;
 import com.company.platform.storage.*;
 import java.math.BigDecimal;
 import java.nio.file.Path;
+import java.time.LocalDate;
 import java.util.*;
 import java.util.function.Supplier;
 import org.springframework.dao.DuplicateKeyException;
@@ -22,6 +23,7 @@ public class Production {
     private final ProductionRecords records;
     private final ProductionMonitoring monitoring;
     private final ProductionSupervision supervision;
+    private final ProductionTrace trace;
     private final ProductionPapers papers;
     private final ProductionQuality quality;
     private final ProductionDelivery delivery;
@@ -32,7 +34,9 @@ public class Production {
     private final StorageBoundaries protection;
 
     public Production(Sql db,IdentityService identity,Audit audit,StorageFiles files,StorageBoundaries protection,ProductionWork work,ProductionRecords records,ProductionMonitoring monitoring,
-                      ProductionPapers papers,ProductionQuality quality,ProductionDelivery delivery,ProductionHistory history,ProductionSupervision supervision) {
+                      ProductionPapers papers,ProductionQuality quality,ProductionDelivery delivery,ProductionHistory history,ProductionSupervision supervision,
+                      ProductionTrace trace) {
+        this.trace=trace;
         this.supervision=supervision;
         this.history=history;
         this.papers=papers; this.quality=quality; this.delivery=delivery;
@@ -160,7 +164,8 @@ public class Production {
         for(var batch:batches)batch.put("myDuty",mine.contains(batch.get("id")));
         var createShops=actor.actions().contains(CREATE) ? workshops(actor,"ENTRY") : List.of();
         return Sql.map("canManage",actor.actions().contains(MANAGE),"canManageEquipment",actor.actions().contains(EQUIPMENT),
-                "canRegister",actor.actions().contains(ProductionWork.REGISTER),"canSubmit",actor.actions().contains(SUBMIT),
+                "canRegister",actor.actions().contains(ProductionWork.REGISTER),"canEditProducts",work.canEditProducts(actor),
+                "canSubmit",actor.actions().contains(SUBMIT),
             "routes",routes.stream().filter(r->r.get("template")==null).toList(),"versions",routes.stream().filter(r->r.get("template")!=null).toList(),"batches",batches,
             "createWorkshops",createShops);
     }
@@ -213,6 +218,16 @@ public class Production {
     public List<Map<String,Object>> leaderBatches(Actor actor){return monitoring.batches(actor);}
     @Transactional(readOnly=true)
     public List<Map<String,Object>> leaderRecords(Actor actor,List<UUID> ids){return monitoring.records(actor,ids);}
+    /** 领导按总批号查看建批时的路线及授权范围内的原始记录，历史纸单仅供追溯。 */
+    @Transactional(readOnly=true)
+    public Map<String,Object> leaderTrace(Actor actor,UUID batchId){return trace.read(actor,batchId);}
+    @Transactional(readOnly=true)
+    public List<Map<String,Object>> leaderReferences(Actor actor,UUID batchId){return monitoring.references(actor,batchId);}
+    /** 仅领导可查含判定依据的趋势。每批每个子项返回一行，没有读数也保留该批。 */
+    @Transactional(readOnly=true)
+    public List<Map<String,Object>> leaderTrends(Actor actor,List<UUID> ids,int limit,LocalDate from,LocalDate to,UUID batchId,String source){
+        return monitoring.leaderTrends(actor,ids,limit,from,to,batchId,source);
+    }
     @Transactional(readOnly=true)
     public List<Map<String,Object>> handledAlerts(Actor actor){return monitoring.alerts(actor,true);}
     @Transactional(readOnly=true)
@@ -297,7 +312,7 @@ public class Production {
     @Transactional(readOnly=true)
     public Map<String,Object> detail(Actor actor,UUID id) {
         actor.require(VIEW);
-        var batch=Sql.view(db.required(BATCH_SQL+" WHERE b.id=? AND b.data_origin='ONLINE'",id),BATCH_FIELDS+",batch_quantity,batch_unit,procedure_no,procedure_version,record_no,author_name,approver_name,reviewer_name");
+        var batch=Sql.view(db.required(BATCH_SQL+" WHERE b.id=? AND b.data_origin='ONLINE'",id),BATCH_FIELDS+",recipe_version,batch_quantity,batch_unit,procedure_no,procedure_version,record_no,author_name,approver_name,reviewer_name");
         if(actor.actions().contains(SUBMIT)||canReadBatchFiles(actor))work.detail(batch,id);
         else work.enrich(List.of(batch),id);
         batch.put("history",db.rows("""
@@ -325,26 +340,61 @@ public class Production {
         return actor.systemAdministrator() || actor.actions().contains(MANAGE);
     }
 
-    /** 岗位办理选择人员仅返回工号和姓名。登记员和批次管理员复用同一产品目录。 */
+    /** 原岗位共用产品目录和经办人员选项，单独获指派的负责人仅额外查阅自己负责的产品。 */
     @Transactional(readOnly=true)
     public Map<String,Object> catalog(Actor actor){
         actor.require(VIEW);
-        boolean fullCatalog=actor.systemAdministrator()||actor.actions().contains(MANAGE)||actor.actions().contains(ProductionWork.REGISTER)||actor.actions().contains(SUBMIT);
-        if(!fullCatalog)actor.require(CREATE);
+        boolean register=actor.actions().contains(ProductionWork.REGISTER);
+        boolean fullCatalog=actor.systemAdministrator()||actor.actions().contains(MANAGE)||register||actor.actions().contains(SUBMIT);
+        if(!fullCatalog && !actor.actions().contains(CREATE) && !work.canEditProducts(actor))throw ApiFault.denied();
+        var shops=!fullCatalog && actor.actions().contains(CREATE)?workshops(actor,"ENTRY"):List.of();
         var products=db.rows("""
-            SELECT p.id,p.name,p.route_code,p.owner_id,p.version,u.name AS owner,r.workshop,r.template_code
-            FROM portal.production_product p JOIN portal.production_route r ON r.code=p.route_code JOIN iam.user_account u ON u.id=p.owner_id ORDER BY p.name
-            """).stream().map(p->Sql.view(p,"id,name,route_code,owner_id,version,owner,workshop,template_code")).toList();
-        if(!fullCatalog){
-            var shops=workshops(actor,"ENTRY");
-            return Sql.map("products",products.stream().filter(p->shops.contains(p.get("workshop"))).toList(),"people",List.of());
-        }
-        if(actor.systemAdministrator())return Sql.map("products",products,"people",List.of());
+            SELECT p.id,p.name,p.specification,p.route_code,p.owner_id,p.version,u.name AS owner,r.workshop,r.template_code,
+            """+ProductionWork.OWNER_ACCESS+"""
+                   AS owner_access,
+                   (NOT ? AND (? OR (p.owner_id=? AND (d.id IS NULL OR d.owner_id=p.owner_id)))) AS can_edit
+            FROM portal.production_product p JOIN portal.production_route r ON r.code=p.route_code JOIN iam.user_account u ON u.id=p.owner_id
+            LEFT JOIN portal.production_product_draft d ON d.product_id=p.id ORDER BY p.name
+            """,actor.systemAdministrator(),register,actor.userId()).stream()
+            .filter(p->fullCatalog || shops.contains(p.get("workshop")) || actor.userId().equals(p.get("owner_id")))
+            .map(p->Sql.view(p,"id,name,specification,route_code,owner_id,version,owner,workshop,template_code,can_edit,owner_access")).toList();
+        if(!fullCatalog || actor.systemAdministrator())return Sql.map("products",products,"people",List.of());
+        // 登记岗指派负责人时区分维护工艺和现场办理，不随指派自动授予填报权限。
+        if(register)return Sql.map("products",products,"people",db.rows("""
+            SELECT u.id,u.name,u.employee_no,
+            """+ProductionWork.OWNER_ACCESS+"""
+                   AS owner_access
+            FROM iam.user_account u WHERE u.status='ACTIVE' ORDER BY u.name,u.employee_no
+            """).stream().map(p->Sql.view(p,"id,name,employee_no,owner_access")).toList());
         return Sql.map("products",products,"people",db.rows("SELECT id,name,employee_no FROM iam.user_account WHERE status='ACTIVE' ORDER BY name,employee_no").stream().map(p->Sql.view(p,"id,name,employee_no")).toList());
     }
+
+    /** 仅返回登记岗或当前负责人可继续编辑的草稿。 */
+    @Transactional(readOnly=true)
+    public List<Map<String,Object>> productDrafts(Actor actor){
+        actor.require(VIEW);
+        return work.productDrafts(actor);
+    }
+
+    /** 操作号重放时仍回传提交所对应的草稿版本，避免误用他人后来保存的版本。 */
+    @Transactional
+    public Map<String,Object> saveProductDraft(Actor actor,UUID op,UUID request,Map<String,Object> body){
+        int version=Inputs.integer(body.get("draftVersion"),0,1,Integer.MAX_VALUE);
+        var result=command(actor,op,request,VIEW,"PRODUCTION_DRAFT_SAVE",null,body,()->work.saveDraft(actor,body,version));
+        result.put("version",version+1);
+        return result;
+    }
+
+    /** 负责人或登记岗放弃草稿，版本过期时拒绝删除。 */
+    @Transactional
+    public Map<String,Object> discardProductDraft(Actor actor,UUID op,UUID request,UUID id,Map<String,Object> body){
+        return command(actor,op,request,VIEW,"PRODUCTION_DRAFT_DISCARD",id,body,()->work.discardDraft(actor,id,body));
+    }
+
+    /** 登记岗或经指派的负责人启用产品，授权由业务层按原产品和草稿归属核对。 */
     @Transactional
     public Map<String,Object> product(Actor actor,UUID op,UUID request,UUID id,Map<String,Object> body){
-        return command(actor,op,request,ProductionWork.REGISTER,"PRODUCTION_PRODUCT_SAVE",id,body,()->work.saveProduct(actor,id,body));
+        return command(actor,op,request,VIEW,"PRODUCTION_PRODUCT_SAVE",id,body,()->work.saveProduct(actor,id,body));
     }
     @Transactional
     public Map<String,Object> job(Actor actor,UUID op,UUID request,UUID id,String action,Map<String,Object> body){

@@ -6,6 +6,7 @@ import { api, dateTime, profile } from "./api";
 import { systemAdministrator as readOnly } from "./roleAccess";
 import ProductionFollow from "./ProductionFollow.vue";
 import ProductionRegistry from "./ProductionRegistry.vue";
+import ProductionProductRegistry from "./ProductionProductRegistry.vue";
 import ProductionRecordBook from "./ProductionRecordBook.vue";
 import ProductionJobDesk from "./ProductionJobDesk.vue";
 import ProductionBatchForm from "./ProductionBatchForm.vue";
@@ -65,6 +66,9 @@ const route = computed(() =>
 const params=new URLSearchParams(location.hash.split("?")[1]);
 const followId=params.get("follow");
 const productsView=params.get("view")==="products";
+const editor = ref<InstanceType<typeof ProductionProductRegistry>>();
+const recordBook = ref<InstanceType<typeof ProductionRecordBook>>();
+defineExpose({ canLeave: () => editor.value?.canLeave() ?? recordBook.value?.canLeave() ?? true });
 const jobsView=!admin.value || params.get("view")==="jobs";
 const alarmDesk = computed(() => !equipmentView && !productsView && (readOnly.value || (admin.value && !jobsView && overview.value?.canManage)));
 const onlineLegacy = computed(() => detail.value?.entryMode === "LEGACY" && detail.value.dataOrigin === "ONLINE");
@@ -181,7 +185,7 @@ onMounted(() => {
   if(followId)return;
   // 配置和登记页不预取批次详情，也不轮询办理进度。
   void load(productsView || equipmentView ? undefined : params.get("batch") || undefined).then(() => {
-    if (!equipmentView && (readOnly.value && productsView || overview.value?.canSubmit || overview.value?.createWorkshops?.length || overview.value?.canManage || overview.value?.canRegister))
+    if (!equipmentView && ((readOnly.value || overview.value?.canEditProducts) && productsView || overview.value?.canSubmit || overview.value?.createWorkshops?.length || overview.value?.canManage || overview.value?.canRegister))
       void loadCatalog();
   });
   void loadEquipment();
@@ -197,11 +201,11 @@ onBeforeUnmount(() => {
 <template>
   <div class="production-work" v-if="followId"><ProductionFollow :id="followId" /></div>
   <div v-else class="production-work">
-    <div class="page-heading">
+    <div v-if="!productsView" class="page-heading">
       <div>
         <h1>生产中心</h1>
-        <p v-if="readOnly">平台 IT 仅可查看{{ equipmentView ? "设备和中控位号" : productsView ? "产品和生产路线" : "批次进度、工序记录和检验结果" }}。</p>
-        <p v-else>{{ equipmentView ? "维护生产设备和关联工序。" : productsView ? (overview?.canRegister ? "登记产品和生产路线。" : "查看产品和生产路线。") :
+        <p v-if="readOnly">平台 IT 仅可查看{{ equipmentView ? "设备和中控位号" : "批次进度、工序记录和检验结果" }}。</p>
+        <p v-else>{{ equipmentView ? "维护生产设备和关联工序。" :
           admin ? "建立生产批次，跟踪生产进度。" : "选择生产批号，查看当前进度并提交节点单据。" }}</p>
       </div>
       <a v-if="overview" class="secondary" href="#/production/dashboard"><Icon name="chart" :size="16" />经营大屏</a>
@@ -213,7 +217,7 @@ onBeforeUnmount(() => {
       </button>
     </div>
     <div v-if="!overview && loading" class="pr-card" role="status">
-      正在读取生产批次…
+      正在读取{{ productsView ? "产品工艺" : "生产批次" }}…
     </div>
     <template v-if="overview">
       <div v-if="admin && !readOnly && !(equipmentView ? overview.canManageEquipment : overview.canManage || (!productsView && overview.createWorkshops?.length))" class="pr-card" role="alert">
@@ -229,7 +233,8 @@ onBeforeUnmount(() => {
         <ProductionEquipmentDesk v-if="equipmentView" :can-edit="overview.canManageEquipment" :items="equipmentItems" :routes="overview.routes"
           :loading="equipmentLoading" :load-failed="!!equipmentError" @reload="loadEquipment" />
         <template v-else>
-        <ProductionRegistry v-if="productsView || (admin && !jobsView)" :view="productsView?'products':'batches'" :data="overview" :catalog="catalog" :equipment="equipmentItems" @saved="registrySaved"/>
+        <ProductionProductRegistry v-if="productsView" ref="editor" :data="overview" :catalog="catalog" :equipment="equipmentItems" :read-only="readOnly" @saved="registrySaved"/>
+        <ProductionRegistry v-else-if="admin && !jobsView" :data="overview" :catalog="catalog" @saved="registrySaved" @reload="loadCatalog"/>
         <div v-if="!productsView" class="pr-body" id="production-batch-area">
           <section class="pr-card pr-picker">
             <header>
@@ -298,7 +303,7 @@ onBeforeUnmount(() => {
                 重试
               </button>
             </div>
-            <ProductionRecordBook v-if="structured && detail && detail.pickingState === 'CHECKED' && (readOnly || overview.canSubmit || correctionOnly)"
+            <ProductionRecordBook v-if="structured && detail && detail.pickingState === 'CHECKED' && (readOnly || overview.canSubmit || correctionOnly)" ref="recordBook"
               :key="'book'+detail.id" :batch="detail" :correction-only="correctionOnly" @saved="load()" @busy="formBusy=$event" />
             <ProductionJobDesk v-if="detail?.productId && route && (onlineLegacy || (structured && (overview.canSubmit || readOnly)))" :key="'job'+detail.id" :batch="detail" :route="route" :catalog="catalog" :can-submit="overview.canSubmit" @saved="load()" @busy="formBusy=$event"/>
             <p class="muted" v-if="!readOnly && structured && detail?.pickingState !== 'CHECKED'">领料核对签字后，按工序顺序填写生产记录。</p>

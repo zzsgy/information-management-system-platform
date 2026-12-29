@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import type { TraceTarget } from "./productionTrace";
+import type { TrendTarget } from "./productionMonitor";
+import { processLabel } from "./productionStandards";
 import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from "vue";
 import { api, ApiError } from "./api";
 import { productionWriter, productionTime } from "./productionApi";
@@ -6,16 +9,16 @@ import ProductionTrend from "./ProductionTrend.vue";
 import ProductionBatches from "./ProductionBatches.vue";
 
 /** 大屏顶部负责切换视图，此处只展示授权内容。 */
-const props = defineProps<{ history: boolean; session?:DemoSession }>();
-const emit=defineEmits<{forward:[alert:Alert];simulate:[]}>();
+const props = defineProps<{ history: boolean; session?:DemoSession; targetRule?:string; targetAlert?:{id:string;done:boolean;corrected?:boolean} }>();
+const emit=defineEmits<{trace:[target:TraceTarget];trend:[target:TrendTarget];forward:[alert:Alert];simulate:[]}>();
 
 import { actions, type Action, type Directory, type Limits, type Detail, type Alert } from "./productionLeader";
 import type { DemoSession } from "./productionWallDemo";
 const tabs = ["待处理", "来源已更正", "已处理", "阈值规则", "历史趋势"] as const;
 type Tab = typeof tabs[number];
-const tab = ref<Tab>("待处理");
+const tab = ref<Tab>(props.targetRule ? "阈值规则" : props.targetAlert?.done ? "已处理" : props.targetAlert?.corrected ? "来源已更正" : "待处理");
 const directory = ref<Directory>(), pending = ref<Alert[]>([]), handled = ref<Alert[]>([]);
-const detail = ref<Detail>(), note = ref(""), selected = ref("");
+const detail = ref<Detail>(), note = ref(""), selected = ref(props.targetAlert?.id || "");
 const demo = defineModel<boolean>("demo", { required: true });
 /** 只改本次演示的副本。页签内切换保留操作，离开演示时随组件销毁。 */
 const demoAlerts = ref<Detail[]>(props.session?.alerts ?? []);
@@ -70,6 +73,11 @@ async function selectAlert(id: string) {
 async function loadDirectory() {
   const data: Directory = preview.value?.directory ?? await api<Directory>("/production/leader/rules", {}, false);
   if (denied.value) return;
+  if (!directory.value && props.targetRule) {
+    const wanted = data.metrics.find(m=>m.id===props.targetRule);
+    if(wanted) { route.value=wanted.routeCode; metricId.value=wanted.id; }
+    else error.value="此记录项已不在可见范围，请重新选择。";
+  }
   directory.value = data;
   if (!products.value.has(route.value)) route.value = data.metrics[0]?.routeCode || "";
   if (!metrics.value.some(m => m.id === metricId.value)) metricId.value = metrics.value[0]?.id || "";
@@ -110,7 +118,9 @@ onMounted(async () => {
     try {
       if(!props.session)preview.value = await import("./productionAlertDemo");
       await loadDirectory();
-      if(props.session)await changeTab("待处理");
+      if(props.session) {
+        if(monitor.value)await selectAlert(list.value.find(a=>a.id===selected.value)?.id || list.value[0]?.id || "");
+      }
       else await resetDemo();
     } catch {
       error.value = "模拟数据加载失败，请退出演示后重试。";
@@ -181,6 +191,7 @@ async function saveRule(enabled: boolean) {
   try {
     const input = {
       metricId: metricId.value, pointId: point.value || null, version: current.value?.version || 0, enabled,
+      standardValue: enabled ? null : current.value!.standardValue,
       severeLow: enabled ? severeLow.value : current.value?.severeLow, severeHigh: enabled ? severeHigh.value : current.value?.severeHigh,
       staleMinutes: enabled ? (stale.value === "" ? null : Number(stale.value)) : current.value?.staleMinutes,
       lowLimit: enabled ? low.value : current.value!.lowLimit, highLimit: enabled ? high.value : current.value!.highLimit,
@@ -243,7 +254,7 @@ async function handle(action: Action) {
       </div>
     </div>
     <p v-if="denied" role="alert">请核对登录状态、领导查看权限和负责的车间范围。</p>
-    <ProductionBatches v-else-if="history" :key="String(demo)" :demo="demo" :session="session" :refresh-key="historyRefresh" @denied="expire">
+    <ProductionBatches v-else-if="history" @trace="emit('trace',$event)" :key="String(demo)" :demo="demo" :session="session" :refresh-key="historyRefresh" @denied="expire">
       <button v-if="!session && !demo" class="demo-toggle" @click="emit('simulate')">查看模拟数据</button>
       <button v-if="!session" class="demo-toggle" :aria-pressed="demo" @click="demo = !demo">
         {{ demo ? "退出模拟演示" : "专项示例" }}
@@ -283,9 +294,15 @@ async function handle(action: Action) {
               <div><small>触发值 · V{{ detail.rev }}</small><strong>{{ detail.triggerValue }} {{ detail.unit }}</strong></div>
               <div><small>触发范围 · 规则 V{{ detail.ruleVersion }}</small><strong>{{ range(detail) }}</strong></div>
             </div>
+            <div v-if="!demo && detail.batchId" class="trace-links">
+              <button @click="emit('trace',{batchId:detail.batchId,batchNo:detail.batchNo,metricId:detail.metricId,readingId:detail.readingId,rev:detail.rev})">追溯触发记录</button>
+              <button @click="emit('trend',{batchId:detail.batchId,batchNo:detail.batchNo,metricId:detail.metricId})">查看批次趋势 ↗</button>
+            </div>
             <p v-if="detail.corrected" class="revision">来源已更正 · 当前 V{{ detail.currentRev }} · {{ detail.currentValue }} {{ detail.unit }}</p>
             <div :class="{ 'demo-actions': demo }">
               <dl>
+                <dt>工艺标准</dt><dd>{{processLabel(detail) || '本版未配置'}}</dd>
+                <dt v-if="detail.standardValue != null">旧管理参考值</dt><dd v-if="detail.standardValue != null">{{ detail.standardValue }} {{detail.unit}}</dd>
                 <dt>生产工序</dt><dd>{{ detail.executionSite }} · {{ detail.displayNo }} {{ detail.nodeName }}</dd>
                 <dt>来源表单</dt><dd>{{ detail.formName }}</dd>
                 <dt>设备位号</dt><dd>{{ detail.equipmentSnapshot || '无设备' }} {{ detail.pointTag }}</dd>
@@ -322,7 +339,7 @@ async function handle(action: Action) {
               <option v-for="[code, name] in products" :key="code" :value="code">{{ name }}</option>
             </select></label>
             <label>工序 / 表单 / 指标<select v-model="metricId">
-              <option v-for="m in metrics" :key="m.id" :value="m.id">{{ m.displayNo }} {{ m.nodeName }} / {{ m.formName }} / {{ m.name }} {{ m.unit }}</option>
+              <option v-for="m in metrics" :key="m.id" :value="m.id">{{ m.displayNo }} {{ m.nodeName }} / {{ m.operationName ? m.operationName + ' / ' : '' }}{{ m.formName }} / {{ m.name }} {{ m.unit }}</option>
             </select></label>
             <label v-if="tab === '阈值规则'">适用位号<select v-model="point">
               <option value="">通用规则</option><option v-for="[id, name] in points" :key="id" :value="id">{{ name }}</option>
@@ -332,8 +349,10 @@ async function handle(action: Action) {
             :preview-samples="demo ? preview?.trends[metricId] ?? [] : undefined" :preview-reading="previewReading" @denied="expire" />
           <template v-else-if="metric">
             <h3>{{ metric.name }} · {{ current ? (current.enabled ? '生效中' : '已停用') + ' · V' + current.version : '未配置' }}</h3>
-            <p class="hint">优先使用已启用的位号规则，其余按通用规则判定。等于界限视为正常。更改只影响后续新记录。</p>
-            <form v-if="directory.canManage" @submit.prevent="saveRule(true)">
+            <p class="rule-process"><b>工艺标准</b> · {{ processLabel(metric) || '本版未配置' }} <small>由产品负责人或授权人员在工艺步骤中维护</small></p>
+            <p v-if="metric.historyOnly" class="hint">该工艺版本仅有历史批次，可查阅原有规则。历史记录不触发实时预警。</p>
+            <p v-else class="hint">管理预警独立设置。超出上限或下限触发预警，等于界限视为正常。位号规则优先，更改只影响后续新记录。</p>
+            <form v-if="directory.canManage && !metric.historyOnly" @submit.prevent="saveRule(true)">
               <fieldset class="controls" :disabled="busy">
                 <label>下限 {{ metric.unit }}<input v-model.trim="low" inputmode="decimal" placeholder="可留空" /></label>
                 <label>上限 {{ metric.unit }}<input v-model.trim="high" inputmode="decimal" placeholder="可留空" /></label>
@@ -348,6 +367,7 @@ async function handle(action: Action) {
             <p v-if="!versions.length" class="hint">尚无规则版本</p>
             <article v-for="v in versions" :key="v.id" class="version">
               <strong>V{{ v.version }} · {{ v.enabled ? '启用' : '停用' }}</strong><span>{{ range(v) }}</span>
+              <span v-if="v.standardValue != null">旧管理参考值 {{ v.standardValue }} {{ v.unit }}</span>
               <span v-if="v.severeLow || v.severeHigh">严重 {{ v.severeLow ?? '—' }} / {{ v.severeHigh ?? '—' }}</span>
               <span v-if="v.staleMinutes">未更新 {{ v.staleMinutes }} 分钟</span>
               <span>{{ v.author }}</span><small>{{ productionTime(v.validFrom) }} 至 {{ v.validUntil ? productionTime(v.validUntil) : '今' }}</small>

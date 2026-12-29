@@ -3,6 +3,7 @@ package com.company.platform.production;
 import com.company.platform.*;
 import jakarta.servlet.http.HttpServletRequest;
 import java.nio.charset.StandardCharsets;
+import java.time.LocalDate;
 import java.util.*;
 import org.springframework.core.io.FileSystemResource;
 import org.springframework.http.*;
@@ -83,6 +84,23 @@ public class ProductionController {
     public Map<String,Object> leaderRecords(@RequestParam List<UUID> ids,HttpServletRequest r){
         return ok(Sql.map("items",service.leaderRecords(actor(r),ids)),r);
     }
+    /** 单批追溯要求领导及车间权限。未获领导授权返回 403，批次不存在或超出车间范围统一返回 404。 */
+    @GetMapping("/leader/batches/{id}/trace")
+    public Map<String,Object> leaderTrace(@PathVariable UUID id,HttpServletRequest r){
+        return ok(service.leaderTrace(actor(r),id),r);
+    }
+    /** 授权生产工序下各监测子项的本批代表值及前五个可比批次，历史偏离不触发预警。 */
+    @GetMapping("/leader/batches/{id}/references")
+    public Map<String,Object> leaderReferences(@PathVariable UUID id,HttpServletRequest r){
+        return ok(Sql.map("items",service.leaderReferences(actor(r),id)),r);
+    }
+    /** 按领导授权车间查询 1 至 20 个同组子项。来源可选全部、在线或历史，批数最多 30，日期为上海当地日期。 */
+    @GetMapping("/leader/trends")
+    public Map<String,Object> leaderTrends(@RequestParam List<UUID> ids,@RequestParam(defaultValue="10") int limit,
+            @RequestParam(required=false) LocalDate from,@RequestParam(required=false) LocalDate to,
+            @RequestParam(required=false) UUID batchId,@RequestParam(defaultValue="ALL") String source,HttpServletRequest r){
+        return ok(Sql.map("items",service.leaderTrends(actor(r),ids,limit,from,to,batchId,source)),r);
+    }
     @GetMapping("/leader/overview")
     public Map<String,Object> board(HttpServletRequest r){return ok(service.board(actor(r)),r);}
     @GetMapping("/leader/recipients")
@@ -127,7 +145,7 @@ public class ProductionController {
     /** 仅领导授权范围内的数值指标、已核位号和规则版本。 */
     @GetMapping("/leader/rules")
     public Map<String,Object> leaderRules(HttpServletRequest r){return ok(service.leaderRules(actor(r)),r);}
-    /** 维护岗按当前版本设定或停用规则，越权或无效界限不写入。 */
+    /** 维护岗按当前版本设定标准值、上下限或停用规则，越权、标准值越界和版本冲突均不写入。 */
     @PostMapping("/leader/rules")
     public Map<String,Object> saveRule(@RequestBody Map<String,Object> body,HttpServletRequest r){
         return ok(service.saveRule(actor(r),op(r),ApiController.requestId(r),body),r);
@@ -140,10 +158,31 @@ public class ProductionController {
     /** 生产岗位选择产品及人员。 */
     @GetMapping("/catalog")
     public Map<String,Object> catalog(HttpServletRequest r){return ok(service.catalog(actor(r)),r);}
+
+    /** 有生产查看权时按登记权和负责范围返回本人可编辑的草稿及版本。 */
+    @GetMapping("/product-drafts")
+    public Map<String,Object> productDrafts(HttpServletRequest r){
+        return ok(Sql.map("items",service.productDrafts(actor(r))),r);
+    }
+
+    /** 登记岗指定负责人后可暂存未完成工艺，负责人可续存本人任务。草稿版本冲突返回 409。 */
+    @PostMapping("/product-drafts")
+    public Map<String,Object> saveProductDraft(@RequestBody Map<String,Object> body,HttpServletRequest r){
+        return ok(service.saveProductDraft(actor(r),op(r),ApiController.requestId(r),body),r);
+    }
+
+    /** 登记岗或负责人凭草稿标识及 draftVersion 放弃编辑，不影响当前工艺。 */
+    @PostMapping("/product-drafts/{id}/discard")
+    public Map<String,Object> discardProductDraft(@PathVariable UUID id,@RequestBody Map<String,Object> body,HttpServletRequest r){
+        return ok(service.discardProductDraft(actor(r),op(r),ApiController.requestId(r),id,body),r);
+    }
+
+    /** 登记岗可直接启用，负责人须附所指派新产品草稿的标识和版本。 */
     @PostMapping("/products")
     public Map<String,Object> product(@RequestBody Map<String,Object> body,HttpServletRequest r){
         return ok(service.product(actor(r),op(r),ApiController.requestId(r),null,body),r);
     }
+    /** 登记岗或原产品负责人提交当前产品版本和在编草稿版本，版本过期返回 409。 */
     @PutMapping("/products/{id}")
     public Map<String,Object> product(@PathVariable UUID id,@RequestBody Map<String,Object> body,HttpServletRequest r){
         return ok(service.product(actor(r),op(r),ApiController.requestId(r),id,body),r);
@@ -184,7 +223,7 @@ public class ProductionController {
     /** 单批详情只返回本人或管理员获准查看的单据。 */
     @GetMapping("/batches/{id}")
     public Map<String,Object> detail(@PathVariable String id,HttpServletRequest r) {return ok(service.detail(actor(r),Inputs.uuid(id)),r);}
-    /** 按实际岗位或车间授权查阅生产记录，不返回管理预警。 */
+    /** 按本批工艺读取步骤和时长，实测及修订按实际岗位、车间或平台只读权限返回。 */
     @GetMapping("/batches/{id}/record-book")
     public Map<String,Object> book(@PathVariable UUID id,HttpServletRequest r){
         return ok(service.recordBook(actor(r),id),r);
@@ -194,12 +233,12 @@ public class ProductionController {
     public Map<String,Object> start(@PathVariable UUID id,@RequestBody Map<String,Object> body,HttpServletRequest r){
         return ok(service.execution(actor(r),op(r),ApiController.requestId(r),id,"START",body),r);
     }
-    /** 本工序有权填报的人员提交一次测量，任一项无效则整表回滚。 */
+    /** 当前工序的填报岗按步骤或原记录表提交实测，起止齐全时自动计算时长，任一项无效则整次回滚。 */
     @PostMapping("/runs/{id}/readings")
     public Map<String,Object> readings(@PathVariable UUID id,@RequestBody Map<String,Object> body,HttpServletRequest r){
         return ok(service.execution(actor(r),op(r),ApiController.requestId(r),id,"RECORD",body),r);
     }
-    /** 携带读数版本和原因修改，工序结束后仅接受所属车间的特殊更正权限。 */
+    /** 携带读数版本和原因修订实测，时间变更联动重算。锁定后须有车间更正权，时长不能直接修订。 */
     @PutMapping("/readings/{id}")
     public Map<String,Object> revise(@PathVariable UUID id,@RequestBody Map<String,Object> body,HttpServletRequest r){
         return ok(service.execution(actor(r),op(r),ApiController.requestId(r),id,"REVISE",body),r);
@@ -208,7 +247,7 @@ public class ProductionController {
     public Map<String,Object> interruption(@PathVariable UUID id,@RequestBody Map<String,Object> body,HttpServletRequest r){
         return ok(service.execution(actor(r),op(r),ApiController.requestId(r),id,"INTERRUPTION",body),r);
     }
-    /** 当前填报岗位按工序版本结束并锁定，版本过期须重新核对。 */
+    /** 当前填报岗位按工序版本结束并锁定，版本过期、缺少必填值或起止时间不完整时不能结束。 */
     @PostMapping("/runs/{id}/finish")
     public Map<String,Object> finish(@PathVariable UUID id,@RequestBody Map<String,Object> body,HttpServletRequest r){
         return ok(service.execution(actor(r),op(r),ApiController.requestId(r),id,"FINISH",body),r);
