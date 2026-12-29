@@ -237,6 +237,29 @@ test("首页社区与技术文库双栏展示，排行可进入文章点赞", as
   expect(mobileRight.x + mobileRight.width).toBeLessThanOrEqual(391);
 });
 
+test("技术文库共用公告工具栏，贴纸与段落格式随工作稿恢复",async ({page})=>{
+  await signIn(page);
+  await page.goto("/#/technical-library?mode=write");
+  const editor=page.getByRole("textbox",{name:"正文",exact:true});
+  await page.getByLabel("文章标题").fill("设备点检说明");
+  await editor.fill("检查项目");
+  await editor.press("Control+a");
+  const toolbar=page.getByRole("toolbar",{name:"正文格式"});
+  await toolbar.getByLabel("字号",{exact:true}).selectOption("16pt");
+  await toolbar.getByLabel("首行缩进").selectOption("2em");
+  await editor.press("Control+End");
+  await toolbar.getByRole("button",{name:/表情/}).click();
+  await page.getByRole("button",{name:"社区贴纸"}).click();
+  await page.getByRole("button",{name:"插入贴纸收到啦"}).click();
+  await page.getByRole("button",{name:"保存草稿"}).click();
+  await expect(page).toHaveURL(/mode=edit&edit=/);
+  await page.reload();
+  await page.getByRole("button",{name:"预览",exact:true}).click();
+  const preview=page.locator(".hub-preview");
+  await expect(preview.locator(".community-sticker")).toBeVisible();
+  await expect(preview.locator(".ql-editor > p")).toHaveCSS("text-indent","34px");
+});
+
 test("技术文库导入本地配图，保存到私稿后刷新仍可阅读", async ({page}) => {
   await signIn(page);
   await page.getByRole("navigation",{name:"我的应用"}).getByRole("link",{name:"技术文库",exact:true}).click();
@@ -254,7 +277,7 @@ test("技术文库导入本地配图，保存到私稿后刷新仍可阅读", as
   await expect(page.getByRole("status").filter({hasText:"草稿已保存"})).toBeVisible();
   await expect(page).toHaveURL(/mode=edit&edit=/);
   await page.reload();
-  await page.getByRole("button",{name:"预览排版"}).click();
+  await page.getByRole("button",{name:"预览",exact:true}).click();
   await expect.poll(()=>preview.locator("img").evaluate(img=>(img as HTMLImageElement).naturalWidth)).toBe(1);
 });
 

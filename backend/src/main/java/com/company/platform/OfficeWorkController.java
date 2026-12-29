@@ -27,7 +27,7 @@ public class OfficeWorkController {
         return ApiController.envelope("OK","查询成功",data,ApiController.requestId(request));
     }
 
-    /** 仅导出当前车辆账号可见的单据。传 id 下载单张表单，或传 from、to 导出计划出发区间。
+    /** 仅导出当前车辆账号可见的单据。传 id 下载单张 A4 PDF 表单，或传 from、to 导出计划出发区间。
      * 参数冲突、日期不完整返回 400，无权限返回 403，不可见的单号返回 404。 */
     @GetMapping("/trip-export")
     @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
@@ -40,9 +40,17 @@ public class OfficeWorkController {
         var to=OfficeExpenses.day(params.get("to"));
         if(id!=null ? params.size()!=1 : from==null || to==null || from.isAfter(to))
             throw ApiFault.invalid("请指定单据，或选择完整有效的计划出发日期范围");
-        byte[] data=VehicleWorkbook.build(id!=null,output->lists.exportTrips(viewer,id,from,to,output));
+        if(id!=null) {
+            // 与批量导出使用同一只读快照和字段裁剪。PDF 不再回查任何人员、价格或行程。
+            var rows=new ArrayList<Map<String,Object>>(1);
+            lists.exportTrips(viewer,id,null,null,rows::add);
+            return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .header(HttpHeaders.CONTENT_DISPOSITION,"attachment; filename=\"vehicle-form.pdf\"")
+                .contentType(MediaType.APPLICATION_PDF).body(VehiclePdf.build(rows.getFirst()));
+        }
+        byte[] data=VehicleWorkbook.build(output->lists.exportTrips(viewer,null,from,to,output));
         return ResponseEntity.ok().cacheControl(CacheControl.noStore())
-            .header(HttpHeaders.CONTENT_DISPOSITION,"attachment; filename=\""+(id==null?"vehicle-trips":"vehicle-form")+".xlsx\"")
+            .header(HttpHeaders.CONTENT_DISPOSITION,"attachment; filename=\"vehicle-trips.xlsx\"")
             .contentType(MediaType.parseMediaType("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"))
             .body(data);
     }

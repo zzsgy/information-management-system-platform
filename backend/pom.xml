@@ -55,6 +55,11 @@
       <resource><directory>../docs/deployment-backup-restore</directory><targetPath>deployment-agent</targetPath><includes><include>maintenance.template.json</include></includes></resource>
       <resource><directory>${ims.web.directory}</directory><targetPath>static</targetPath></resource>
     </resources>
+    <!-- 单独验证 Java 时也使用与平台发行包相同的开源中文字库。 -->
+    <testResources>
+      <testResource><directory>src/test/resources</directory></testResource>
+      <testResource><directory>../web/public/fonts/noto-sans-sc</directory><targetPath>static/fonts/noto-sans-sc</targetPath><includes><include>NotoSansSC.ttf</include></includes></testResource>
+    </testResources>
     <plugins><plugin><groupId>org.springframework.boot</groupId><artifactId>spring-boot-maven-plugin</artifactId><configuration><mainClass>${ims.main.class}</mainClass></configuration></plugin></plugins>
   </build>
   <profiles>

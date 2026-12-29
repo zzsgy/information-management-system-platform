@@ -92,6 +92,8 @@ export interface CarChoice {
 /** 用车单的申请、调度与实际行驶数据；金额用元，里程用公里。 */
 export interface Trip {
   id: string;
+  /** 调度后生成，沿用历史单号，撤销派车也保留。 */
+  dispatchNo?: string;
   version: number;
   applicant: string;
   rider: string;

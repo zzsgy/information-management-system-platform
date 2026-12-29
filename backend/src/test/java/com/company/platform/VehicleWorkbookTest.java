@@ -20,7 +20,7 @@ class VehicleWorkbookTest {
 
     /** 批量行数超过流式写入窗口，未授权的费用留空，与实际零元分开。 */
     @Test void batchRetainsRowsTypesAndBlankAmounts() throws IOException {
-        byte[] data=VehicleWorkbook.build(false,write->{
+        byte[] data=VehicleWorkbook.build(write->{
             for(int i=0;i<315;i++) {
                 var t=new HashMap<>(trip());
                 if(i==1) t.put("costs",List.of());
@@ -44,28 +44,38 @@ class VehicleWorkbookTest {
         }
     }
 
-    /** 短表单单页打印，费用行较多时不强制缩小至一页。 */
+    /** 重新解析 PDF，确认中文字形、纸张、时区、权限与跨页费用合计。 */
     @Test void formRespectsAccessAndPaperSize() throws IOException {
         for(boolean detailed:List.of(false,true)) {
             var t=new HashMap<>(trip());
-            if(detailed) t.put("costs",Collections.nCopies(50,Sql.map("item","加油","amount",BigDecimal.TEN)));
-            byte[] data=VehicleWorkbook.build(true,write->write.accept(t));
-            try(var book=new XSSFWorkbook(new ByteArrayInputStream(data))) {
-                var sheet=book.getSheetAt(0);
-                assertEquals("车辆使用单",sheet.getRow(0).getCell(0).getStringCellValue());
-                assertEquals(PrintSetup.A4_PAPERSIZE,sheet.getPrintSetup().getPaperSize());
-                assertEquals(1,sheet.getPrintSetup().getFitWidth());
-                assertEquals(detailed?0:1,sheet.getPrintSetup().getFitHeight());
-                var labels=new HashSet<String>();
-                sheet.forEach(row->labels.add(Objects.toString(row.getCell(0),"")));
-                assertEquals(detailed,labels.contains("费用明细"));
-                assertEquals(detailed,labels.contains("停放位置"));
+            t.put("dispatchNo","BLK27-甘A12345-20270101-001");
+            t.put("parking", "测试停车位");
+            t.put("events",List.of(Sql.map("action","dispatch","name","经办人","createdAt","2026-12-31T15:30:00Z")));
+            if(detailed) {
+                t.put("purpose","设备验收\n".repeat(75));
+                t.put("costs",Collections.nCopies(50,Sql.map("item","加油","amount",BigDecimal.TEN,"department","不应出现的费用部门")));
             }
+            try(var doc=org.apache.pdfbox.Loader.loadPDF(VehiclePdf.build(t))) {
+                var text=new org.apache.pdfbox.text.PDFTextStripper().getText(doc);
+                assertEquals(595,Math.round(doc.getPage(0).getMediaBox().getWidth()));
+                assertEquals(detailed,doc.getNumberOfPages()>1);
+                assertTrue(text.contains("百林科（兰州）派车单"));
+                assertTrue(text.contains(t.get("dispatchNo").toString()));
+                assertTrue(text.contains("2027-01-01 00:00:00"));
+                assertTrue(text.contains("安排派车"));
+                assertFalse(text.contains("不应出现的费用部门"));
+                assertEquals(detailed,text.contains("费用明细"));
+                assertEquals(detailed,text.contains("500.00"));
+                assertEquals(detailed,text.contains("测试停车位"));
+            }
+        }
+        try(var doc=org.apache.pdfbox.Loader.loadPDF(VehiclePdf.build(trip()))) {
+            assertTrue(new org.apache.pdfbox.text.PDFTextStripper().getText(doc).contains("待派车"));
         }
     }
 
     /** 空时间范围返回可读错误，避免生成无效文件。 */
     @Test void noTrips() {
-        assertThrows(ApiFault.class,()->VehicleWorkbook.build(false,write->{}));
+        assertThrows(ApiFault.class,()->VehicleWorkbook.build(write->{}));
     }
 }

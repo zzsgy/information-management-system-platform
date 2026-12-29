@@ -526,7 +526,7 @@
 | 方法 | 完整路径 | 输入 | 输出 | 实现和说明 |
 | --- | --- | --- | --- | --- |
 | GET | `/api/v1/office/{section:vehicles\|trips\|members\|development\|events\|briefs}` | 查询参数表 | JSON | [list](../../backend/src/main/java/com/company/platform/OfficeWorkController.java#L24) 本项使用或管理权可查。仅支持页码、关键字与单项筛选，非法参数返回 400。 |
-| GET | `/api/v1/office/trip-export` | 查询 id, from, to | 二进制 | [export](../../backend/src/main/java/com/company/platform/OfficeWorkController.java#L32) 仅导出当前车辆账号可见的单据。传 id 下载单张表单，或传 from、to 导出计划出发区间。 参数冲突、日期不完整返回 400，无权限返回 403，不可见的单号返回 404。 |
+| GET | `/api/v1/office/trip-export` | 查询 id, from, to | 二进制 | [export](../../backend/src/main/java/com/company/platform/OfficeWorkController.java#L32) 仅导出当前车辆账号可见的单据。传 id 下载单张 A4 PDF 表单，或传 from、to 导出计划出发区间的 Excel 明细。 参数冲突、日期不完整返回 400，无权限返回 403，不可见的单号返回 404。 |
 | PUT | `/api/v1/office/{section:vehicles\|trips\|development\|events\|briefs}/{id}` | JSON | JSON | [save](../../backend/src/main/java/com/company/platform/OfficeWorkController.java#L51) UUID 标识单据。行程按当前节点验权，车辆主管仅能单独维护保险和保养，其他业务除签到外要求本项管理权。越权 403、不可见 404、版本或状态冲突 409。 |
 | PUT | `/api/v1/office/{section:vehicles\|trips\|development\|events\|briefs}/{id}/{action}` | JSON | JSON | [save](../../backend/src/main/java/com/company/platform/OfficeWorkController.java#L51) UUID 标识单据。行程按当前节点验权，车辆主管仅能单独维护保险和保养，其他业务除签到外要求本项管理权。越权 403、不可见 404、版本或状态冲突 409。 |
 

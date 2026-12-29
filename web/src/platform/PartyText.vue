@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { onMounted, ref } from "vue";
+import { onMounted, onBeforeUnmount, ref } from "vue";
 import Quill, { Delta, Parchment, type Range } from "quill";
 import { FontClass } from "quill/formats/font";
 import { SizeStyle } from "quill/formats/size";
 import "quill/dist/quill.core.css";
 import { partyFile } from "./office";
+import { ArticleSymbol, withArticleSymbols } from "./articleSymbols";
 
 import {
   chineseSizes,
@@ -24,6 +25,8 @@ const props = defineProps<{
   readonly?: boolean;
   /** 公告沿用既有图片数量和正文限制，取消编辑区 Tab 快捷键。 */
   notice?: boolean;
+  /** 技术文库使用相同排版工具，保留自己的图片、字数和表情规则。 */
+  article?: boolean;
   /** 从旧版公告导入，仅接收本站 Markdown 或旧富文本渲染器的安全结果。 */
   initialMarkup?: string;
   /** 旧公告转换前的已授权图片数，原图按编号匹配。 */
@@ -31,8 +34,9 @@ const props = defineProps<{
   disabled?: boolean;
 }>();
 const emit = defineEmits<{ change: []; preparing: [busy: boolean] }>();
-const pictureLimit = props.notice ? 3 : 6;
-const textLimit = props.notice ? 10000 : 20000;
+const pictureLimit = props.article ? 100 : props.notice ? 3 : 6;
+const textLimit = props.article ? 500000 : props.notice ? 10000 : 20000;
+if (props.article) Quill.register(ArticleSymbol, true);
 /** 仅控制公告输入时的自动编号。手工插入的编号列表仍可通过工具栏增减层级。 */
 const autoNumbering = ref(true);
 const host = ref<HTMLElement>(),
@@ -111,6 +115,7 @@ onMounted(() => {
       "blockquote",
       "script",
       "image",
+      ...(props.article ? ["articleSymbol"] : []),
       ...(props.notice ? ["link", ...paragraphTools.map((t) => t.key)] : []),
     ],
     modules: {
@@ -124,7 +129,10 @@ onMounted(() => {
   const start = props.initialMarkup
     ? editor.clipboard.convert({ html: props.initialMarkup })
     : initial();
-  editor.setContents(start, "silent");
+  editor.setContents(
+    props.article ? withArticleSymbols(start) : start,
+    "silent",
+  );
   editor.history.clear();
   if (props.readonly) return;
   editor.root.setAttribute("role", "textbox");
@@ -139,6 +147,9 @@ onMounted(() => {
     emit("change");
   });
   sync();
+});
+onBeforeUnmount(() => {
+  if (props.article && editor) editor.scroll.detach();
 });
 /** 工具栏焦点切换后恢复原选区，确保字号、颜色、对齐作用于当前段落或文字。 */
 function format(name: string, value: unknown) {
@@ -305,6 +316,9 @@ function read() {
     if (typeof op.insert === "string") {
       content += op.insert;
       index += op.insert.length;
+    } else if (props.article && typeof op.insert?.articleSymbol === "string") {
+      content += op.insert.articleSymbol;
+      index += op.insert.articleSymbol.length;
     } else {
       const src = op.insert?.image;
       const page =
@@ -330,7 +344,18 @@ function read() {
   }
   return { content: content.slice(0, -1), images, formats };
 }
-defineExpose({ read });
+/** 弹出表情面板会移动焦点，选择后在原选区替换，插入的符号可整体删除。 */
+function insertSymbol(value: string) {
+  if (!props.article || props.readonly || pending.value || props.disabled)
+    return;
+  const { index, length } = caret;
+  editor.updateContents(
+    new Delta().retain(index).delete(length).insert({ articleSymbol: value }),
+    "user",
+  );
+  editor.setSelection(index + 1, 0, "user");
+}
+defineExpose({ read, insert, insertSymbol });
 </script>
 <template>
   <div
@@ -469,14 +494,17 @@ defineExpose({ read });
         <span aria-hidden="true">{{ autoNumbering ? "✓" : "" }}</span
         >自动编号
       </button>
-      <label class="insert-image" :aria-disabled="pending"
-        >＋ 插入图片<input
-          :disabled="pending"
-          type="file"
-          accept="image/png,image/jpeg"
-          multiple
-          @change="choose"
-      /></label>
+      <div class="insert-tools">
+        <label class="insert-image" :aria-disabled="pending"
+          >＋ 插入图片<input
+            :disabled="pending"
+            type="file"
+            accept="image/png,image/jpeg"
+            multiple
+            @change="choose"
+        /></label>
+        <slot name="extras" />
+      </div>
       <div v-if="notice" class="tool-divider" />
       <div class="group">
         <button
@@ -591,6 +619,7 @@ defineExpose({ read });
         </div>
       </div>
     </div>
+    <slot v-if="!readonly" name="accessory" />
     <div
       class="party-canvas"
       @keydown.capture="numberKey"
@@ -709,7 +738,12 @@ defineExpose({ read });
   height: 3px;
   background: var(--ink);
 }
-.party-text:not(.notice-text) .insert-image {
+.insert-tools {
+  display: flex;
+  gap: 5px;
+  align-items: center;
+}
+.party-text:not(.notice-text) .insert-tools {
   order: 1;
 }
 .rich-tools .insert-image {
@@ -838,7 +872,7 @@ defineExpose({ read });
   background: var(--line);
 }
 .notice-text .rich-tools {
-  gap: 8px;
+  gap: 8px 5px;
   padding: 10px 14px;
   container-type: inline-size;
 }
@@ -871,7 +905,7 @@ defineExpose({ read });
 .notice-text .rich-tools .paragraph-settings {
   display: flex;
   flex-wrap: wrap;
-  flex: 1 1 530px;
+  flex: 1 1 514px;
   justify-content: space-between;
   gap: 6px 10px;
   padding-left: 10px;
@@ -936,19 +970,48 @@ defineExpose({ read });
 .notice-text .party-canvas :deep(.ql-editor > p) {
   margin-block: 0 0.55em;
 }
-@container (max-width: 882px) {
+/* 在文库目录旁收拢工具间距，让插图和表情仍可并排，第二行保留全部段落设置。 */
+@container (min-width: 836px) and (max-width: 965px) {
+  .notice-text .rich-tools .group :is(button, label) {
+    min-width: 24px;
+    padding-inline: 4px;
+  }
+  .notice-text .rich-tools .group {
+    gap: 2px;
+  }
+  .notice-text .group select[aria-label="字体"] {
+    width: 124px;
+  }
+  .notice-text .group select[aria-label="字号"] {
+    width: 101px;
+  }
+  .notice-text .rich-tools .auto-number,
+  .notice-text .rich-tools .insert-image {
+    padding-inline: 5px;
+  }
+  .notice-text .rich-tools .paragraph-settings {
+    flex-basis: 510px;
+    gap: 5px;
+  }
+}
+@container (max-width: 835px) {
   .notice-text .rich-tools .paragraph-settings {
     flex-basis: 100%;
     padding-left: 0;
     border-left: none;
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 140px), 1fr));
+    grid-template-columns: repeat(
+      auto-fit,
+      minmax(min(100%, 150px), max-content)
+    );
+    justify-content: start;
+    gap: 8px 16px;
   }
   .notice-text .paragraph-control {
     justify-content: space-between;
   }
 }
-@container (max-width: 540px) {
+@container (max-width: 652px) {
   .notice-text .rich-tools .group + .group {
     border: 0;
     padding: 0;
@@ -967,6 +1030,7 @@ defineExpose({ read });
   }
   .notice-text .rich-tools .paragraph-settings {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px 10px;
   }
   .notice-text .rich-tools .paragraph-settings select {
     min-width: 0;
@@ -978,6 +1042,14 @@ defineExpose({ read });
   }
   .notice-text .rich-tools .group {
     gap: 1px;
+  }
+  .notice-text .rich-tools .group :is(button, label) {
+    min-width: 26px;
+    padding-inline: 3px;
+  }
+  .notice-text .rich-tools .auto-number,
+  .notice-text .rich-tools .insert-image {
+    padding-inline: 4px;
   }
 }
 @media (max-width: 680px) {

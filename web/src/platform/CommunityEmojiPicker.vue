@@ -12,7 +12,8 @@ import { emojiFavorites as favorites, favoriteImages, favoriteImageSource, favor
 
 /** 两种编辑器共用选择器，目标文本框原生的选区及 maxlength 决定插入位置和字数上限。 */
 const props = defineProps<{ editor?: HTMLTextAreaElement; trigger?: HTMLButtonElement }>();
-const emit = defineEmits<{ close: []; image: [id: string] }>();
+/** 普通评论沿用原生文本框，富文本编辑器自行维护选区和格式。 */
+const emit = defineEmits<{ close: []; image: [id: string]; symbol: [value: string] }>();
 const view = ref<'all' | 'stickers' | 'favorites'>('all'), managing = ref(false);
 /** 单次打开面板记住所选图包，收藏页仍展示本账号在所有图包中的收藏。 */
 const themes = [{ id: 'linker', name: '灵狮' }, { id: 'sprouts', name: '萌芽' }] as const;
@@ -89,7 +90,8 @@ function choose(symbol: string) {
   error.value = '';
   if (managing.value) { void toggleFavorite(symbol); return; }
   const field = props.editor;
-  if (!field || field.matches(':disabled')) return;
+  if (!field) { emit('symbol', symbol); emit('close'); return; }
+  if (field.matches(':disabled')) return;
   if (field.value.length - field.selectionEnd + field.selectionStart + symbol.length > field.maxLength) {
     error.value = '字数已达上限，请缩短正文后再插入表情。'; return;
   }

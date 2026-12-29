@@ -1,4 +1,6 @@
 import { defineComponent, h, type PropType, type VNodeChild } from 'vue';
+import DocumentText from './PartyText.vue';
+import { decodeNotice } from './announcementFormat';
 import CommunityAnimatedEmoji from './CommunityAnimatedEmoji.vue';
 import CommunitySticker from './CommunitySticker.vue';
 import { splitStickerText } from './communityStickers';
@@ -33,9 +35,14 @@ export const CommunityBlogBody = defineComponent({
   },
   setup(props) {
     return () => {
+      // 文库读者、审核人和作者分别提供自己的受控路径，只在该文档下按图片编号取图。
+      const keys=Array.from(props.value.matchAll(/inline-image\/([0-9a-f-]{36})/g), m=>m[1]);
+      const layout=decodeNotice(props.value,keys,100);
+      const media=(id:string)=>props.images?.find(item=>item.id===id)?.dataUrl ?? props.imageBase+'/'+id;
+      if(layout) return h(DocumentText,{key:props.value, class:"blog-body",notice:true,article:true,readonly:true,
+        content:layout.content, formats:layout.formats, offsets:layout.offsets,media:(page:number)=>media(layout.keys[page-1])});
       const template = document.createElement('template');
-      template.innerHTML = renderMarkdownWithImages(props.value, id =>
-        props.images?.find(item => item.id === id)?.dataUrl ?? props.imageBase + '/' + id, false, undefined, true);
+      template.innerHTML = renderMarkdownWithImages(props.value, media, false, undefined, true);
       return h('div', {class: 'markdown-with-images blog-body'}, Array.from(template.content.childNodes, node => contentNode(node)));
     };
   },

@@ -153,7 +153,7 @@ export function sourceWithPictures(
   let content = "",
     last = 0;
   for (const match of source.matchAll(
-    /!\[[^\]\n]*\]\((?:inline|feedback)-image\/([0-9a-f-]{36})\)/g,
+    /!\[(?:\\.|[^\]\\\n])*\]\((?:inline|feedback)-image\/([0-9a-f-]{36})(?: "size:\d+x\d+")?\)/g,
   )) {
     if (!permitted.includes(match[1])) continue;
     content += source.slice(last, match.index);
@@ -176,24 +176,37 @@ export function encodeNotice(doc: NoticeDocument, markdownSource = false) {
   source += doc.content.slice(last);
   if (markdownSource && !doc.formats.length) return source;
   const ranges = doc.formats.map(({ from, to, styles }) => [from, to, styles]);
-  const meta = JSON.stringify([doc.offsets, ranges]).replaceAll("'", "\\u0027");
-  return source + marker + meta + "'";
+  // 文库会清理首尾空白。行首有空格或空行时加零宽保护，解码时再移除，避免排版偏移。
+  const protect = /^\s/u.test(source);
+  const meta = JSON.stringify([doc.offsets, ranges, protect]).replaceAll(
+    "'",
+    "\\u0027",
+  );
+  return (protect ? "\u200b" : "") + source + marker + meta + "'";
 }
 
 /** 仅解读本平台生成且范围完整的排版信息。旧文及不完整标记沿用原 Markdown 安全渲染。 */
 export function decodeNotice(
   body: string,
   permitted: readonly string[] = [],
+  imageLimit = 3,
 ): NoticeDocument | undefined {
   const pos = body.lastIndexOf(marker);
   if (pos < 0 || !body.endsWith("'")) return;
   try {
-    const [offsets, ranges] = JSON.parse(body.slice(pos + marker.length, -1));
-    if (!Array.isArray(offsets) || offsets.length > 3 || !Array.isArray(ranges))
+    const [offsets, ranges, protect] = JSON.parse(
+      body.slice(pos + marker.length, -1),
+    );
+    if (
+      !Array.isArray(offsets) ||
+      offsets.length > imageLimit ||
+      !Array.isArray(ranges)
+    )
       return;
     const keys: string[] = [],
       formats: FormatRun[] = [];
-    const source = body.slice(0, pos);
+    if (protect && !body.startsWith("\u200b")) return;
+    const source = body.slice(protect ? 1 : 0, pos);
     let content = "",
       last = 0;
     for (const offset of offsets) {

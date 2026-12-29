@@ -12,7 +12,7 @@ const emit = defineEmits<{ close: [] }>();
 const today = localMinute().slice(0, 10);
 const from = ref(today.slice(0, 8) + "01"),
   to = ref(today);
-/** 下载经服务端重新核权的工作簿。失败时保留筛选日期。 */
+/** 下载经服务端重新核权的单份 PDF 或批量工作簿。失败时保留筛选日期。 */
 async function download() {
   const query = props.row
     ? new URLSearchParams({ id: props.row.id })
@@ -24,18 +24,16 @@ async function download() {
   });
   if (
     !response.ok ||
-    !response.headers.get("content-type")?.includes("spreadsheetml")
+    !response.headers
+      .get("content-type")
+      ?.includes(props.row ? "application/pdf" : "spreadsheetml")
   )
     throw await responseError(response, "导出未完成，请重试");
   const a = document.createElement("a");
   a.href = URL.createObjectURL(await response.blob());
-  a.download =
-    (props.row
-      ? "用车单-" +
-        (props.row.plate || "未派车") +
-        "-" +
-        props.row.id.slice(0, 8)
-      : "用车记录-" + from.value + "至" + to.value) + ".xlsx";
+  a.download = props.row
+    ? "百林科（兰州）派车单-" + (props.row.dispatchNo || "待派车") + ".pdf"
+    : "用车记录-" + from.value + "至" + to.value + ".xlsx";
   a.click();
   window.setTimeout(() => URL.revokeObjectURL(a.href), 30000);
 }
@@ -43,14 +41,14 @@ async function download() {
 <template>
   <OfficeDialog
     :title="row ? '导出用车单' : '批量导出用车记录'"
-    action="导出 Excel"
+    :action="row ? '导出 PDF' : '导出 Excel'"
     :save="download"
     @saved="emit('close')"
     @close="emit('close')"
   >
     <div v-if="row" class="office-note">
-      {{ row.rider || row.applicant }} · {{ row.destination
-      }}<br />导出可打印的用车单，包含有权查看的行程信息、费用及办理记录。
+      {{ row.rider || row.applicant }} · {{ row.destination }}<br />导出 A4
+      派车单（PDF），包含有权查看的行程信息、费用及办理记录。
     </div>
     <template v-else>
       <div class="flow-dialog-fields">

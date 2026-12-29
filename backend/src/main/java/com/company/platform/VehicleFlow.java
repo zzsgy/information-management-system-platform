@@ -140,7 +140,7 @@ public class VehicleFlow {
     /** 同车锁内检查计划时段、座位和逾期占用，相邻行程可首尾相接。 */
     private void dispatch(UUID id,Map<String,Object> row,Map<String,Object> body,UUID user) {
         var driver=driver(body);
-        var car=db.one("SELECT id,state,seats FROM portal.office_vehicle WHERE plate=? FOR UPDATE",plate(body));
+        var car=db.one("SELECT id,state,seats,plate FROM portal.office_vehicle WHERE plate=? FOR UPDATE",plate(body));
         if(car==null || !"ACTIVE".equals(car.get("state"))) throw ApiFault.conflict("请选择可调度的台账车辆");
         if((int)car.get("seats")<=(int)row.get("passengers")) throw ApiFault.conflict("车辆座位不足，请预留驾驶员座位");
         var start=instant(row,"starts_at");
@@ -151,10 +151,14 @@ public class VehicleFlow {
             AND (ends_at<=now() OR (least(starts_at,departed_at)<? AND ends_at>?))
             """,car.get("id"),end,start)>0) throw ApiFault.conflict("该车在申请时段已有安排，请更换车辆");
         if(body.containsKey("initialKm")) init(car.get("id"),body,user);
+        // 已锁住本车记录，按计划出发的北京时间取当天的下一号。撤销保留编号，事务回滚则不占号。
+        String prefix="BLK27-"+car.get("plate")+"-"+start.atZoneSameInstant(ZoneId.of("Asia/Shanghai"))
+            .toLocalDate().format(java.time.format.DateTimeFormatter.BASIC_ISO_DATE);
+        long serial=db.count("SELECT coalesce(max(dispatch_serial),0)+1 FROM portal.office_trip WHERE dispatch_prefix=?",prefix);
         db.update("""
-            UPDATE portal.office_trip SET state='DISPATCHED',vehicle_id=?,driver_id=?,driver=?,dispatched_by=?,
+            UPDATE portal.office_trip SET dispatch_prefix=?,dispatch_serial=?,state='DISPATCHED',vehicle_id=?,driver_id=?,driver=?,dispatched_by=?,
                 destination=?,purpose=?,dispatch_note=? WHERE id=?
-            """,car.get("id"),driver.get("user_id"),driver.get("name"),user,Inputs.text(body,"destination",120),
+            """,prefix,serial,car.get("id"),driver.get("user_id"),driver.get("name"),user,Inputs.text(body,"destination",120),
             Inputs.text(body,"purpose",500),note(body,"dispatchNote"),id);
         notices.copy(id,"SENT","车辆已派出",false);
         inform(id,"PLANNED","用车已安排");

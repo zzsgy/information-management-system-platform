@@ -76,6 +76,20 @@ describe("公告正文与段落排版", () => {
     doc.formats = [{ from: 0, to: 1, styles: { bold: true } }];
     expect(decodeNotice(encodeNotice(doc, true), [picture])).toEqual(doc);
   });
+  it("文库前导空白不受保存去空格影响，配图数与公告独立", () => {
+    const doc = {
+      ...source,
+      content: "  标题\n正文",
+      offsets: [0, 2, 3, 4],
+      keys: Array(4).fill(picture),
+      formats: [{ from: 3, to: 4, styles: { bold: true } }],
+    };
+    const body = encodeNotice(doc).trim();
+    expect(decodeNotice(body, [picture])).toBeUndefined();
+    expect(decodeNotice(body, [picture], 100)).toEqual(doc);
+    const plain = { ...doc, offsets: [], keys: [] };
+    expect(decodeNotice(encodeNotice(plain).trim(), [], 100)).toEqual(plain);
+  });
   it("拒绝非法区间、无效段落值、任意 CSS 或脚本链接", () => {
     const body = encodeNotice(source);
     for (const v of [

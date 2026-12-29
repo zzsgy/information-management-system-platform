@@ -996,10 +996,14 @@ async function main() {
   );
   await shot(m, "dispatch");
   await button(win, "取消").click();
-  for (const tab of ["待我办理", "车辆台账", "出行记录"]) {
+  await expect(button(m, "出行记录")).toHaveCount(0);
+  await expect(m.getByRole("heading", { name: "出行记录" })).toBeVisible();
+  for (const tab of ["待我办理", "车辆台账"]) {
     await button(m, tab).click();
     await expect(m.locator(".fleet")).toHaveCount(0);
   }
+  await button(m, "用车调度").click();
+  await m.locator(".office-tools select").selectOption("TRAVEL");
   await filter(m);
   await expect(m.locator(".travel-log")).toContainText("31.4 公里");
   await button(m, "登记费用").click();
@@ -1009,11 +1013,26 @@ async function main() {
   await button(win, "保存记录").click();
   await expect(win).toHaveCount(0);
   // 列表展示合计，展开后才能看到逐笔费用。
-  await m.locator(".trip-record summary").click();
+  await m.locator(".trip-record .plate").click();
+  await expect(m.locator(".trip-record .plate")).toHaveAttribute(
+    "aria-expanded",
+    "true",
+  );
+  const number = log.items[0].dispatchNo;
+  assert.match(number, /^BLK27-.+-\d{8}-\d{3,}$/);
+  await expect(m.locator(".detail-body")).toContainText(number);
   await expect(
     m.locator(".trip-record .charge").filter({ hasText: "停车" + suffix }),
   ).toContainText("停车费");
+  await m.locator(".detail-body").scrollIntoViewIfNeeded();
   await shot(m, "trip-detail");
+  await m.setViewportSize({ width: 390, height: 855 });
+  await m.locator(".travel-log").scrollIntoViewIfNeeded();
+  assert.ok(
+    await m.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+  );
+  await shot(m, "trip-phone");
+  await m.setViewportSize({ width: 1470, height: 940 });
   // 单据与按日期下载都经原账号重新鉴权。列表只命中一条时批量结果仍应覆盖其他页。
   const report = "/office/trip-export?";
   const startDay = new Date(Date.parse(schedule.startsAt) + 8 * 3600000)
@@ -1044,16 +1063,23 @@ async function main() {
   );
   assert.equal(sample.status(), 200);
   assert.match(sample.headers()["cache-control"], /no-store/);
-  if (out) fs.writeFileSync(path.join(out, "rider.xlsx"), await sample.body());
+  assert.equal(sample.headers()["content-type"], "application/pdf");
+  assert.equal((await sample.body()).subarray(0, 5).toString(), "%PDF-");
+  if (out) fs.writeFileSync(path.join(out, "rider.pdf"), await sample.body());
   for (const [name, file] of [
-    ["导出表单", "trip.xlsx"],
+    ["导出表单", "trip.pdf"],
     ["批量导出", "trips.xlsx"],
   ]) {
     await button(m, name).click();
     const download = m.waitForEvent("download");
-    await button(win, "导出 Excel").click();
+    await button(win, name === "导出表单" ? "导出 PDF" : "导出 Excel").click();
     const workbook = await download;
-    assert.match(workbook.suggestedFilename(), /\.xlsx$/);
+    if (name === "导出表单")
+      assert.equal(
+        workbook.suggestedFilename(),
+        "百林科（兰州）派车单-" + number + ".pdf",
+      );
+    else assert.match(workbook.suggestedFilename(), /\.xlsx$/);
     if (out) await workbook.saveAs(path.join(out, file));
     await expect(win).toHaveCount(0);
   }
@@ -1183,7 +1209,34 @@ async function main() {
     differences: [billed.costs[0].id, "parking"],
   });
   assert.equal((await lateNotices(manager)).length, 1);
-  console.log("超时标红、去重抄送和批量随车费用通过");
+  // 在未来同一天先撤销、再派同一车辆，单号不变且旧号永不复用。
+  const planned = period(2880, 2940);
+  const day = new Date(Date.parse(planned.startsAt) + 8 * 3600000)
+    .toISOString()
+    .slice(0, 10)
+    .replaceAll("-", "");
+  for (const serial of ["001", "002"]) {
+    const id = randomUUID();
+    const path = "/office/trips/" + id;
+    await request(am, path + "/direct", {
+      ...schedule,
+      ...planned,
+      passengers: 1,
+      plate,
+      driverId: driver.id,
+    });
+    const currentNumber = async () =>
+      (await request(manager, "/office/trips?keyword=" + id)).items[0]
+        .dispatchNo;
+    const expected = "BLK27-" + plate + "-" + day + "-" + serial;
+    assert.equal(await currentNumber(), expected);
+    await request(manager, path + "/void", {
+      version: 1,
+      reason: "验证撤销留号",
+    });
+    assert.equal(await currentNumber(), expected);
+  }
+  console.log("超时标红、去重抄送、批量随车费用和撤销后同日流水号通过");
   // 两张表的显示偏好相互独立，刷新后隐藏列仍可参与筛选。
   await expect(m.locator(".ledger th").first()).toHaveText("发生日期");
   await expect(m.locator(".ledger th.editor")).toHaveCount(1);

@@ -56,11 +56,12 @@ const costsAllowed = computed(() => manager.value || supervisor.value);
 const exported = ref<{ row?: Trip }>();
 const servicePlate = ref<string>();
 const page = ref("trips");
+/** 已派车筛选沿用原出行记录口径，包括已收车记录。 */
+const tripFilters = { TRAVEL: "已关联车辆", ...stages };
 const sections = computed(() => [
   { code: "trips", name: "用车调度" },
   { code: "pending", name: "待我办理" },
   { code: "vehicles", name: "车辆台账" },
-  { code: "travel", name: "出行记录" },
   ...(costsAllowed.value ? [{ code: "costs", name: "费用与保养" }] : []),
 ]);
 /** 站内消息与工作台直接定位本单，不能通过链接扩大列表权限。 */
@@ -201,10 +202,8 @@ function saved() {
     description="部门审批、行政审批、派车、出车、回厂登记与收车核对"
     :focus-id="focusId"
     :path="ledger ? '/office/vehicles' : '/office/trips'"
-    :filters="page === 'trips' ? stages : ledger ? carStates : undefined"
-    :preset="
-      page === 'travel' ? 'TRAVEL' : page === 'pending' ? 'TODO' : undefined
-    "
+    :filters="page === 'trips' ? tripFilters : ledger ? carStates : undefined"
+    :preset="page === 'pending' ? 'TODO' : undefined"
     :placeholder="ledger ? '搜索车牌号、车型' : '搜索目的地、事由或车牌号'"
     :empty="ledger ? '尚未登记车辆' : '暂无用车申请'"
   >
@@ -219,7 +218,7 @@ function saved() {
         刷新
       </button>
       <button
-        v-if="!focusId && (page === 'trips' || page === 'travel')"
+        v-if="!focusId && page === 'trips'"
         class="secondary"
         @click="exported = {}"
       >
@@ -258,6 +257,7 @@ function saved() {
         </button>
       </div>
       <VehicleFleet v-if="page === 'trips'" :cars="fleet" :error="fleetError" />
+      <h2 v-if="page === 'trips'" class="trip-heading">出行记录</h2>
     </template>
     <template #default="{ row }">
       <section class="ledger" v-if="'model' in row">
@@ -460,6 +460,10 @@ function saved() {
   </OfficeDialog>
 </template>
 <style scoped>
+.trip-heading {
+  font-size: 16px;
+  margin: 20px 0 0;
+}
 .travel-tabs {
   flex-wrap: wrap;
   gap: 0 20px;

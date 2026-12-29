@@ -53,6 +53,7 @@ public class OfficeLists {
                     t.id,u.name AS applicant,t.applicant_id=q.viewer AS mine,t.destination,t.purpose,t.passengers,
                     t.starts_at,t.ends_at,t.state,v.plate,t.driver,t.reason,t.returned_at,t.version,
                     t.rider,t.department,t.departed_at,t.out_km,t.in_km,t.distance,t.car_check,t.clean_check,t.check_note,
+                    t.dispatch_prefix || '-' || lpad(t.dispatch_serial::text,greatest(3,length(t.dispatch_serial::text)),'0') AS dispatch_no,
                     s.stage,t.direct,t.dispatch_note,t.arrived_at,t.checked_at,access.handler,
                     t.departed_at IS NOT NULL AND t.arrived_at IS NULL AND t.state='DISPATCHED' AND t.ends_at<now() AS overdue,
                     CASE WHEN s.stage='DEPART' THEN meter.km END AS previous_km,
