@@ -27,12 +27,12 @@ describe("领导经营总览", () => {
       2, 2, 1, 1, 1,
     ]);
   });
-  it("四条路线共用同一批次目录和预警读数，历史补录不进入在产统计", () => {
+  it("五条路线共用同一批次目录和预警读数，历史补录不进入在产统计", () => {
     const s = demoSession(now);
-    expect(new Set(s.demoBatches.map((b) => b.id)).size).toBe(58);
+    expect(new Set(s.demoBatches.map((b) => b.id)).size).toBe(98);
     expect(s.board.rows.filter((b) => b.stage !== "stored")).toHaveLength(34);
     expect(s.board.rows.filter((b) => b.stage === "stored")).toHaveLength(2);
-    expect(s.directory.metrics).toHaveLength(12);
+    expect(s.directory.metrics).toHaveLength(26);
     expect(s.directory.rules.filter((r) => !r.validUntil && r.enabled)).toHaveLength(14);
     for (const code of ["HR", "MM", "AF", "HP"]) {
       const { prior, current } = batchWindow(s.demoBatches, code, "");

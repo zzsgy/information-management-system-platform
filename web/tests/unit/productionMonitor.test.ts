@@ -75,6 +75,28 @@ describe("领导大屏跨批次趋势",()=>{
       expect(loadTrendPreferences("leader-a").recent).toEqual(favorite);
     } finally { vi.unstubAllGlobals(); }
   });
+  it("MaXtar 40 批按原生产日取数，跨日时长和各工序的测量来自同一份历史记录",()=>{
+    const session=demoSession();
+    const metrics=session.directory.metrics.filter(m=>m.productName==="MaXtar 35 HPR");
+    const batches=session.demoBatches.filter(b=>b.productName==="MaXtar 35 HPR");
+    const ids=new Set(batches.map(b=>b.id));
+    expect(ids.size).toBe(40);
+    expect(session.demoRecords.filter(r=>ids.has(r.batchId))).toHaveLength(880);
+    expect(session.board.rows.some(b=>ids.has(b.id))).toBe(false);
+    expect(session.alerts.some(a=>ids.has(a.batchNo))).toBe(false);
+    expect(metrics.every(m=>m.historyOnly)).toBe(true);
+
+    const range={source:"HISTORY" as const,limit:40,from:"2026-11-24",to:"2026-11-24",batchId:""};
+    const rows=demoTrend(session,metrics,range);
+    expect(new Set(rows.map(r=>r.batchNo))).toEqual(new Set(["SIM-261124"]));
+    expect(rows[0]).toMatchObject({value:"626",startTime:"2026-11-24T19:34",endTime:"2026-11-25T06:00",
+      dateFromReading:false,outcome:null});
+    const groups=monitorGroups(metrics);
+    expect(groups.filter(g=>g.project==="温度").map(g=>demoTrend(session,g.metrics,range)[0]))
+      .toMatchObject([{value:"92.9",count:3},{value:"69",count:1}]);
+    expect(groups.filter(g=>g.project==="重量").map(g=>g.unit)).toEqual(["kg","g"]);
+    expect(demoTrend(session,metrics,{...range,source:"ONLINE",from:"",to:""})).toEqual([]);
+  });
   it("演示可选择历史、在线及全部来源，历史导入不生成预警",()=>{
     const s=demoSession(), metrics=[s.directory.metrics[0]], range={limit:30,from:"",to:"",batchId:""};
     const history=demoTrend(s,metrics,{...range,source:"HISTORY"});

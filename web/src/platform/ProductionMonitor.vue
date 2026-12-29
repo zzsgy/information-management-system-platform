@@ -26,7 +26,9 @@ const products = computed(()=>[...new Map(groups.value.map(g=>[g.route,g.metrics
   .sort((a,b)=>(b.lastBatchAt||"").localeCompare(a.lastBatchAt||"")));
 const nodes = computed(()=>new Map(groups.value.filter(g=>g.route===route.value).map(g=>[g.node,g.metrics[0]])));
 const projects = computed(()=>groups.value.filter(g=>g.route===route.value && g.node===group.value?.node));
-const limits = [3,5,10,20,30];
+// 仅模拟会话提供完整 40 批样本。正式趋势接口仍限制在 30 批以内。
+const limits = props.session ? [3,5,10,20,30,40] : [3,5,10,20,30];
+const maxLimit = limits.at(-1)!;
 const range = ref<TrendRange>({source:"ALL", limit:10, from:"", to:"", batchId:""});
 const customLimit=ref(10), limitDialog=ref<HTMLDialogElement>();
 const anchor = ref(""), selected = ref(""), hovered = ref(""), marked = ref(false);
@@ -466,8 +468,8 @@ onUnmounted(()=>{request?.abort();catalogRequest?.abort();window.clearInterval(t
     <dialog ref="limitDialog" class="pm-dialog" aria-label="自定义批次范围" @click.self="limitDialog?.close()">
       <form @submit.prevent="range.limit=customLimit;selected='';limitDialog?.close()">
         <h2>自定义批次范围</h2>
-        <label>自定义批次数量<input type="number" min="1" max="30" required v-model.number="customLimit"/></label>
-        <small>选择 1 至 30 批。符合条件的批次不足时，显示全部匹配结果。</small>
+        <label>自定义批次数量<input type="number" min="1" :max="maxLimit" required v-model.number="customLimit"/></label>
+        <small>选择 1 至 {{maxLimit}} 批。符合条件的批次不足时，显示全部匹配结果。</small>
         <div class="pm-tools">
           <span class="pm-grow"></span>
           <button type="button" class="pm-link" @click="limitDialog?.close()">取消</button>

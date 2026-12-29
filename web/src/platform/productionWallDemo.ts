@@ -1,3 +1,5 @@
+import { minutesBetween } from "./productionExecution";
+import { maxtarSamples } from "./productionMaxtarDemo";
 import type { BatchRecord, LeaderBatch } from "./productionBatchComparison";
 import type { Action, Detail, Directory, Rule } from "./productionLeader";
 import { day, type WallData, type WallRow, type WallAlert } from "./productionWall";
@@ -81,11 +83,13 @@ const cases: Record<string, Scenario[]> = {
 export interface DemoBatch extends LeaderBatch {
   row: WallRow;
   scenario: string;
+  /** 补录单上的生产日期，缺失时沿用首次实测日。 */
+  historyDate?: string;
   nodes: string[];
   tag: string;
   qc: string;
 }
-type Reading = BatchRecord & { batchNo: string; readingId: string; runId: string; recordedAt: string | null };
+type Reading = BatchRecord & { batchNo: string; readingId: string; runId: string; recordedAt: string | null; startTime?: string; endTime?: string };
 export interface DemoSession {
   board: WallData;
   alerts: (Detail & WallAlert)[];
@@ -170,7 +174,7 @@ function record(
     metricName: metric.name,
     equipmentSnapshot: pointTag ? b.row.equipment! : null,
     valueType: "NUMBER",
-    mode: key === "N" ? "MULTI" : "ONCE",
+    mode: metric.mode ?? "ONCE",
     value,
     pointTag,
     state: b.dataOrigin !== "ONLINE" ? "HISTORY" : b.row.nodeKey === nodeKey && !b.row.endedAt ? "OPEN" : "CLOSED",
@@ -259,6 +263,73 @@ export function addDemoReading(s: DemoSession, b: DemoBatch, value: number, at =
   return a;
 }
 
+/** 这批演示纸单只在历史目录和趋势中可见，不进入在产队列或在线预警。 */
+function appendMaxtarHistory(session: DemoSession) {
+  const product = { routeCode: "HPR35", productName: "MaXtar 35 HPR", productVersion: 1, executionSite: "B33" };
+  const timers = ["升温至92℃", "反应", "降温"];
+  const viscosity = ["92℃粘度（在线）", "92℃粘度（手动）", "溶解结束粘度（在线）", "降温结束粘度", "反应结束粘度"];
+  const sugar = { nodeKey: "SUGAR", displayNo: "01", nodeName: "溶糖", formName: "溶糖过程记录" };
+  const emulsion = { nodeKey: "EMULSIFY", displayNo: "02", nodeName: "乳化", formName: "乳化过程记录" };
+  // 趋势根据最近批次定位到这组样本，原演示的规则维护和录入顺序保持不变。
+  const lastBatchAt = maxtarSamples.at(-1)!.slots[0][0] + "+08:00";
+  function metric(step: typeof sugar, key: string, project: string, name: string, unit: string) {
+    const id = product.routeCode + key;
+    session.directory.metrics.push({
+      ...product, ...step, id, name, project, unit, lastBatchAt, historyOnly: true,
+      mode: key === "TEMP" ? "MULTI" : "ONCE", inputType: project === "时长" ? "DURATION" : "NUMBER",
+    });
+    session.trends[id] = [];
+  }
+  timers.forEach((name, i) => metric(sugar, "T" + i, "时长", name, "min"));
+  viscosity.forEach((name, i) => metric(sugar, "V" + i, "粘度", name, "cP"));
+  metric(sugar, "TEMP", "温度", "温度实测", "℃");
+  metric(sugar, "WEIGHT", "重量", "物料重量", "kg");
+  metric(sugar, "SAMPLE", "重量", "样品重量", "g");
+  metric(emulsion, "EMTEMP", "温度", "温度实测", "℃");
+  metric(emulsion, "D1", "粒径", "粒径1", "μm");
+  metric(emulsion, "D2", "粒径", "粒径2", "μm");
+
+  for (const sample of maxtarSamples) {
+    const { no: id, slots } = sample;
+    // 沿用原模拟纸单的测量时点。偏移量以分钟计，跨日仍按北京时间计算。
+    const at = (time: string, offset = 0) => new Date(Date.parse(time + "+08:00") + offset * 60000).toISOString();
+    const [[start, heated], [, reacted], [, cooled]] = slots;
+    const firstAt = at(start), lastAt = at(cooled, 81);
+    const batch: DemoBatch = {
+      ...product, id, batchNo: id, dataOrigin: "MANUAL", stored: false, createdAt: firstAt, firstAt, lastAt,
+      historyDate: start.slice(0, 10), nodes: [sugar.nodeName, emulsion.nodeName], tag: "", qc: "",
+      scenario: "溶糖与乳化工艺记录",
+      row: {
+        id, batchNo: id, productName: product.productName, workshop: "B33", site: "B33",
+        nodeKey: emulsion.nodeKey, nodeName: emulsion.nodeName, stage: "prod", position: 2, steps: 2,
+        createdAt: firstAt, startedAt: firstAt, updatedAt: lastAt, endedAt: lastAt, pausedSeconds: 0,
+      },
+    };
+    session.demoBatches.push(batch);
+    slots.forEach(([startTime, endTime], i) => {
+      const duration = record(session, batch, "T" + i, String(minutesBetween(startTime, endTime)), at(endTime), null);
+      duration.startTime = startTime;
+      duration.endTime = endTime;
+      // 起止时间保留在批次明细里，不能当作独立数值曲线。
+      for (const [label, value] of [["开始", startTime], ["结束", endTime]]) {
+        session.demoRecords.push({
+          ...duration, metricId: duration.metricId + label, readingId: duration.readingId + label,
+          metricName: timers[i] + label + "时间", valueType: "TEXT", unit: null, value,
+          measuredAt: at(value), recordedAt: at(value),
+        });
+      }
+    });
+    const measured = [at(heated), at(heated, 1), at(heated, 4), at(cooled), at(reacted)];
+    sample.vis.forEach((v, i) => record(session, batch, "V" + i, String(v), measured[i], null));
+    sample.temps.forEach((v, i) => record(session, batch, "TEMP", String(v), at(heated, i * 3 - 6), null, i + 1));
+    record(session, batch, "WEIGHT", String(sample.material), firstAt, null);
+    record(session, batch, "SAMPLE", String(sample.sample), at(cooled, 1), null);
+    record(session, batch, "EMTEMP", String(sample.emTemp), at(cooled, 26), null);
+    record(session, batch, "D1", String(sample.d1), at(cooled, 50), null);
+    record(session, batch, "D2", String(sample.d2), lastAt, null);
+  }
+}
+
 export function demoSession(now = Date.now()): DemoSession {
   const ago = (min: number) => new Date(now - min * 60000).toISOString();
   const alerts: DemoSession["alerts"] = [];
@@ -295,6 +366,7 @@ export function demoSession(now = Date.now()): DemoSession {
       directory.metrics.push({
         ...product,
         id: code + key,
+        mode: key === "N" ? "MULTI" : "ONCE",
         name,
         unit,
         nodeKey: end ? "5" : "4",
@@ -490,6 +562,7 @@ export function demoSession(now = Date.now()): DemoSession {
       owner: demoPeople[related[0].executionSite === "B33" ? 0 : 1].name,
     });
   }
+  appendMaxtarHistory(s);
   for (const list of Object.values(s.trends))
     list.sort((a, b) => Date.parse(a.measuredAt!) - Date.parse(b.measuredAt!));
   board.rows.sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));

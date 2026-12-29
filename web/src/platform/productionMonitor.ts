@@ -195,7 +195,7 @@ export function trendPath(points: (number | null)[], bottom:number, top:number) 
 export function demoTrend(session: DemoSession, metrics: Metric[], range: TrendRange): TrendSample[] {
   const rows = session.demoBatches.filter(b=>b.routeCode===metrics[0].routeCode &&
     (range.source==="ALL" || (b.dataOrigin==="ONLINE" ? "ONLINE" : "HISTORY")===range.source))
-    .map(b=>({ ...b, batchAt:b.dataOrigin==="ONLINE" ? b.createdAt : b.firstAt }))
+    .map(b=>({ ...b, batchAt:b.dataOrigin==="ONLINE" ? b.createdAt : b.historyDate ? b.historyDate+"T00:00:00+08:00" : b.firstAt }))
     .filter(b=>(!range.from || b.batchAt && day(Date.parse(b.batchAt))>=range.from)
       && (!range.to || b.batchAt && day(Date.parse(b.batchAt))<=range.to))
     .sort((a,b)=>(a.batchAt||"").localeCompare(b.batchAt||"") || a.id.localeCompare(b.id));
@@ -210,7 +210,8 @@ export function demoTrend(session: DemoSession, metrics: Metric[], range: TrendR
     const rule = (last?.pointTag && rules.find(r=>r.tag===last.pointTag)) || rules.find(r=>r.pointId==null);
     return {
       batchId:b.id, batchNo:b.batchNo, createdAt:b.row.createdAt, metricId:m.id,
-      dataOrigin:b.dataOrigin, batchAt:b.batchAt, dateFromReading:b.dataOrigin!=="ONLINE", method:"LAST", occurrence:last?.occurrence,
+      dataOrigin:b.dataOrigin, batchAt:b.batchAt, dateFromReading:b.dataOrigin!=="ONLINE" && !b.historyDate, method:"LAST", occurrence:last?.occurrence,
+      startTime:last?.startTime, endTime:last?.endTime,
       value:last?.value??null, measuredAt:last?.measuredAt??null, pointTag:last?.pointTag,
       count:readings.length, rev:last?.rev, outcome:b.dataOrigin==="ONLINE" ? alert?.direction || (rule ? "IN_RANGE" : "NO_RULE") : null,
       alertId:alert?.id, alertStatus:alert?.status, severe:alert?.severe,

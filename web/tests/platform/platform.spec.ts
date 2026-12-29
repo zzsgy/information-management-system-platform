@@ -322,6 +322,50 @@ test("领导总览模拟转交、反馈与结束不写入正式业务", async ({
   expect(writes).toEqual([]);
 });
 
+test("领导总览模拟演示可查看 MaXtar 35 HPR 的 40 批历史记录和分工序趋势", async ({page}) => {
+  await signIn(page);
+  await page.goto("/#/production/dashboard?view=trend");
+  const trend = page.getByRole("region",{name:"跨批次趋势"});
+  const columns = trend.getByRole("button",{name:/^查看批次 SIM-/});
+  const limit = trend.getByLabel("批次范围",{exact:true});
+  const click = (name:string) => page.getByRole("button",{name,exact:true}).click();
+  const writes:string[]=[];
+  page.on("request", req=>{
+    if(req.url().includes("/production/") && req.method()!=="GET") writes.push(req.url());
+  });
+  await click("模拟演示");
+  await expect(trend.getByLabel("产品与工艺版本").locator("option:checked")).toHaveText("MaXtar 35 HPR · V1");
+  await expect(columns).toHaveCount(10);
+  await expect(columns.last()).toHaveAccessibleName("查看批次 SIM-261228");
+  await columns.last().click();
+  await click("本批记录");
+  const record = page.getByRole("dialog",{name:"本批记录"});
+  await expect(record).toContainText("手工补录");
+  await expect(record).toContainText("483 min");
+  await click("关闭 ×");
+  await trend.getByLabel("数据来源").selectOption("HISTORY");
+  await limit.selectOption("30");
+  await expect(columns).toHaveCount(30);
+  await expect(columns.first()).toHaveAccessibleName("查看批次 SIM-261031");
+  await limit.selectOption("40");
+  await expect(columns).toHaveCount(40);
+  await expect(columns.first()).toHaveAccessibleName("查看批次 SIM-261011");
+  await trend.getByLabel("监测项目").selectOption({label:"粘度（cP）"});
+  await expect(trend.getByRole("img",{name:"粘度随批次的变化趋势"})).toBeVisible();
+  await trend.getByLabel("生产工序").selectOption({label:"02 乳化 · B33"});
+  await trend.getByLabel("监测项目").selectOption({label:"粒径（μm）"});
+  await expect(trend.getByRole("img",{name:"粒径随批次的变化趋势"}).locator("path")).toHaveCount(2);
+  await page.getByRole("button",{name:/批次与录入/}).click();
+  await page.getByLabel("搜索演示批次").fill("MaXtar 35 HPR");
+  const ledger = page.getByRole("main",{name:"全流程模拟批次"});
+  await expect(ledger).toContainText("40 / 98 批");
+  await expect(ledger).toContainText("SIM-261011");
+  await click("返回监控");
+  await click("退出模拟");
+  await expect(columns).toHaveCount(0);
+  expect(writes).toEqual([]);
+});
+
 test("领导总览按来源筛选批次，模拟视图退出后不覆盖本机偏好", async ({page}) => {
   await signIn(page);
   await page.goto("/#/production/dashboard?view=trend");

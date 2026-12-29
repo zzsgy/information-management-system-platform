@@ -117,11 +117,11 @@ function submit() {
         </thead>
         <tbody>
           <tr v-for="(r, i) in readings" :key="i">
-            <td>{{ r.metricName || r.testName }}</td>
+            <td>{{ r.nodeName }} · {{ r.metricName || r.testName }}</td>
             <td>
               {{ r.value ?? r.conclusion ?? "待报告" }} {{ r.unit }} {{ (r.rev ?? 1) > 1 ? "· 已更正" : "" }}
             </td>
-            <td>{{ r.testName ? "第 " + r.roundNo + " 轮" : r.pointTag || "—" }}</td>
+            <td>{{ r.testName ? "第 " + r.roundNo + " 轮" : r.pointTag || (r.mode === "MULTI" ? "第 " + r.occurrence + " 次" : "—") }}</td>
             <td>{{ r.measuredAt ? productionTime(r.measuredAt) : "—" }}</td>
           </tr>
         </tbody>
