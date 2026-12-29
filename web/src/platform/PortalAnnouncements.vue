@@ -1,10 +1,8 @@
 <script setup lang="ts">
 import ConfirmedDateField from "../components/ConfirmedDateField.vue";
-import RichTextEditor from "./RichTextEditor.vue";
-import MarkdownImageEditor from "./MarkdownImageEditor.vue";
+import AnnouncementEditor from "./AnnouncementEditor.vue";
 import AnnouncementLetter from "./AnnouncementLetter.vue";
 import AnnouncementReader from "./AnnouncementReader.vue";
-import { markdownImageKeys, markdownImageUploads, type MarkdownImageDraft } from "./markdownImages";
 import AnnouncementReadership from "./AnnouncementReadership.vue";
 import ListFilters from "./ListFilters.vue";
 import { recentWeekFilters } from "./listDates";
@@ -50,9 +48,8 @@ const form = reactive({
 });
 const prefix = () =>
   props.manage ? "/admin/portal/announcements" : "/portal/announcements";
-/** 历史正文沿用原编辑方式，以保留原有的样式和字面标点。 */
-const markdown = computed(() => !selected.value || selected.value.contentFormat === "MARKDOWN");
-const images = ref<MarkdownImageDraft[]>([]);
+/** 编辑期间保留原版，只有主动保存才读取排版结果。 */
+const editor = ref<InstanceType<typeof AnnouncementEditor>>();
 const preparing = ref(false);
 const imageBase = computed(() => selected.value ? `/api/v1${prefix()}/${selected.value.id}/images` : undefined);
 function localTime(value: string) {
@@ -124,7 +121,6 @@ async function edit(item?: Announcement) {
       ? await api<Announcement>(`${prefix()}/${item.id}`)
       : null;
     const current = selected.value;
-    images.value = [];
     Object.assign(form, {
       title: current?.title || "",
       category: current?.category || "通知公告",
@@ -153,17 +149,17 @@ async function edit(item?: Announcement) {
 /** 取消密码验证保留编辑内容；提交失败保留输入和原版本供刷新核对。 */
 async function save() {
   if (!canPublish.value || busy.value || preparing.value) return;
-  if (!form.body.trim()) {
-    error.value = "请填写公告正文。";
-    return;
-  }
+  if (!editor.value) return;
   busy.value = true;
   error.value = "";
   try {
+    const draft = editor.value.read();
+    if (!draft.body.trim()) throw Error("请填写公告正文。");
     const password = await askPassword("保存公告及发布范围");
     if (password === null) return;
     const body = {
       ...form,
+      body: draft.body,
       requireSignature: form.category === "制度通知" && form.state === "PUBLISHED" && form.requireSignature,
       validFrom: new Date(form.validFrom).toISOString(),
       validUntil: form.validUntil
@@ -171,12 +167,11 @@ async function save() {
         : null,
       departmentIds: form.scope === "COMPANY" ? [] : form.departmentIds,
     };
-    if (markdown.value) {
-      const references = markdownImageKeys(form.body, true);
+    if (!draft.legacy) {
       Object.assign(body, {
         contentFormat: "MARKDOWN",
-        imageKeys: (selected.value?.imageKeys ?? []).filter((id) => references.has(id)),
-        images: markdownImageUploads(form.body, images.value, true),
+        imageKeys: (selected.value?.imageKeys ?? []).filter((id) => draft.keys.includes(id)),
+        images: draft.images.map(({ id, dataUrl }) => ({ id, data: dataUrl.slice(dataUrl.indexOf(",") + 1) })),
       });
     }
     const saved = await mutate<Announcement>(
@@ -255,12 +250,10 @@ onMounted(async () => {
           </select></label
         >
       </div>
-      <MarkdownImageEditor v-if="markdown"
-        v-model="form.body" v-model:images="images" v-model:preparing="preparing"
-        label="正文" :rows="10" :limit="10000" placeholder="使用 Markdown 编写公告正文"
-        :disabled="busy" :image-base="imageBase" :image-keys="selected?.imageKeys" numbered
+      <AnnouncementEditor ref="editor" v-model:preparing="preparing"
+        :value="form.body" :legacy="!!selected && selected.contentFormat !== 'MARKDOWN'"
+        :disabled="busy" :image-base="imageBase" :image-keys="selected?.imageKeys"
       />
-      <RichTextEditor v-else v-model="form.body" label="正文" :rows="10" :limit="10000" required placeholder="请输入公告正文" />
       <div class="portal-form-grid">
         <label
           >展示开始<ConfirmedDateField

@@ -1,6 +1,5 @@
 <script setup lang="ts">
-import MarkdownImageView from "./MarkdownImageView.vue";
-import RichTextView from "./RichTextView.vue";
+import AnnouncementBody from "./AnnouncementBody.vue";
 import { type Announcement, portalTime } from "./portal";
 
 defineProps<{ item: Announcement; manage?: boolean }>();
@@ -15,10 +14,9 @@ defineProps<{ item: Announcement; manage?: boolean }>();
         <span>发布人：{{ item.publisherName || "尚未发布" }}</span>
         <span>发布时间：<time :datetime="item.publishedAt || undefined">{{ portalTime(item.publishedAt) }}</time></span>
       </div>
-      <MarkdownImageView v-if="item.contentFormat === 'MARKDOWN'" class="portal-letter-body"
-        :value="item.body ?? ''" :image-keys="item.imageKeys"
-        :image-base="`/api/v1/${manage ? 'admin/' : ''}portal/announcements/${item.id}/images`" numbered />
-      <RichTextView v-else class="portal-letter-body" :value="item.body" />
+      <AnnouncementBody :value="item.body ?? ''" :legacy="item.contentFormat !== 'MARKDOWN'"
+        :image-keys="item.imageKeys"
+        :image-base="`/api/v1/${manage ? 'admin/' : ''}portal/announcements/${item.id}/images`" />
       <div v-if="item.publisherDepartment || item.publishedAt" class="portal-letter-signature">
         <p>{{ item.publisherDepartment }}</p>
         <time>{{ item.publishedAt ? portalTime(item.publishedAt).slice(0, 10) : "" }}</time>

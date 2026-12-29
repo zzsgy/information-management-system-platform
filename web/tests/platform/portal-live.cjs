@@ -223,7 +223,35 @@ async function temporary() {
     await goto(admin, "announcements");
     await admin.getByRole("button", { name: "发布公告", exact: true }).click();
     const title = "关于员工工作台试用的通知 " + suffix;
-    await admin.getByLabel("公告标题", { exact: true }).fill(title);
+    await admin.locator(".portal-form").getByLabel("公告标题", { exact: true }).fill(title);
+    // 公告列表的 Tab 只切换焦点，层级由工具栏控制。这里使用临时内容，不另外发布。
+    const noticeEditor = admin.getByRole("textbox", { name: "正文", exact: true });
+    const toolbar = admin.getByRole("toolbar", { name: "正文格式" });
+    await noticeEditor.fill("临时编号");
+    await toolbar.getByRole("button", { name: "编号列表" }).click();
+    await noticeEditor.press("Tab");
+    await expect(noticeEditor).not.toBeFocused();
+    await expect(noticeEditor.locator("li")).not.toHaveClass(/ql-indent/);
+    await admin.keyboard.press("Shift+Tab");
+    await expect(noticeEditor).toBeFocused();
+    await toolbar.getByRole("button", { name: "编号列表" }).click();
+    await noticeEditor.press("Control+a");
+    await toolbar.getByLabel("字体", { exact: true }).selectOption("fangsong-gb");
+    await toolbar.getByLabel("字号", { exact: true }).selectOption("16pt");
+    await toolbar.getByLabel("首行缩进").selectOption("2em");
+    await toolbar.getByLabel("行距").selectOption("1.5");
+    await toolbar.getByLabel("段前").selectOption("6pt");
+    await toolbar.getByLabel("段后").selectOption("12pt");
+    await admin.getByRole("button", { name: "预览", exact: true }).click();
+    const paragraph = admin.locator(".announcement-preview .ql-editor > p");
+    await expect(paragraph.locator(".ql-font-fangsong-gb")).toHaveText("临时编号");
+    await expect(paragraph).toHaveCSS("text-indent", "34px");
+    await expect(paragraph).toHaveCSS("margin-top", "8px");
+    await expect(paragraph).toHaveCSS("margin-bottom", "16px");
+    await admin.getByRole("button", { name: "继续编辑", exact: true }).click();
+    await noticeEditor.press("Control+a");
+    await toolbar.getByRole("button", { name: "清除格式" }).click();
+    passed("公告样式预览、清除格式与编号列表键盘操作");
     await admin
       .getByLabel("正文", { exact: true })
       .fill(
