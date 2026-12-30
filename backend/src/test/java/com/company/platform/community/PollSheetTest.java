@@ -28,6 +28,39 @@ class PollSheetTest {
             assertThrows(ApiFault.class,()->PollSheet.validate(sheet,invalid));
         assertEquals(List.of("A","B"),PollSheet.validate(sheet,Map.of("q1",yes,"q2",List.of("B","A"))).get("q2"));
     }
+    /** 部门范围只能用于名册题，未开放补项时不可指定私密策略。 */
+    @Test void requireVerifiedDirectory() {
+        var form=form();
+        var q=PollSheet.questions(form).getFirst();
+        q.put("scope","OTHER");
+        q.put("candidate","PERSON");
+        assertThrows(ApiFault.class,()->PollSheet.prepare(form,new ArrayList<>()));
+        q.put("directory",true);
+        q.put("privacy","CHOICE");
+        assertThrows(ApiFault.class,()->PollSheet.prepare(form,new ArrayList<>()));
+        q.put("open",true);
+        var sheet=PollSheet.prepare(form,new ArrayList<>());
+        assertEquals("OTHER",PollSheet.questions(sheet).getFirst().get("scope"));
+        q.put("candidate","TEXT");
+        assertThrows(ApiFault.class,()->PollSheet.prepare(form,new ArrayList<>()));
+    }
+
+    /** 只记录本次真正选择的私密补项，公开同名项不能改变本人已提交票的性质。 */
+    @Test void markOnlySelectedPrivateChoices() {
+        var sheet=PollSheet.prepare(form(),new ArrayList<>());
+        PollSheet.questions(sheet).getLast().put("privateOptions",List.of("A","C"));
+        var answers=PollSheet.validate(sheet,Map.of("q1",List.of("是"),"q2",List.of("A","B")));
+        assertEquals(Map.of("q2",List.of("A")),SheetOptions.confidential(sheet,answers));
+    }
+
+    /** 无可投人员时免答。伪造隐藏题的答案应拒绝整张答卷。 */
+    @Test void skipUnanswerable() {
+        var sheet=PollSheet.prepare(form(),new ArrayList<>());
+        PollSheet.questions(sheet).getLast().put("unavailable",true);
+        var first=Map.of("q1",List.of("是"));
+        assertEquals(first,PollSheet.validate(sheet,first));
+        assertThrows(ApiFault.class,()->PollSheet.validate(sheet,Map.of("q1",List.of("是"),"q2",List.of("A","B"))));
+    }
     /** 矩阵每行可选同一列，排序则须保留顺序，日期和评分分别检查边界。 */
     @Test void validateKinds() {
         var form=form();

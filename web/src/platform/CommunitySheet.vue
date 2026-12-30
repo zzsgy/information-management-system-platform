@@ -48,7 +48,9 @@ async function load(initial = false, automatic = false) {
 }
 /** 正式提交和补项均回读服务器状态；网络重试沿用当前整份回答。 */
 async function send(
-  payload: { answers: Answers } | { question: string; label: string },
+  payload:
+    | { answers: Answers }
+    | { question: string; label: string; confidential: boolean },
 ) {
   if (busy.value) return;
   busy.value = true;
@@ -168,7 +170,10 @@ onUnmounted(() => clearInterval(timer));
           :data="data"
           :busy="busy"
           @submit="(answers) => send({ answers })"
-          @suggest="(question, label) => send({ question, label })"
+          @suggest="
+            (question, label, confidential) =>
+              send({ question, label, confidential })
+          "
         />
         <SheetReport
           v-if="report && data.counts"

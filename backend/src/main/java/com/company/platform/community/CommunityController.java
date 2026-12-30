@@ -98,12 +98,19 @@ public class CommunityController {
         return ok(Sql.map("optionId",option),request);
     }
 
+    /** 已登录员工按姓名、工号或部门查候选，每页二十项。范围仅相对本人计算，不接受代查身份。非法参数返回 400。 */
+    @GetMapping("/polls/directory")
+    public Object directory(@RequestParam String candidate,@RequestParam String scope,
+                            @RequestParam(defaultValue="") String keyword,@RequestParam(defaultValue="1") int page,HttpServletRequest r) {
+        return ok(sheets.directory(actor(r),candidate,scope,keyword,page),r);
+    }
+
     /** 员工发起独立投票，沿用操作号重试及敏感词拒发。 */
     @PostMapping("/polls")
     public Object createPoll(@RequestBody Map<String,Object> body,HttpServletRequest r) {
         return ok(polls.create(actor(r),operation(r),body),r);
     }
-    /** 开放征集的公开投票才接受补充选项，封闭或已截止时返回冲突。 */
+    /** 开放征集逐题校验部门及补项公开范围，封闭或已截止时返回冲突。 */
     @PostMapping("/polls/{id}/options")
     public Object suggest(@PathVariable UUID id,@RequestBody Map<String,Object> body,HttpServletRequest r) {
         if(body.containsKey("question")) return ok(sheets.suggest(actor(r),id,body),r);

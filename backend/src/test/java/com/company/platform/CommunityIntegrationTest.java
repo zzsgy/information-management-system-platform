@@ -659,6 +659,34 @@ class CommunityIntegrationTest {
         manage("/content/"+id+"/review","POST",Map.of("status",nextState),id,"COMMUNITY_CONTENT","REVIEW_COMMUNITY_CONTENT",version);
     }
 
+    /** 填写人的部门决定能选谁。私密补项在他人公开补充同名选项后仍须单独计票。 */
+    @Test void surveyScopeAndPrivateOptions() throws Exception {
+        UUID other=UUID.randomUUID();
+        db.update("INSERT INTO iam.department(id,code,name) VALUES(?,?,?)",other,"QA-"+other,"第二测试部门");
+        var voter=account(other,false);
+        String own=voter.name()+" · QA-"+voter.id(), outside=author.name()+" · QA-"+author.id();
+        var question=Sql.map("id","q1","title","推荐同事","type","SINGLE","required",true,
+            "open",true,"candidate","PERSON","directory",true,"scope","SAME","privacy","CHOICE","options",List.of());
+        var draft=Sql.map("title","部门推荐"+UUID.randomUUID(),"formKind","SURVEY","frequency","ONCE",
+            "visibility","LIVE","questions",List.of(question));
+        String base="/community/polls/"+ok(submit("/community/polls",draft)).path("id").asString();
+        var item=Map.of("question","q1","label",own,"confidential",true);
+        var ballot=Map.of("answers",Map.of("q1",List.of(own)));
+        assertEquals(400,request(voter,base+"/options","POST",Map.of("question","q1","label",outside,"confidential",false),Map.of()).statusCode());
+        ok(request(voter,base+"/options","POST",item,Map.of()));
+        ok(request(voter,base+"/ballot","PUT",ballot,Map.of()));
+        var colleague=account(other,false);
+        assertFalse(read(colleague,base+"/sheet").toString().contains(own));
+        assertTrue(read(author,base+"/sheet").toString().contains(own));
+        assertEquals(400,request(colleague,base+"/ballot","PUT",ballot,Map.of()).statusCode());
+        ok(request(colleague,base+"/options","POST",Map.of("question","q1","label",own,"confidential",false),Map.of()));
+        assertEquals(0,read(colleague,base+"/sheet").path("buckets").size());
+        assertEquals(400,request(reader,base+"/ballot","PUT",ballot,Map.of()).statusCode());
+        ok(request(colleague,base+"/ballot","PUT",ballot,Map.of()));
+        assertEquals(1,read(colleague,base+"/sheet").path("buckets").size());
+        assertEquals(2,read(author,base+"/sheet").path("buckets").size());
+    }
+
     /** 实际会话验证整份去重、权限隔离、隐藏题校验、审核撤下与恢复。 */
     @Test void surveySubmissionAndVisibilityFollowPost() throws Exception {
         var questions=List.of(

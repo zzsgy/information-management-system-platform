@@ -2,7 +2,7 @@
 
 由 [GenerateApiIndex.java](../../scripts/platform/GenerateApiIndex.java) 生成，重新生成与核验方法见[接口设计说明](platform-api.md)。
 
-以 HTTP 方法和完整路径计，共 47 个控制器、516 条映射，其中 504 条在 `/api/v1/` 下。同一方法的不同入口各列一行。仅列平台启动包，不含独立档案应用、静态文件和框架自动响应。
+以 HTTP 方法和完整路径计，共 47 个控制器、517 条映射，其中 505 条在 `/api/v1/` 下。同一方法的不同入口各列一行。仅列平台启动包，不含独立档案应用、静态文件和框架自动响应。
 
 花括号表示路径变量。输入栏摘录声明的查询参数与正文形式，通用请求头、业务校验和错误返回见接口设计说明。“见实现”表示参数由处理方法或服务读取，不能据此推断免验证。输出栏按控制器声明标识成功时的交付形式。点击方法名跳转到源码。说明摘自方法注释，权限以服务端实时检查为准。
 
@@ -19,7 +19,7 @@
 | [BorrowNotificationController](#borrownotificationcontroller) | 2 |
 | [CatalogMaintenanceController](#catalogmaintenancecontroller) | 16 |
 | [CommunityAdminController](#communityadmincontroller) | 8 |
-| [CommunityController](#communitycontroller) | 16 |
+| [CommunityController](#communitycontroller) | 17 |
 | [CommunityFavoritesController](#communityfavoritescontroller) | 6 |
 | [CommunityImageController](#communityimagecontroller) | 9 |
 | [DriveAccessController](#driveaccesscontroller) | 8 |
@@ -277,11 +277,12 @@
 | GET | `/api/v1/community/posts/{id}/comments` | 查询参数表 | JSON | [comments](../../backend/src/main/java/com/company/platform/community/CommunityController.java#L80) 读取公开评论和本人的评论，只可在本人能访问的主帖下分页。 |
 | PUT | `/api/v1/community/posts/{id}/reactions/{code}` | JSON | JSON | [react](../../backend/src/main/java/com/company/platform/community/CommunityController.java#L86) 每位员工可设置或取消各类表态。主帖不可公开访问时返回 404。 |
 | PUT | `/api/v1/community/posts/{id}/vote` | JSON | JSON | [vote](../../backend/src/main/java/com/company/platform/community/CommunityController.java#L93) 每帖只接受本人对其中一个选项的投票。首次投票后选择其他选项返回 409。 |
-| POST | `/api/v1/community/polls` | JSON | JSON | [createPoll](../../backend/src/main/java/com/company/platform/community/CommunityController.java#L102) 员工发起独立投票，沿用操作号重试及敏感词拒发。 |
-| POST | `/api/v1/community/polls/{id}/options` | JSON | JSON | [suggest](../../backend/src/main/java/com/company/platform/community/CommunityController.java#L107) 开放征集的公开投票才接受补充选项，封闭或已截止时返回冲突。 |
-| PUT | `/api/v1/community/polls/{id}/ballot` | JSON | JSON | [ballot](../../backend/src/main/java/com/company/platform/community/CommunityController.java#L113) 单选、多选均一次提交完整选票，服务端按账号校验及去重。 |
-| GET | `/api/v1/community/polls/{id}/sheet` | 见实现 | JSON | [sheet](../../backend/src/main/java/com/company/platform/community/CommunityController.java#L121) 员工查看公开问卷、本人当轮答卷和获准公开的逐题结果。不可见或旧投票返回 404。 |
-| GET | `/api/v1/community/polls/{id}/responses` | 查询 after、查询 until | JSON | [responses](../../backend/src/main/java/com/company/platform/community/CommunityController.java#L126) 仅发起人可按非负游标分批读取无账号的答卷，每次至多 25 份，其他人返回 403。 |
+| GET | `/api/v1/community/polls/directory` | 查询 candidate、查询 scope、查询 keyword、查询 page | JSON | [directory](../../backend/src/main/java/com/company/platform/community/CommunityController.java#L102) 已登录员工按姓名、工号或部门查候选，每页二十项。范围仅相对本人计算，不接受代查身份。非法参数返回 400。 |
+| POST | `/api/v1/community/polls` | JSON | JSON | [createPoll](../../backend/src/main/java/com/company/platform/community/CommunityController.java#L109) 员工发起独立投票，沿用操作号重试及敏感词拒发。 |
+| POST | `/api/v1/community/polls/{id}/options` | JSON | JSON | [suggest](../../backend/src/main/java/com/company/platform/community/CommunityController.java#L114) 开放征集逐题校验部门及补项公开范围，封闭或已截止时返回冲突。 |
+| PUT | `/api/v1/community/polls/{id}/ballot` | JSON | JSON | [ballot](../../backend/src/main/java/com/company/platform/community/CommunityController.java#L120) 单选、多选均一次提交完整选票，服务端按账号校验及去重。 |
+| GET | `/api/v1/community/polls/{id}/sheet` | 见实现 | JSON | [sheet](../../backend/src/main/java/com/company/platform/community/CommunityController.java#L128) 员工查看公开问卷、本人当轮答卷和获准公开的逐题结果。不可见或旧投票返回 404。 |
+| GET | `/api/v1/community/polls/{id}/responses` | 查询 after、查询 until | JSON | [responses](../../backend/src/main/java/com/company/platform/community/CommunityController.java#L133) 仅发起人可按非负游标分批读取无账号的答卷，每次至多 25 份，其他人返回 403。 |
 
 ## CommunityFavoritesController
 

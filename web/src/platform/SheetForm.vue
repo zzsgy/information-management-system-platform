@@ -5,12 +5,14 @@ import {
   type Question,
   type SheetData,
   choice,
+  scopeNames,
   issue,
   questionTypes,
   shuffled,
   submission,
   visibleQuestions,
 } from "./pollSheet";
+import SheetDirectory from "./SheetDirectory.vue";
 import CommunityMessageBody from "./CommunityMessageBody.vue";
 /** 预览与真实答题使用相同的分支、排序和数量校验，预览不发送请求。 */
 const props = defineProps<{
@@ -20,10 +22,11 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{
   submit: [answers: Answers];
-  suggest: [id: string, label: string];
+  suggest: [id: string, label: string, confidential: boolean];
 }>();
 /** 已提交时只回显当前账号的选票。发布者不具备代填能力。 */
 const answers = ref<Answers>({}),
+  secret = reactive<Record<string, boolean>>({}),
   extra = reactive<Record<string, string>>({}),
   attempted = ref(false),
   notice = ref("");
@@ -49,7 +52,14 @@ watch(
     if (data.mine) answers.value = data.mine;
     else if (old?.mine) answers.value = {};
     for (const q of data.sheet.questions) {
-      const old = order[q.id];
+      // 初始化时自选默认私密，每次刷新按服务端有效名单剔除失效项。
+      if (secret[q.id] === undefined)
+        secret[q.id] = q.privacy === "PRIVATE" || q.privacy === "CHOICE";
+      const old = order[q.id]?.filter((item) => q.options.includes(item));
+      if (!data.mine && choice(q) && answers.value[q.id])
+        answers.value[q.id] = values(q).filter((item) =>
+          q.options.includes(item),
+        );
       order[q.id] = !q.shuffle
         ? q.options
         : old
@@ -143,6 +153,11 @@ async function send() {
           >
         </h4>
         <span class="sheet-badge">{{ questionTypes[q.type] }}</span>
+        <small v-if="q.directory"
+          >{{ scopeNames[q.scope || "ALL"] }} · 系统{{
+            q.candidate === "PERSON" ? "人员" : "部门"
+          }}</small
+        >
         <small v-if="!q.required">选填</small>
         <small v-if="q.type === 'MULTI'">{{
           q.min === q.max
@@ -180,7 +195,10 @@ async function send() {
                 : "✓"
               : ""
           }}</span>
-          <CommunityMessageBody compact :body="o" />
+          <CommunityMessageBody compact :body="o" /><small
+            v-if="q.privateOptions?.includes(o)"
+            >私密</small
+          >
         </button>
       </div>
       <select
@@ -191,7 +209,9 @@ async function send() {
         @change="setValue(q, $event)"
       >
         <option value="">请选择</option>
-        <option v-for="o in order[q.id]" :key="o">{{ o }}</option>
+        <option v-for="o in order[q.id]" :key="o" :value="o">
+          {{ o }}{{ q.privateOptions?.includes(o) ? "（私密）" : "" }}
+        </option>
       </select>
       <div v-else-if="q.type === 'MATRIX'" class="sheet-stack">
         <label v-for="(row, r) in q.rows" :key="row" class="sheet-flex"
@@ -252,20 +272,55 @@ async function send() {
       >
       <form
         v-if="q.open && !data.closed && !data.pending && !preview && !data.mine"
-        class="sheet-flex"
-        @submit.prevent="emit('suggest', q.id, extra[q.id].trim())"
+        class="sheet-stack additions"
+        @submit.prevent="
+          extra[q.id]?.trim() &&
+          emit('suggest', q.id, extra[q.id].trim(), secret[q.id])
+        "
       >
-        <input
-          v-model="extra[q.id]"
-          aria-label="补充候选项"
-          maxlength="80"
+        <div class="sheet-row">
+          <strong>补充选项</strong>
+          <label v-if="q.privacy === 'CHOICE'" class="sheet-row"
+            >可见范围
+            <select v-model="secret[q.id]" :disabled="busy">
+              <option :value="true">私密</option>
+              <option :value="false">公开</option>
+            </select>
+          </label>
+          <small>{{
+            secret[q.id] ? "仅你和发起人可见" : "公开给符合本题范围的参与者"
+          }}</small>
+        </div>
+        <SheetDirectory
+          v-if="q.directory"
+          :candidate="q.candidate!"
+          :scope="q.scope!"
+          :selected="q.options"
           :disabled="busy"
-          placeholder="补充一个候选项"
-          required
+          @pick="extra[q.id] = $event"
         />
-        <button class="secondary" :disabled="busy || !extra[q.id]?.trim()">
-          添加选项
-        </button>
+        <div class="sheet-flex">
+          <input
+            :readonly="q.directory"
+            v-model="extra[q.id]"
+            aria-label="补充候选项"
+            maxlength="80"
+            :disabled="busy"
+            :placeholder="
+              q.directory
+                ? '请先从系统名册选择'
+                : q.candidate === 'PERSON'
+                  ? '输入人员姓名'
+                  : q.candidate === 'DEPT'
+                    ? '输入部门名称'
+                    : '补充一个候选项'
+            "
+            required
+          />
+          <button class="secondary" :disabled="busy || !extra[q.id]?.trim()">
+            添加选项
+          </button>
+        </div>
       </form>
       <button
         v-if="!locked && !q.required && values(q).some(Boolean)"
@@ -279,8 +334,11 @@ async function send() {
         issue(q, values(q))
       }}</em>
     </section>
+    <small v-if="data.sheet.questions.some((q) => q.unavailable)"
+      >当前部门范围内候选不足的题目已自动跳过。</small
+    >
     <div
-      v-if="!data.mine && !data.pending && !data.closed"
+      v-if="!data.mine && !data.pending && shown.length && !data.closed"
       class="sheet-between"
     >
       <small>标有 * 的题目为必答题，整份一次提交。</small>

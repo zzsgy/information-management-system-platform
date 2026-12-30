@@ -17,8 +17,15 @@ const report = computed(() =>
   props.data.sheet.questions.map((q, index) => {
     const total =
       props.data.counts?.find((c) => c.question === q.id)?.total || 0;
+    // 投票墙只使用公开候选与公开票，即使投屏的是发起人账号。
+    const publicLabels = q.publicOptions ?? q.options;
+    const privateLabels = props.wall
+      ? []
+      : (q.privateReport ?? q.privateOptions ?? []);
     const buckets =
-      props.data.buckets?.filter((v) => v.question === q.id) || [];
+      props.data.buckets?.filter(
+        (v) => v.question === q.id && (!props.wall || !v.confidential),
+      ) || [];
     const slots =
       q.type === "MATRIX"
         ? q.rows
@@ -30,7 +37,7 @@ const report = computed(() =>
         ? ["1", "2", "3", "4", "5"]
         : q.type === "NPS"
           ? Array.from({ length: 11 }, (_, i) => String(i))
-          : q.options;
+          : publicLabels;
     // 评分显示均值。推荐度按推荐者占比减去贬损者占比计算。
     const score = total
       ? buckets.reduce(
@@ -59,13 +66,22 @@ const report = computed(() =>
       index,
       summary,
       groups: slots.map((slot, i) => {
-        const items = labels.map((label) => {
-          const votes =
-            buckets.find(
-              (b) => b.label === label && b.slot === (slot ? i + 1 : 0),
-            )?.votes || 0;
+        // 同名的公开候选和私密补项分别计票，避免将私密票计入公开选项。
+        const items = [
+          ...labels.map((label) => ({ label, secret: false })),
+          ...privateLabels.map((label) => ({ label, secret: true })),
+        ].map(({ label, secret }) => {
+          const votes = buckets
+            .filter(
+              (b) =>
+                !!b.confidential === secret &&
+                b.label === label &&
+                b.slot === (slot ? i + 1 : 0),
+            )
+            .reduce((n, b) => n + b.votes, 0);
           return {
             label,
+            secret,
             votes,
             pct: total ? Math.round((votes / total) * 1000) / 10 : 0,
           };
@@ -111,7 +127,7 @@ function summaryFile() {
           csvRow([
             ...prefix,
             g.slot,
-            v.label,
+            v.secret ? v.label + "（私密）" : v.label,
             String(v.votes),
             v.pct + "%",
             r.summary,
@@ -201,11 +217,18 @@ async function exportAnswers() {
       </div>
       <div v-for="group in r.groups" :key="group.slot" class="sheet-results">
         <strong v-if="group.slot">{{ group.slot }}</strong>
-        <div v-for="item in group.items" :key="item.label">
+        <div
+          v-for="item in group.items"
+          :key="String(item.secret) + item.label"
+        >
           <div class="sheet-between">
-            <CommunityMessageBody compact :body="item.label" /><b
-              >{{ item.votes }} 票 · {{ item.pct }}%</b
-            >
+            <span
+              ><CommunityMessageBody compact :body="item.label" /><small
+                v-if="item.secret"
+              >
+                · 私密</small
+              ></span
+            ><b>{{ item.votes }} 票 · {{ item.pct }}%</b>
           </div>
           <progress max="100" :value="item.pct" />
         </div>

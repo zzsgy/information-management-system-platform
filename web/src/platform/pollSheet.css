@@ -21,6 +21,28 @@
 .sheet-basics h3 {
   margin-top: 4px;
 }
+.sheet-question .additions {
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+  gap: 10px;
+}
+.sheet-question .additions .sheet-row select {
+  width: auto;
+}
+.sheet-rules {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 152px), 1fr));
+  gap: 12px;
+}
+.sheet-rules select {
+  width: 100%;
+}
+.sheet-question button.sheet-badge {
+  cursor: pointer;
+  border: 1px solid var(--line);
+  color: var(--brand);
+  background: var(--surface);
+}
 .sheet-settings {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1.25fr)) minmax(0, 0.8fr) minmax(

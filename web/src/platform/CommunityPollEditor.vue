@@ -1,12 +1,16 @@
 <script setup lang="ts">
 import { computed, nextTick, ref } from "vue";
 import { api, profile } from "./api";
+import SheetDirectory from "./SheetDirectory.vue";
 import SheetForm from "./SheetForm.vue";
 import {
   type Question,
   type Sheet,
   type SheetData,
   choice,
+  candidateNames,
+  scopeNames,
+  privacyNames,
   hasOptions,
   lines,
   importQuestions,
@@ -29,6 +33,10 @@ function make(type: Question["type"]): Draft {
     min: 1,
     max: 2,
     open: false,
+    candidate: "TEXT",
+    scope: "ALL",
+    directory: false,
+    privacy: "PUBLIC",
     shuffle: false,
     ifId: "",
     ifValue: "",
@@ -77,7 +85,10 @@ function loadDraft(slot: Slot) {
     if (!raw) throw new Error();
     const value = JSON.parse(raw);
     if (!Array.isArray(value?.list) || !value.list.length) throw new Error();
-    doc.value = value;
+    doc.value = {
+      ...value,
+      list: value.list.map((q: Draft) => ({ ...make(q.type), ...q })),
+    };
     active = slot;
     savedSnapshot = raw;
     error.value = "";
@@ -117,6 +128,7 @@ function appendText() {
       doc.value.list.length === 1 &&
       !first.title &&
       !first.raw &&
+      !first.options.length &&
       !first.rowText
         ? []
         : doc.value.list;
@@ -140,7 +152,11 @@ function move(index: number, delta: number) {
 /** 复制时不复用旧题号，防止答卷字段重叠。 */
 async function add(source?: Draft, index = doc.value.list.length) {
   const next = make(insertType.value);
-  doc.value.list.splice(index, 0, source ? { ...source, id: next.id } : next);
+  doc.value.list.splice(
+    index,
+    0,
+    source ? { ...source, options: [...source.options], id: next.id } : next,
+  );
   await nextTick();
   root.value
     ?.querySelectorAll<HTMLInputElement>(".question-title")
@@ -149,10 +165,25 @@ async function add(source?: Draft, index = doc.value.list.length) {
 function sources(i: number) {
   return doc.value.list
     .slice(0, i)
-    .filter((v) => choice(v) && lines(v.raw).length);
+    .filter((v) => choice(v) && optionsFor(v).length);
 }
 function sourceLabels(i: number, id: string) {
-  return lines(sources(i).find((q) => q.id === id)?.raw || "");
+  const q = sources(i).find((q) => q.id === id);
+  return q ? optionsFor(q) : [];
+}
+/** 名册和自由文本分开暂存，避免切换来源时文字混入名册。 */
+function changeKind(q: Draft, kind: Question["candidate"]) {
+  q.candidate = kind;
+  q.directory = kind !== "TEXT";
+  q.scope = "ALL";
+  q.options = [];
+}
+function useScope(q: Draft, scope: Question["scope"]) {
+  q.scope = scope;
+  if (scope !== "ALL") q.directory = true;
+}
+function optionsFor(q: Draft) {
+  return choice(q) && q.directory ? q.options : lines(q.raw);
 }
 const questions = computed<Question[]>(() =>
   doc.value.list.map(({ raw, rowText, ...q }) => ({
@@ -160,7 +191,15 @@ const questions = computed<Question[]>(() =>
     title:
       q.title.trim() ||
       (doc.value.list.length === 1 ? doc.value.title.trim() : ""),
-    options: hasOptions(q) ? lines(raw) : [],
+    options: hasOptions(q)
+      ? choice(q) && q.directory
+        ? q.options
+        : lines(raw)
+      : [],
+    candidate: choice(q) ? q.candidate : "TEXT",
+    directory: choice(q) && q.directory,
+    scope: choice(q) ? q.scope : "ALL",
+    privacy: choice(q) && q.open ? q.privacy : "PUBLIC",
     rows: q.type === "MATRIX" ? lines(rowText) : [],
     open: choice(q) && q.open,
     shuffle: choice(q) && q.shuffle,
@@ -426,7 +465,100 @@ async function submit(test: boolean) {
             doc.list.length === 1 ? '填写题目，留空时使用主题' : '请填写题目'
           "
         />
-        <div v-if="hasOptions(q)" class="hub-fields">
+        <div v-if="choice(q)" class="sheet-rules">
+          <label
+            >候选类型<select
+              :value="q.candidate"
+              @change="
+                changeKind(
+                  q,
+                  ($event.target as HTMLSelectElement)
+                    .value as Question['candidate'],
+                )
+              "
+            >
+              <option
+                v-for="(label, key) in candidateNames"
+                :key="key"
+                :value="key"
+              >
+                {{ label }}
+              </option>
+            </select></label
+          >
+          <template v-if="q.candidate !== 'TEXT'">
+            <label
+              >投票范围<select
+                :value="q.scope"
+                @change="
+                  useScope(
+                    q,
+                    ($event.target as HTMLSelectElement)
+                      .value as Question['scope'],
+                  )
+                "
+              >
+                <option
+                  v-for="(label, key) in scopeNames"
+                  :key="key"
+                  :value="key"
+                >
+                  {{ label }}
+                </option>
+              </select></label
+            >
+            <label
+              >选项来源<select
+                v-model="q.directory"
+                :disabled="q.scope !== 'ALL'"
+              >
+                <option :value="true">仅系统名册</option>
+                <option :value="false">自由填写</option>
+              </select></label
+            >
+          </template>
+          <label v-if="q.open"
+            >补充项可见性<select v-model="q.privacy">
+              <option
+                v-for="(label, key) in privacyNames"
+                :key="key"
+                :value="key"
+              >
+                {{ label }}
+              </option>
+            </select></label
+          >
+        </div>
+        <small v-if="choice(q) && q.scope !== 'ALL'"
+          >按填写人所在部门筛选。可预设不同部门的候选，填写时仅展示符合范围的选项。候选不足且无法补充时跳过本题。</small
+        >
+        <div v-if="choice(q) && q.directory" class="sheet-stack">
+          <div class="sheet-row">
+            <strong>{{ q.open ? "起始选项（可留空）" : "候选选项" }}</strong
+            ><small>已选 {{ q.options.length }} / 50</small>
+          </div>
+          <div v-if="q.options.length" class="sheet-row">
+            <button
+              type="button"
+              class="sheet-badge"
+              v-for="label in q.options"
+              :key="label"
+              :aria-label="'移除 ' + label"
+              @click="q.options = q.options.filter((v) => v !== label)"
+            >
+              {{ label }}　×
+            </button>
+          </div>
+          <SheetDirectory
+            :candidate="q.candidate!"
+            scope="ALL"
+            :selected="q.options"
+            :disabled="q.options.length >= 50"
+            multiple
+            @pick="q.options.push($event)"
+          />
+        </div>
+        <div v-else-if="hasOptions(q)" class="hub-fields">
           <label v-if="q.type === 'MATRIX'"
             >矩阵行（最多 20 行）<textarea
               v-model="q.rowText"
@@ -462,6 +594,9 @@ async function submit(test: boolean) {
             ><input type="checkbox" v-model="q.shuffle" />随机排列选项</label
           >
         </div>
+        <small v-if="choice(q) && q.open && q.privacy !== 'PUBLIC'"
+          >私密补充项仅添加人和发起人可见，投票墙不展示。</small
+        >
         <div v-if="sources(i).length || q.ifId" class="sheet-flex">
           <span>显示条件</span
           ><select

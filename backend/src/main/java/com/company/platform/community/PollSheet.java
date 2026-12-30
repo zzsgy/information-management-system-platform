@@ -51,7 +51,7 @@ final class PollSheet {
         var output=new ArrayList<Map<String,Object>>();
         var ids=new HashSet<String>();
         for(var input:list) {
-            Inputs.only(input,"id","type","title","required","open","shuffle","min","max","options","rows","ifId","ifValue");
+            Inputs.only(input,"id","type","title","required","open","shuffle","min","max","options","rows","ifId","ifValue","candidate","scope","directory","privacy");
             String id=Inputs.text(input,"id",40);
             if(!id.matches("q[0-9a-zA-Z-]{1,39}") || !ids.add(id)) throw ApiFault.invalid("题目标识无效或重复");
             String type=Inputs.choice(input.get("type"),"SINGLE","MULTI","SELECT","RATING","NPS","TEXT","LONG","NUMBER","DATE","RANK","MATRIX");
@@ -59,6 +59,14 @@ final class PollSheet {
             fields.add(title);
             boolean open=flag(input,"open"), ordinary=CHOICE.contains(type);
             boolean selectable=ordinary||type.equals("RANK")||type.equals("MATRIX");
+            // 三种常规选择题才能启用名册和补项可见性；旧版请求默认普通文字和公开补充。
+            String candidate=Inputs.choice(input.getOrDefault("candidate","TEXT"),"PERSON","DEPT","TEXT");
+            String scope=Inputs.choice(input.getOrDefault("scope","ALL"),"ALL","SAME","OTHER");
+            String privacy=Inputs.choice(input.getOrDefault("privacy","PUBLIC"),"PUBLIC","PRIVATE","CHOICE");
+            boolean directory=flag(input,"directory");
+            if(!ordinary && !candidate.equals("TEXT") || candidate.equals("TEXT") && directory
+                    || !scope.equals("ALL") && !directory || !open && !privacy.equals("PUBLIC"))
+                throw ApiFault.invalid("请核对候选类型、部门范围与补充权限，限制部门时须从系统名册选取");
             if(open&&!ordinary) throw ApiFault.invalid("仅选择题允许补充选项");
             String source=Objects.toString(input.get("ifId"),"");
             String match=Objects.toString(input.get("ifValue"),"");
@@ -74,6 +82,7 @@ final class PollSheet {
             int max=type.equals("MULTI")?Inputs.integer(input.get("max"),1,min,50):1;
             if(!open&&type.equals("MULTI")&&max>options.size()) throw ApiFault.invalid("多选上限超过候选项数");
             output.add(Sql.map("id",id,"type",type,"title",title,"options",options,"rows",rows,"required",flag(input,"required"),
+                    "candidate",candidate,"scope",scope,"directory",directory,"privacy",privacy,
                     "min",min,"max",max,"open",open,"shuffle",ordinary&&flag(input,"shuffle"),
                     "ifId",source,"ifValue",source.isEmpty()?"":match));
         }
@@ -87,7 +96,7 @@ final class PollSheet {
         for(var q:questions(sheet)) {
             String id=(String)q.get("id"), type=(String)q.get("type"), source=(String)q.get("ifId");
             boolean visible=source.isEmpty()||answers.getOrDefault(source,List.of()).contains(q.get("ifValue"));
-            if(!visible) continue;
+            if(!visible || Boolean.TRUE.equals(q.get("unavailable"))) continue;
             String message="请检查题目「"+q.get("title")+"」";
             if(!incoming.containsKey(id)) {
                 if(Boolean.TRUE.equals(q.get("required"))) throw ApiFault.invalid(message+"，此题为必答");

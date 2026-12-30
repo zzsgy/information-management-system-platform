@@ -18,6 +18,24 @@ export const visibilityNames = {
   CLOSED: "截止后公开",
   OWNER: "仅发起人可见",
 } as const;
+/** 投票范围相对实际填写人，名册选项以姓名和工号、部门名称和编码区分。 */
+export const candidateNames = {
+  TEXT: "普通选项",
+  PERSON: "人员",
+  DEPT: "部门",
+} as const;
+export const scopeNames = {
+  ALL: "全员",
+  SAME: "本部门",
+  OTHER: "非本部门",
+} as const;
+export const privacyNames = {
+  PUBLIC: "公开",
+  PRIVATE: "私密",
+  CHOICE: "由添加人选择",
+} as const;
+export type Candidate = keyof typeof candidateNames;
+export type Scope = keyof typeof scopeNames;
 /** 题目及选项在发布后固定，开放征集仅可追加。 */
 export interface Question {
   id: string;
@@ -31,6 +49,15 @@ export interface Question {
   max: number;
   /** 是否接受员工补充、随机显示和依赖的前置选择。 */
   open: boolean;
+  candidate?: Candidate;
+  scope?: Scope;
+  privacy?: keyof typeof privacyNames;
+  directory?: boolean;
+  /** 名册候选不足时不强制作答。公开报表与私密报表各用独立列表。 */
+  unavailable?: boolean;
+  publicOptions?: string[];
+  privateOptions?: string[];
+  privateReport?: string[];
   shuffle: boolean;
   ifId: string;
   ifValue: string;
@@ -55,7 +82,13 @@ export interface SheetData {
   /** 按账号去重后的人数，预览时为空。 */
   voters?: number;
   counts?: { question: string; total: number }[];
-  buckets?: { question: string; label: string; slot: number; votes: number }[];
+  buckets?: {
+    question: string;
+    label: string;
+    slot: number;
+    votes: number;
+    confidential?: boolean;
+  }[];
 }
 /** 不同题型支持的配置与服务端保持一致。 */
 export const choice = (q: Question) =>
@@ -109,6 +142,7 @@ export function importQuestions(raw: string) {
 export function visibleQuestions(questions: Question[], answers: Answers) {
   const shown = new Set<string>();
   return questions.filter((q) => {
+    if (q.unavailable) return false;
     if (q.ifId && (!shown.has(q.ifId) || !answers[q.ifId]?.includes(q.ifValue)))
       return false;
     shown.add(q.id);

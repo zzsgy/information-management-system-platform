@@ -63,6 +63,12 @@ describe("多题投票和问卷", () => {
     expect(submission(questions, a)).toEqual({ q1: ["否"] });
     expect(visibleQuestions(questions, { ...a, q1: ["是"] })).toHaveLength(3);
   });
+  it("部门内无可投候选时跳过本题及其后续分支", () => {
+    const scoped = [first, { ...second, unavailable: true }, questions[2]];
+    const a = { q1: ["是"], q2: ["篮球", "其他"], q3: ["滑雪"] };
+    expect(visibleQuestions(scoped, a)).toEqual([first]);
+    expect(submission(scoped, a)).toEqual({ q1: ["是"] });
+  });
   it("不同题的必答、选择下限、矩阵漏填和排序完整性各自校验", () => {
     expect(issue(first)).toBeTruthy();
     expect(issue({ ...first, required: false }, ["  "])).toBe("");

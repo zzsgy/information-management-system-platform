@@ -35,6 +35,7 @@ public class CommunityPolls {
         // 新问卷复用主帖身份、重试及审核流程，不向旧单选表写入任何候选项。
         var fields=new ArrayList<>(List.of(title,description));
         Map<String,Object> definition=sheet?PollSheet.prepare(body,fields):null;
+        if(sheet) SheetOptions.validateInitial(db,definition);
         if(!sheet && !(body.get("allowOptions") instanceof Boolean)) throw ApiFault.invalid("请选择选项来源");
         boolean open=Boolean.TRUE.equals(body.get("allowOptions"));
         int limit=Inputs.integer(body.get("maxChoices"),1,1,20);
