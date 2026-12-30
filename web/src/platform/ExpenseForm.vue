@@ -144,7 +144,15 @@ async function save() {
           :disabled="!!tripId || !!servicePlate"
         >
           <option value="" disabled>请选择车牌</option>
-          <option v-if="tripId || servicePlate">{{ plate }}</option>
+          <option
+            v-if="
+              tripId ||
+              servicePlate ||
+              (source && !plates.some((v) => v.plate === plate))
+            "
+          >
+            {{ plate }}
+          </option>
           <option v-for="v in plates" :key="v.plate">{{ v.plate }}</option>
         </select></label
       >

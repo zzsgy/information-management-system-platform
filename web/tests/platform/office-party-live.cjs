@@ -318,6 +318,19 @@ async function main() {
     { ...dispatch, initialKm: "1020.4" },
     403,
   );
+  // 主管缺位时接手在途派车待办，复任后交回。行政经理不能设置任职。
+  const noLead = people.filter((p) => p.duty !== "SUPERVISOR");
+  await request(
+    am,
+    team,
+    { version: (await request(am, team)).version, people: noLead },
+    403,
+  );
+  await setupTeam(noLead);
+  assert.ok(await waiting(am, trips[0]));
+  assert.ok(!(await waiting(manager, trips[0])));
+  await setupTeam(people);
+  assert.ok(!(await waiting(am, trips[0])));
   const results = await Promise.all(
     [manager, deputy].map(async (s, i) => {
       const r = await s.ctx.request.put(
@@ -1019,7 +1032,7 @@ async function main() {
     "true",
   );
   const number = log.items[0].dispatchNo;
-  assert.match(number, /^BLK27-.+-\d{8}-\d{3,}$/);
+  assert.match(number, /^BLK27-.+-\d{8}-\d{2,}$/);
   await expect(m.locator(".detail-body")).toContainText(number);
   await expect(
     m.locator(".trip-record .charge").filter({ hasText: "停车" + suffix }),
@@ -1203,19 +1216,62 @@ async function main() {
   const billed = (await request(manager, "/office/trips?keyword=" + lateId))
     .items[0];
   assert.equal(billed.costs.length, 2);
-  await request(manager, late + "/check", {
+  await setupTeam(noLead);
+  assert.ok(await waiting(am, late));
+  await request(manager, late + "/check", { ...review, version: 3 }, 403);
+  await request(am, late + "/check", {
     ...review,
     version: 3,
     differences: [billed.costs[0].id, "parking"],
   });
   assert.equal((await lateNotices(manager)).length, 1);
+  await setupTeam(people);
+  // 已收车允许行政经理更正，未授予该岗位的车辆管理者无权移除。
+  const pageAdmin = await open(am, "vehicles?trip=" + lateId);
+  await button(pageAdmin, "更正行程").click();
+  const correction = pageAdmin.locator("dialog.office-dialog");
+  await correction.getByLabel("出车事宜").fill("更正记录 " + suffix);
+  await shot(pageAdmin, "correction");
+  await button(correction, "保存更正").click();
+  await expect(correction).toHaveCount(0);
+  await pageAdmin.close();
+  const revised = (await request(am, "/office/trips?keyword=" + lateId))
+    .items[0];
+  assert.equal(revised.purpose, "更正记录 " + suffix);
+  await request(manager, late + "/remove", { version: revised.version }, 403);
+  await request(am, late + "/remove", { version: revised.version - 1 }, 409);
+  await request(am, "/office/car-costs/" + billed.costs[1].id + "/remove", {
+    version: 1,
+  });
+  await request(am, late + "/remove", { version: revised.version + 1 });
+  assert.equal((await request(am, "/office/trips?keyword=" + lateId)).total, 0);
+  assert.equal(
+    (
+      await request(am, "/office/car-costs?plate=" + encodeURIComponent(plate))
+    ).items.some((e) => e.tripId === lateId),
+    false,
+  );
+  const spare = "/office/vehicles/" + randomUUID();
+  const sparePlate = "测·" + suffix.toUpperCase();
+  await request(am, spare, { ...vehicle, plate: sparePlate });
+  await request(am, spare, {
+    ...vehicle,
+    plate: sparePlate,
+    model: "测试车辆",
+    version: 1,
+  });
+  await request(am, spare + "/remove", { version: 2 });
+  assert.ok(
+    !(await request(am, "/office/fleet")).some((v) => v.plate === sparePlate),
+  );
+  console.log("主管空缺、恢复转交、行政更正移除及费用撤回通过");
   // 在未来同一天先撤销、再派同一车辆，单号不变且旧号永不复用。
   const planned = period(2880, 2940);
   const day = new Date(Date.parse(planned.startsAt) + 8 * 3600000)
     .toISOString()
     .slice(0, 10)
     .replaceAll("-", "");
-  for (const serial of ["001", "002"]) {
+  for (const serial of ["01", "02"]) {
     const id = randomUUID();
     const path = "/office/trips/" + id;
     await request(am, path + "/direct", {

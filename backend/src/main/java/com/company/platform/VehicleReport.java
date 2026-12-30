@@ -17,7 +17,7 @@ final class VehicleReport {
         Map.entry("RETURN","已出车"),Map.entry("CHECK","待主管收车"),Map.entry("RETURNED","已收车"),
         Map.entry("REJECTED","已驳回"),Map.entry("CANCELLED","已取消"));
     static final Map<String,String> ACTIONS=Map.ofEntries(
-        Map.entry("apply","申请用车"),Map.entry("direct","直接派车"),Map.entry("approve","审批通过"),
+        Map.entry("amend","更正行程"),Map.entry("apply","申请用车"),Map.entry("direct","直接派车"),Map.entry("approve","审批通过"),
         Map.entry("reject","驳回申请"),Map.entry("cancel","取消申请"),Map.entry("dispatch","安排派车"),
         Map.entry("assign","关联司机"),Map.entry("meter","登记初始里程"),Map.entry("depart","登记出车"),
         Map.entry("return","登记回厂"),Map.entry("check","确认收车"),Map.entry("void","撤销派车"));

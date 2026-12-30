@@ -55,7 +55,7 @@ public class OfficeWorkController {
             .body(data);
     }
 
-    /** UUID 标识单据。行程按当前节点验权，车辆主管仅能单独维护保险和保养，其他业务除签到外要求本项管理权；越权 403、不可见 404、版本或状态冲突 409。 */
+    /** UUID 标识单据。行程按当前节点验权，行政经理可更正移除车辆与行程，主管可维护保险和保养，其他业务除签到外要求本项管理权；越权 403、不可见 404、版本或状态冲突 409。 */
     @PutMapping({"/{section:vehicles|trips|development|events|briefs}/{id}", "/{section:vehicles|trips|development|events|briefs}/{id}/{action}"})
     public Object save(@PathVariable String section, @PathVariable UUID id,
                        @PathVariable(required=false) String action, @RequestBody Map<String,Object> body,

@@ -130,7 +130,7 @@ export interface Trip {
   differenceNote?: string;
   /** 费用按行返回，偏差选择绑定流水编号，重复项目不合并。 */
   costs?: { id: string; item: string; amount: number; note: string }[];
-  events: { action: Action; name: string; createdAt: string }[];
+  events: { action: Action | "amend"; name: string; createdAt: string }[];
 }
 /** 车库核对字段及缺少费用项的兜底选项。 */
 export const reviewFields: Record<string, string> = {

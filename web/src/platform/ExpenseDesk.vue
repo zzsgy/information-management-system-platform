@@ -4,13 +4,20 @@ import { computed, ref, watch, onMounted } from "vue";
 import Icon from "../preview/PlatformIcon.vue";
 import { api, can, query, profile } from "./api";
 import { money, categories, vehicleItems, type Expense } from "./expenses";
+import VehicleRemove from "./VehicleRemove.vue";
 import ExpenseForm from "./ExpenseForm.vue";
 /** 车辆管理显示车费明细；独立费用菜单展示获授权的全部分类。 */
-const props = defineProps<{ vehicle?: boolean; supervisor?: boolean }>();
-const manage = computed(() =>
-  can(props.vehicle ? "PLATFORM.VEHICLE_MANAGE" : "PLATFORM.EXPENSE_MANAGE"),
+const props = defineProps<{
+  vehicle?: boolean;
+  supervisor?: boolean;
+  admin?: boolean;
+}>();
+const manage = computed(
+  () =>
+    (props.vehicle && props.admin) ||
+    can(props.vehicle ? "PLATFORM.VEHICLE_MANAGE" : "PLATFORM.EXPENSE_MANAGE"),
 );
-/** 主管可新增费用，更正已有记录沿用原管理权限。 */
+/** 主管可新增费用，行政经理在车辆入口额外获得更正与移除权限。 */
 const register = computed(
   () => manage.value || (props.vehicle && props.supervisor),
 );
@@ -456,6 +463,13 @@ function saved() {
                 </td>
                 <td v-if="manage" class="actions">
                   <button class="text-button" @click="edit(r)">更正</button>
+                  <VehicleRemove
+                    v-if="vehicle && admin"
+                    section="car-costs"
+                    :row="r"
+                    :label="r.plate + ' · ' + r.item + ' ' + money(r.amount)"
+                    @saved="load(1, false)"
+                  />
                 </td>
               </tr>
             </tbody>

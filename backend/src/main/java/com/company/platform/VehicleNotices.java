@@ -60,7 +60,7 @@ public class VehicleNotices {
               to_char(t.ends_at AT TIME ZONE 'Asia/Shanghai','MM-DD HH24:MI')||' 回厂'
             FROM portal.office_trip t JOIN portal.office_vehicle v ON v.id=t.vehicle_id
             CROSS JOIN portal.vehicle_staff s
-            WHERE (?::uuid IS NULL OR t.id=?) AND s.duty IN ('SUPERVISOR','ADMIN')
+            WHERE t.removed_at IS NULL AND (?::uuid IS NULL OR t.id=?) AND s.duty IN ('SUPERVISOR','ADMIN')
             AND t.state='DISPATCHED' AND t.departed_at IS NOT NULL AND t.arrived_at IS NULL AND t.ends_at<now()
             ON CONFLICT DO NOTHING
             """,trip,trip);

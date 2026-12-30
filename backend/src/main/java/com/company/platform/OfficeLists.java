@@ -26,7 +26,7 @@ public class OfficeLists {
                                   AND a.duty IN ('ADMIN','SUPERVISOR')) AS detail
                         FROM (SELECT 1) x LEFT JOIN portal.trip_handler h ON h.id=t.id AND h.user_id=q.viewer
                     ) access
-                    WHERE (access.detail OR access.handler OR t.applicant_id=q.viewer OR t.dept_by=q.viewer
+                    WHERE t.removed_at IS NULL AND (access.detail OR access.handler OR t.applicant_id=q.viewer OR t.dept_by=q.viewer
                        OR t.admin_by=q.viewer OR t.dispatched_by=q.viewer)
                     """;
 
@@ -46,14 +46,14 @@ public class OfficeLists {
         return switch (section) {
             case "vehicles" -> new Listing("v.id,v.plate,v.model,v.seats,v.state,v.version,v.insurance_from,v.insurance_to,v.next_service", """
                     portal.office_vehicle v
-                    WHERE (q.category='' OR q.category=v.state)
+                    WHERE v.removed_at IS NULL AND (q.category='' OR q.category=v.state)
                       AND strpos(lower(concat_ws(' ',v.plate,v.model)),q.kw)>0
                     """, "v.created_at DESC,v.id", Set.of("ACTIVE","SERVICE","INACTIVE"));
             case "trips" -> new Listing("""
                     t.id,u.name AS applicant,t.applicant_id=q.viewer AS mine,t.destination,t.purpose,t.passengers,
                     t.starts_at,t.ends_at,t.state,v.plate,t.driver,t.reason,t.returned_at,t.version,
                     t.rider,t.department,t.departed_at,t.out_km,t.in_km,t.distance,t.car_check,t.clean_check,t.check_note,
-                    t.dispatch_prefix || '-' || lpad(t.dispatch_serial::text,greatest(3,length(t.dispatch_serial::text)),'0') AS dispatch_no,
+                    t.dispatch_prefix || '-' || lpad(t.dispatch_serial::text,greatest(2,length(t.dispatch_serial::text)),'0') AS dispatch_no,
                     s.stage,t.direct,t.dispatch_note,t.arrived_at,t.checked_at,access.handler,
                     t.departed_at IS NOT NULL AND t.arrived_at IS NULL AND t.state='DISPATCHED' AND t.ends_at<now() AS overdue,
                     CASE WHEN s.stage='DEPART' THEN meter.km END AS previous_km,
@@ -159,7 +159,7 @@ public class OfficeLists {
         args.addAll(history.keySet());
         for(var row:db.rows("""
                 SELECT vehicle_id,id,occurred_on,odometer,next_service,CASE WHEN ? THEN note END AS note
-                FROM portal.office_expense WHERE item='保养' AND vehicle_id IN (
+                FROM portal.office_expense WHERE removed_at IS NULL AND item='保养' AND vehicle_id IN (
                 """+slots+") ORDER BY occurred_on DESC,updated_at DESC,id DESC",args.toArray()))
             history.get(row.get("vehicle_id")).add(Sql.view(row,"id,occurred_on,odometer,next_service,note"));
     }
@@ -223,7 +223,7 @@ public class OfficeLists {
         if(costs.isEmpty()) return;
         String slots=String.join(",",Collections.nCopies(costs.size(),"?"));
         for(var row:db.rows("SELECT trip_id,id,item,amount,note,occurred_on,department FROM portal.office_expense "+
-                "WHERE trip_id IN ("+slots+") ORDER BY updated_at,id",costs.keySet().toArray()))
+                "WHERE removed_at IS NULL AND trip_id IN ("+slots+") ORDER BY updated_at,id",costs.keySet().toArray()))
             costs.get(row.get("trip_id")).add(Sql.view(row,"id,item,amount,note,occurred_on,department"));
     }
 

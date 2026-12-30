@@ -66,17 +66,17 @@ public class OfficeOptions {
                      bool_or(t.arrived_at IS NOT NULL) AS review,bool_or(t.departed_at IS NOT NULL) AS driving,
                      bool_or(t.starts_at<=now()) AS occupied,bool_or(t.starts_at>now()) AS reserved,
                      bool_or(t.ends_at<=now() OR (least(t.starts_at,t.departed_at)<plan.ends_at AND t.ends_at>plan.starts_at)) AS conflict
-              FROM portal.office_trip t WHERE t.vehicle_id=v.id AND t.state='DISPATCHED'
+              FROM portal.office_trip t WHERE t.vehicle_id=v.id AND t.removed_at IS NULL AND t.state='DISPATCHED'
             ) busy ON true
             -- 先确定这辆车实际展示的行程，再核权。不能用可见的下一笔预约替代不可见的当前行程。
             CROSS JOIN (SELECT ?::uuid AS viewer,?::boolean AS manager) q
             LEFT JOIN LATERAL (
               SELECT coalesce(t.rider,u.name) AS rider,t.destination,t.ends_at
               FROM (SELECT * FROM portal.office_trip
-                    WHERE vehicle_id=v.id AND state='DISPATCHED'
+                    WHERE vehicle_id=v.id AND removed_at IS NULL AND state='DISPATCHED'
                     ORDER BY (departed_at IS NOT NULL) DESC,starts_at,id LIMIT 1) t
               JOIN iam.user_account u ON u.id=t.applicant_id
-            """+OfficeLists.TRIP_VISIBILITY+") visible ON true ORDER BY v.plate",dispatch,trip,actor.userId(),manage);
+            """+OfficeLists.TRIP_VISIBILITY+") visible ON true WHERE v.removed_at IS NULL ORDER BY v.plate",dispatch,trip,actor.userId(),manage);
         return ApiController.envelope("OK","读取成功",rows,ApiController.requestId(request));
     }
 }

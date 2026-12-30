@@ -23,9 +23,14 @@ public class VehiclePeople {
         this.notices=notices;
     }
 
-    /** 仅在任、有效的具名车辆主管可以维护车险和保养计划。写操作先锁定岗位配置。 */
+    /** 行政经理可更正业务记录，但不会因此取得流程人员设置权限。 */
+    static boolean admin(Sql db,UUID user) {
+        return db.count("SELECT count(*) FROM portal.vehicle_staff WHERE user_id=? AND duty='ADMIN'",user)>0;
+    }
+
+    /** 费用、保险、保养允许主管及行政经理维护。待办资格仍按实际节点判断。 */
     static boolean supervisor(Sql db,UUID user) {
-        return db.count("SELECT count(*) FROM portal.vehicle_staff WHERE user_id=? AND duty='SUPERVISOR'",user)>0;
+        return db.count("SELECT count(*) FROM portal.vehicle_staff WHERE user_id=? AND duty IN ('SUPERVISOR','ADMIN')",user)>0;
     }
 
     /** 车辆账号只读本人职责；派车岗额外获得驾驶员名单，管理者可查看三项完整配置。 */
@@ -82,12 +87,11 @@ public class VehiclePeople {
                 """,duty,Inputs.uuid(p.get("id")))!=1) throw ApiFault.invalid("请移除重复或无车辆权限的人员");
         }
         if(db.count("""
-            SELECT count(*) FROM portal.office_trip t WHERE t.state IN ('PENDING','DISPATCHED')
-            AND (NOT EXISTS (SELECT 1 FROM portal.vehicle_staff WHERE duty='SUPERVISOR')
-              OR NOT EXISTS (SELECT 1 FROM portal.vehicle_staff WHERE duty='ADMIN' AND
+            SELECT count(*) FROM portal.office_trip t WHERE t.removed_at IS NULL AND t.state IN ('PENDING','DISPATCHED')
+            AND (NOT EXISTS (SELECT 1 FROM portal.vehicle_staff WHERE duty='ADMIN' AND
                 (t.state<>'PENDING' OR t.admin_by IS NOT NULL OR user_id<>t.applicant_id))
               OR NOT EXISTS (SELECT 1 FROM portal.vehicle_staff WHERE duty='DRIVER'))
-            """)>0) throw ApiFault.conflict("仍有未完成行程，请保留车辆主管、司机及能办理审批的行政经理");
+            """)>0) throw ApiFault.conflict("仍有未完成行程，请保留司机及能办理审批的行政经理");
         // 司机撤任时退回关联驾驶员节点，绝不按姓名或随机账号交接驾驶任务。
         db.update("UPDATE portal.vehicle_policy SET version=version+1");
         notices.refresh(null);

@@ -12,9 +12,10 @@ const version = props.team.version;
 const draft = ref([...(props.team.people || [])]);
 const selected = ref<Duty>("ADMIN");
 const hints: Record<Duty, string> = {
-  ADMIN: "审批部门已通过的申请，可直接派车，接收派车、出车、逾期及回厂消息。",
+  ADMIN:
+    "负责行政审批、直派及车辆记录更正和移除。没有在任车辆主管时，自动接手主管职责和待办。",
   SUPERVISOR:
-    "可直接派车，办理首次里程、收车核对及费用登记，维护保险与保养记录。",
+    "办理派车、首次里程、收车核对及费用登记，维护保险与保养。空缺时由行政经理代办。",
   DRIVER: "办理指派给本人的出车检查、回厂登记和随车费用填写。",
 };
 /** 仅从已具备车辆访问权限的具名账号中选择。 */

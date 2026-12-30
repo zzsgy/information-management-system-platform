@@ -22,16 +22,20 @@ public class VehicleFlow {
 
     /** 账号已具备车辆入口权限。先固定岗位，再锁申请和车辆；任一人办结后其他同岗待办同步结束。 */
     void handle(UUID id,String action,Map<String,Object> body,UUID user) {
-        db.required("SELECT singleton FROM portal.vehicle_policy FOR SHARE");
+        // 行政更正可能同时影响两台车、费用与待办，独占岗位版本锁与办理、费用写入互斥。
+        db.required("SELECT singleton FROM portal.vehicle_policy FOR "+(Set.of("remove","amend").contains(action)?"UPDATE":"SHARE"));
         if(action.isEmpty() || action.equals("direct")) {
             create(id,user,body,action.equals("direct"));
         } else {
             // 以单据版本阻止重复提交。用户无权办理时不接受指定下一节点。
-            var row=db.required("SELECT * FROM portal.office_trip WHERE id=? AND (? OR applicant_id=?) FOR UPDATE",
+            var row=db.required("SELECT * FROM portal.office_trip WHERE id=? AND removed_at IS NULL AND (? OR applicant_id=?) FOR UPDATE",
                     id,!action.equals("cancel"),user);
             checkVersion(row,body);
             String stage=(String)db.required("SELECT stage FROM portal.trip_stage WHERE id=?",id).get("stage");
-            if(action.equals("cancel")) {
+            if(action.equals("amend") || action.equals("remove")) {
+                requireDuty(user,"ADMIN");
+                VehicleChanges.update(db,id,row,body,action.equals("remove"));
+            } else if(action.equals("cancel")) {
                 Inputs.only(body,"version");
                 if(!"PENDING".equals(row.get("state"))) throw ApiFault.conflict("仅可取消尚未派出的申请");
                 db.update("UPDATE portal.office_trip SET state='CANCELLED' WHERE id=?",id);
@@ -86,14 +90,17 @@ public class VehicleFlow {
         }
         // 节点改变后重新计算收件人，避免因岗位缺失出现无人办理的申请。
         if(db.count("""
-            SELECT count(*) FROM portal.office_trip t WHERE id=? AND state IN ('PENDING','DISPATCHED')
+            SELECT count(*) FROM portal.office_trip t WHERE id=? AND removed_at IS NULL AND state IN ('PENDING','DISPATCHED')
               AND NOT EXISTS(SELECT 1 FROM portal.trip_handler h WHERE h.id=t.id)
             """,id)>0) throw ApiFault.conflict("下一节点无人办理，请检查部门负责人、车辆访问权限及流程人员，申请人不能自审");
         db.update("INSERT INTO portal.trip_event(trip_id,version,actor_id,action) SELECT id,version,?,? FROM portal.office_trip WHERE id=?",
                 user,action.isEmpty()?"apply":action,id);
         // 首次录表还会改变同车其他预约的下一步骤，一并推送对应司机。
-        notices.refresh(body.containsKey("initialKm") ? null : id);
+        notices.refresh(body.containsKey("initialKm") || action.equals("remove") || action.equals("amend") ? null : id);
     }
+
+    /** 台账信息变更后重建任务摘要。 */
+    void refreshTasks() { notices.refresh(null); }
 
     /** 用车人只收本人申请的派车、驳回和收车结果。 */
     private void inform(UUID id,String kind,String title) {
@@ -112,8 +119,8 @@ public class VehicleFlow {
         } else Inputs.only(body,"destination","purpose","passengers","startsAt","endsAt");
         var period=period(body);
         if(!period.end().isAfter(OffsetDateTime.now())) throw ApiFault.invalid("预计归还时间须晚于当前时间");
-        if(db.count("SELECT count(DISTINCT duty) FROM portal.vehicle_staff WHERE duty IN ('ADMIN','SUPERVISOR','DRIVER') AND (? OR duty<>'ADMIN' OR user_id<>?)",direct,user)!=3)
-            throw ApiFault.conflict("请先配置行政经理、车辆主管和司机，行政审批人不能是申请人");
+        if(db.count("SELECT count(DISTINCT duty) FROM portal.vehicle_staff WHERE duty IN ('ADMIN','DRIVER') AND (? OR duty<>'ADMIN' OR user_id<>?)",direct,user)!=2)
+            throw ApiFault.conflict("请先配置行政经理和司机，行政审批人不能是申请人");
         inserted(db.update("""
             INSERT INTO portal.office_trip(id,applicant_id,destination,purpose,passengers,starts_at,ends_at,rider,department,department_id,direct)
             SELECT ?,id,?,?,?,?,?,name,department,department_id,? FROM portal.vehicle_person WHERE id=? ON CONFLICT DO NOTHING
@@ -140,20 +147,22 @@ public class VehicleFlow {
     /** 同车锁内检查计划时段、座位和逾期占用，相邻行程可首尾相接。 */
     private void dispatch(UUID id,Map<String,Object> row,Map<String,Object> body,UUID user) {
         var driver=driver(body);
-        var car=db.one("SELECT id,state,seats,plate FROM portal.office_vehicle WHERE plate=? FOR UPDATE",plate(body));
+        var car=db.one("SELECT id,state,seats,plate FROM portal.office_vehicle WHERE plate=? AND removed_at IS NULL FOR UPDATE",plate(body));
         if(car==null || !"ACTIVE".equals(car.get("state"))) throw ApiFault.conflict("请选择可调度的台账车辆");
         if((int)car.get("seats")<=(int)row.get("passengers")) throw ApiFault.conflict("车辆座位不足，请预留驾驶员座位");
         var start=instant(row,"starts_at");
         var end=instant(row,"ends_at");
         if(!end.isAfter(OffsetDateTime.now())) throw ApiFault.conflict("申请时段已结束，请驳回后重新申请");
         if(db.count("""
-            SELECT count(*) FROM portal.office_trip WHERE vehicle_id=? AND state='DISPATCHED'
+            SELECT count(*) FROM portal.office_trip WHERE removed_at IS NULL AND vehicle_id=? AND state='DISPATCHED'
             AND (ends_at<=now() OR (least(starts_at,departed_at)<? AND ends_at>?))
             """,car.get("id"),end,start)>0) throw ApiFault.conflict("该车在申请时段已有安排，请更换车辆");
         if(body.containsKey("initialKm")) init(car.get("id"),body,user);
         // 已锁住本车记录，按计划出发的北京时间取当天的下一号。撤销保留编号，事务回滚则不占号。
-        String prefix="BLK27-"+car.get("plate")+"-"+start.atZoneSameInstant(ZoneId.of("Asia/Shanghai"))
+        String prefix="BLK27-"+car.get("plate").toString().replaceAll("[·.．•・]","")+"-"+start.atZoneSameInstant(ZoneId.of("Asia/Shanghai"))
             .toLocalDate().format(java.time.format.DateTimeFormatter.BASIC_ISO_DATE);
+        // 不同台账可能仅有分隔点差异，按去点前缀再串行取号。
+        db.required("SELECT 1 AS locked FROM pg_advisory_xact_lock(hashtextextended(?,27))",prefix);
         long serial=db.count("SELECT coalesce(max(dispatch_serial),0)+1 FROM portal.office_trip WHERE dispatch_prefix=?",prefix);
         db.update("""
             UPDATE portal.office_trip SET dispatch_prefix=?,dispatch_serial=?,state='DISPATCHED',vehicle_id=?,driver_id=?,driver=?,dispatched_by=?,
@@ -169,7 +178,7 @@ public class VehicleFlow {
         requireDuty(user,"SUPERVISOR");
         if(db.update("""
             UPDATE portal.office_vehicle v SET first_km=? WHERE v.id=? AND first_km IS NULL
-            AND NOT EXISTS(SELECT 1 FROM portal.office_trip t WHERE t.vehicle_id=v.id AND t.in_km IS NOT NULL)
+            AND NOT EXISTS(SELECT 1 FROM portal.office_trip t WHERE t.removed_at IS NULL AND t.vehicle_id=v.id AND t.in_km IS NOT NULL)
             """,decimal(body.get("initialKm"),1,"首次公里数"),car)!=1)
             throw ApiFault.conflict("已有里程记录，请刷新车辆信息");
     }
@@ -194,7 +203,7 @@ public class VehicleFlow {
     }
 
     /** 可选说明为空时不保存占位符，非空限制五百字。 */
-    private static String note(Map<String,Object> body,String key) {
+    static String note(Map<String,Object> body,String key) {
         if(body.get(key)==null) return "";
         if(!(body.get(key) instanceof String value) || value.length()>500) throw ApiFault.invalid("说明最多 500 字");
         return value.strip();
@@ -209,7 +218,7 @@ public class VehicleFlow {
         if(time.isBefore(instant(row,"starts_at").truncatedTo(ChronoUnit.MINUTES)) || !time.isBefore(instant(row,"ends_at")))
             throw ApiFault.invalid("出车时间应在计划用车时段内");
         if(db.count("""
-            SELECT count(*) FROM portal.office_trip WHERE vehicle_id=? AND id<>?
+            SELECT count(*) FROM portal.office_trip WHERE removed_at IS NULL AND vehicle_id=? AND id<>?
               AND ((state='DISPATCHED' AND (departed_at IS NOT NULL OR starts_at<=?))
                 OR (state='RETURNED' AND returned_at>?))
             """,vehicle,id,time,time)>0) throw ApiFault.conflict("请核对前一趟的收车时间及未完成行程");
@@ -270,7 +279,7 @@ public class VehicleFlow {
         Inputs.only(body,"version","review","differences","differenceNote");
         lockCar(row);
         Set<String> charges=new HashSet<>();
-        for(var cost:db.rows("SELECT id FROM portal.office_expense WHERE trip_id=?",id)) charges.add(cost.get("id").toString());
+        for(var cost:db.rows("SELECT id FROM portal.office_expense WHERE trip_id=? AND removed_at IS NULL",id)) charges.add(cost.get("id").toString());
         var selected=differences(body,charges);
         db.update("""
             UPDATE portal.office_trip SET state='RETURNED',returned_at=arrived_at,checked_by=?,checked_at=now(),

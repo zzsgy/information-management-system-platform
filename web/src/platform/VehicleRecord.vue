@@ -100,6 +100,7 @@ function period(start: string, end: string) {
     <div v-if="expanded" :id="'trip-' + row.id" class="detail-body">
       <section>
         <h4>行程详情</h4>
+        <div class="office-actions"><slot name="corrections" /></div>
         <dl>
           <template v-if="row.dispatchNo"
             ><dt>派车单号</dt>
@@ -166,7 +167,8 @@ function period(start: string, end: string) {
         <p v-if="!row.events.length">暂无办理记录</p>
         <div class="event" v-for="(event, index) in row.events" :key="index">
           <time>{{ dateTime(event.createdAt) }}</time
-          ><b>{{ event.name }}</b> {{ titles[event.action] }}
+          ><b>{{ event.name }}</b>
+          {{ event.action === "amend" ? "更正行程" : titles[event.action] }}
         </div>
       </section>
     </div>

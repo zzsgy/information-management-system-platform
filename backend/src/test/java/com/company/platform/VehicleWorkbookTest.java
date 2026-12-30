@@ -12,6 +12,11 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /** 从实际下载的字节重新打开工作簿，校验 Excel 最终接收的数据类型和版式。 */
 class VehicleWorkbookTest {
+    /** 用时按完整分钟计算，尚未回厂时不填零。 */
+    @Test void durations() {
+        assertEquals("1天2时3分",VehiclePdf.duration("2026-12-28T00:00:00Z","2026-12-29T02:03:35Z"));
+        assertEquals("",VehiclePdf.duration("2026-12-28T00:00:00Z",null));
+    }
     /** 在北京时间跨年时出发，目的地模拟可能被表格软件误识别的文本。 */
     private static Map<String,Object> trip() {
         return Sql.map("id",UUID.randomUUID(),"stage","RETURNED","destination","=1+1",
@@ -48,7 +53,7 @@ class VehicleWorkbookTest {
     @Test void formRespectsAccessAndPaperSize() throws IOException {
         for(boolean detailed:List.of(false,true)) {
             var t=new HashMap<>(trip());
-            t.put("dispatchNo","BLK27-甘A12345-20270101-001");
+            t.put("dispatchNo","BLK27-甘A12345-20270101-01");
             t.put("parking", "测试停车位");
             t.put("events",List.of(Sql.map("action","dispatch","name","经办人","createdAt","2026-12-31T15:30:00Z")));
             if(detailed) {

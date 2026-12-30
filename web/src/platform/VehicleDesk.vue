@@ -7,6 +7,8 @@ import VehicleTeam from "./VehicleTeam.vue";
 import VehicleTripForm from "./VehicleTripForm.vue";
 import VehicleFleet from "./VehicleFleet.vue";
 import VehicleExport from "./VehicleExport.vue";
+import VehicleCorrection from "./VehicleCorrection.vue";
+import VehicleRemove from "./VehicleRemove.vue";
 import VehicleRecord from "./VehicleRecord.vue";
 import { api, can } from "./api";
 import OfficeList from "./OfficeList.vue";
@@ -48,11 +50,16 @@ const manager = computed(() => can("PLATFORM.VEHICLE_MANAGE"));
 const team = ref<Team>({ version: 0, duties: [] }),
   editingTeam = ref(false);
 const supervisor = computed(() => team.value.duties.includes("SUPERVISOR"));
+/** 业务维护不授予流程人员配置权。主管空缺时，服务端另返回生效的主管职责。 */
+const admin = computed(() => team.value.duties.includes("ADMIN"));
+const ledgerEditor = computed(() => manager.value || admin.value);
+const care = computed(() => supervisor.value || admin.value);
+const correction = ref<Trip>();
 const direct = computed(
   () => supervisor.value || team.value.duties.includes("ADMIN"),
 );
 /** 车辆主管可登记本模块费用，不据此开放行政费用或流程人员设置。 */
-const costsAllowed = computed(() => manager.value || supervisor.value);
+const costsAllowed = computed(() => ledgerEditor.value || supervisor.value);
 const exported = ref<{ row?: Trip }>();
 const servicePlate = ref<string>();
 const page = ref("trips");
@@ -146,14 +153,15 @@ function saveCar() {
     insuranceTo,
     nextService,
   } = car.value!;
-  const care = supervisor.value
-    ? {
-        insuranceFrom: insuranceFrom || null,
-        insuranceTo: insuranceTo || null,
-        nextService: nextService || null,
-      }
-    : undefined;
-  if (!manager.value)
+  const care =
+    supervisor.value || admin.value
+      ? {
+          insuranceFrom: insuranceFrom || null,
+          insuranceTo: insuranceTo || null,
+          nextService: nextService || null,
+        }
+      : undefined;
+  if (!ledgerEditor.value)
     return saveOffice("/office/vehicles/" + id + "/care", { version, ...care });
   return saveOffice("/office/vehicles/" + id, {
     plate,
@@ -169,6 +177,7 @@ function saved() {
   if ((form.value && !form.value.trip) || (car.value && !car.value.version))
     list.value?.reset();
   else void list.value?.refresh();
+  correction.value = undefined;
   form.value = undefined;
   car.value = undefined;
   editingTeam.value = false;
@@ -181,6 +190,7 @@ function saved() {
     v-if="page === 'costs' && costsAllowed"
     vehicle
     :supervisor="supervisor"
+    :admin="admin"
     ><div class="office-tabs travel-tabs">
       <button
         v-for="tab in sections"
@@ -240,7 +250,7 @@ function saved() {
           <Icon name="plus" :size="16" />申请用车
         </button>
       </template>
-      <button v-if="manager && ledger" class="primary" @click="edit()">
+      <button v-if="ledgerEditor && ledger" class="primary" @click="edit()">
         <Icon name="plus" :size="16" />登记车辆
       </button>
       <a v-if="focusId" href="#/vehicles" class="secondary">全部用车单</a>
@@ -281,19 +291,26 @@ function saved() {
         </div>
         <div class="office-actions">
           <button
-            v-if="supervisor"
+            v-if="care"
             class="secondary"
             @click="servicePlate = row.plate"
           >
             登记保养
           </button>
           <button
-            v-if="manager || supervisor"
+            v-if="ledgerEditor || supervisor"
             class="secondary"
             @click="edit(row)"
           >
-            {{ manager ? "编辑车辆" : "维护档案" }}
+            {{ ledgerEditor ? "编辑车辆" : "维护档案" }}
           </button>
+          <VehicleRemove
+            v-if="admin"
+            section="vehicles"
+            :row="row"
+            :label="'车辆 ' + row.plate"
+            @saved="saved"
+          />
         </div>
         <details v-if="row.services?.length">
           <summary>
@@ -358,9 +375,30 @@ function saved() {
           登记费用
         </button>
         <button class="secondary" @click="exported = { row }">导出表单</button>
+        <template v-if="admin" #corrections>
+          <button type="button" class="text-button" @click="correction = row">
+            更正行程
+          </button>
+          <VehicleRemove
+            section="trips"
+            :row="row"
+            :label="
+              '行程 ' + (row.plate || row.rider) + ' · ' + row.destination
+            "
+            @saved="saved"
+          />
+        </template>
       </VehicleRecord>
     </template>
   </OfficeList>
+  <VehicleCorrection
+    v-if="correction && admin"
+    :row="correction"
+    :team="team"
+    :fleet="fleet"
+    @close="correction = undefined"
+    @saved="saved"
+  />
   <VehicleExport
     v-if="exported"
     :row="exported.row"
@@ -396,19 +434,21 @@ function saved() {
   />
   <OfficeDialog
     v-if="car"
-    :title="!manager ? '维护车辆档案' : car.version ? '编辑车辆' : '登记车辆'"
+    :title="
+      !ledgerEditor ? '维护车辆档案' : car.version ? '编辑车辆' : '登记车辆'
+    "
     :action="car.version ? '保存修改' : '登记车辆'"
     :save="saveCar"
     @close="car = undefined"
     @saved="saved"
   >
-    <div v-if="manager" class="flow-dialog-fields">
+    <div v-if="ledgerEditor" class="flow-dialog-fields">
       <label
         >车牌号<input
           v-model.trim="car.plate"
           maxlength="16"
           required
-          :readonly="!!car.version"
+          :readonly="!!car.version && !admin"
       /></label>
       <label
         >车型<input v-model.trim="car.model" maxlength="60" required
@@ -430,7 +470,7 @@ function saved() {
       >
     </div>
     <strong v-else>{{ car.plate }} · {{ car.model }}</strong>
-    <template v-if="supervisor">
+    <template v-if="care">
       <strong>保险与保养</strong>
       <div class="flow-dialog-fields">
         <label

@@ -2,7 +2,7 @@
 
 由 [GenerateApiIndex.java](../../scripts/platform/GenerateApiIndex.java) 生成，重新生成与核验方法见[接口设计说明](platform-api.md)。
 
-以 HTTP 方法和完整路径计，共 47 个控制器、515 条映射，其中 503 条在 `/api/v1/` 下。同一方法的不同入口各列一行。仅列平台启动包，不含独立档案应用、静态文件和框架自动响应。
+以 HTTP 方法和完整路径计，共 47 个控制器、516 条映射，其中 504 条在 `/api/v1/` 下。同一方法的不同入口各列一行。仅列平台启动包，不含独立档案应用、静态文件和框架自动响应。
 
 花括号表示路径变量。输入栏摘录声明的查询参数与正文形式，通用请求头、业务校验和错误返回见接口设计说明。“见实现”表示参数由处理方法或服务读取，不能据此推断免验证。输出栏按控制器声明标识成功时的交付形式。点击方法名跳转到源码。说明摘自方法注释，权限以服务端实时检查为准。
 
@@ -36,7 +36,7 @@
 | [NotificationController](#notificationcontroller) | 4 |
 | [OfficeController](#officecontroller) | 8 |
 | [OfficeConversionController](#officeconversioncontroller) | 2 |
-| [OfficeExpenses](#officeexpenses) | 4 |
+| [OfficeExpenses](#officeexpenses) | 5 |
 | [OfficeOptions](#officeoptions) | 2 |
 | [OfficeReviewController](#officereviewcontroller) | 4 |
 | [OfficeWorkController](#officeworkcontroller) | 4 |
@@ -503,7 +503,8 @@
 | GET | `/api/v1/office/expenses/plates` | 见实现 | JSON | [plates](../../backend/src/main/java/com/company/platform/OfficeExpenses.java#L36) 行政费用录入选车只需车牌，不开放行程和调度状态。 |
 | GET | `/api/v1/office/{section:expenses\|car-costs}` | 查询 from, to, category, page, keyword, item, plate, department, editor, note, source, minAmount, maxAmount, minKm, maxKm, serviceFrom, serviceTo | JSON | [list](../../backend/src/main/java/com/company/platform/OfficeExpenses.java#L65) 车辆管理员、主管或费用使用者按所授权的范围查账。列表、分类金额和总计共用筛选，隐藏列不影响查询。 |
 | PUT | `/api/v1/office/{section:expenses\|car-costs}/{id}` | JSON | JSON | [save](../../backend/src/main/java/com/company/platform/OfficeExpenses.java#L123) 版本冲突返回 409。车辆费用须核对已登记车牌和关联行程，不允许跨来源改写或重复创建。 |
-| PUT | `/api/v1/office/car-costs/batch/{id}` | JSON | JSON | [batch](../../backend/src/main/java/com/company/platform/OfficeExpenses.java#L139) 车辆管理员和主管按同车、同日、同部门提交 1 至 50 笔。单据及流水任一校验失败，整批回滚。 批次号用作首笔主键，网络重试冲突时不再落账。每笔流水仍可沿用原入口更正。 |
+| PUT | `/api/v1/office/car-costs/{id}/remove` | JSON | JSON | [remove](../../backend/src/main/java/com/company/platform/OfficeExpenses.java#L138) 行政经理按版本移除车辆费用和保养，不接受其他行政支出。行程复核和统计同步更新。 |
+| PUT | `/api/v1/office/car-costs/batch/{id}` | JSON | JSON | [batch](../../backend/src/main/java/com/company/platform/OfficeExpenses.java#L170) 车辆管理员、行政经理和主管按同车、同日、同部门提交 1 至 50 笔。单据及流水任一校验失败，整批回滚。 批次号用作首笔主键，网络重试冲突时不再落账。每笔流水仍可沿用原入口更正。 |
 
 ## OfficeOptions
 
@@ -526,9 +527,9 @@
 | 方法 | 完整路径 | 输入 | 输出 | 实现和说明 |
 | --- | --- | --- | --- | --- |
 | GET | `/api/v1/office/{section:vehicles\|trips\|members\|development\|events\|briefs}` | 查询参数表 | JSON | [list](../../backend/src/main/java/com/company/platform/OfficeWorkController.java#L24) 本项使用或管理权可查。仅支持页码、关键字与单项筛选，非法参数返回 400。 |
-| GET | `/api/v1/office/trip-export` | 查询 id, from, to | 二进制 | [export](../../backend/src/main/java/com/company/platform/OfficeWorkController.java#L32) 仅导出当前车辆账号可见的单据。传 id 下载单张 A4 PDF 表单，或传 from、to 导出计划出发区间的 Excel 明细。 参数冲突、日期不完整返回 400，无权限返回 403，不可见的单号返回 404。 |
-| PUT | `/api/v1/office/{section:vehicles\|trips\|development\|events\|briefs}/{id}` | JSON | JSON | [save](../../backend/src/main/java/com/company/platform/OfficeWorkController.java#L51) UUID 标识单据。行程按当前节点验权，车辆主管仅能单独维护保险和保养，其他业务除签到外要求本项管理权。越权 403、不可见 404、版本或状态冲突 409。 |
-| PUT | `/api/v1/office/{section:vehicles\|trips\|development\|events\|briefs}/{id}/{action}` | JSON | JSON | [save](../../backend/src/main/java/com/company/platform/OfficeWorkController.java#L51) UUID 标识单据。行程按当前节点验权，车辆主管仅能单独维护保险和保养，其他业务除签到外要求本项管理权。越权 403、不可见 404、版本或状态冲突 409。 |
+| GET | `/api/v1/office/trip-export` | 查询 id, from, to | 二进制 | [export](../../backend/src/main/java/com/company/platform/OfficeWorkController.java#L32) 仅导出当前车辆账号可见的单据。传 id 下载单张 A4 PDF 表单，或传 from、to 导出计划出发区间。 参数冲突、日期不完整返回 400，无权限返回 403，不可见的单号返回 404。 |
+| PUT | `/api/v1/office/{section:vehicles\|trips\|development\|events\|briefs}/{id}` | JSON | JSON | [save](../../backend/src/main/java/com/company/platform/OfficeWorkController.java#L59) UUID 标识单据。行程按当前节点验权，行政经理可更正移除车辆与行程，主管可维护保险和保养，其他业务除签到外要求本项管理权。越权 403、不可见 404、版本或状态冲突 409。 |
+| PUT | `/api/v1/office/{section:vehicles\|trips\|development\|events\|briefs}/{id}/{action}` | JSON | JSON | [save](../../backend/src/main/java/com/company/platform/OfficeWorkController.java#L59) UUID 标识单据。行程按当前节点验权，行政经理可更正移除车辆与行程，主管可维护保险和保养，其他业务除签到外要求本项管理权。越权 403、不可见 404、版本或状态冲突 409。 |
 
 ## OperationsController
 
@@ -802,6 +803,6 @@
 
 | 方法 | 完整路径 | 输入 | 输出 | 实现和说明 |
 | --- | --- | --- | --- | --- |
-| GET | `/api/v1/office/vehicle-team` | 见实现 | JSON | [team](../../backend/src/main/java/com/company/platform/VehiclePeople.java#L32) 车辆账号只读本人职责。派车岗额外获得驾驶员名单，管理者可查看三项完整配置。 |
-| GET | `/api/v1/office/vehicle-team/candidates` | 查询 keyword | JSON | [candidates](../../backend/src/main/java/com/company/platform/VehiclePeople.java#L52) 仅车辆管理员按姓名工号查询有效车辆账号，每次返回前 30 个精简结果。 |
-| PUT | `/api/v1/office/vehicle-team` | JSON | JSON | [save](../../backend/src/main/java/com/company/platform/VehiclePeople.java#L64) 只允许车辆管理员提交版本和三类人员。并发变更拒绝覆盖。需先补任再撤掉未完节点最后一人。 |
+| GET | `/api/v1/office/vehicle-team` | 见实现 | JSON | [team](../../backend/src/main/java/com/company/platform/VehiclePeople.java#L37) 车辆账号只读本人职责。派车岗额外获得驾驶员名单，管理者可查看三项完整配置。 |
+| GET | `/api/v1/office/vehicle-team/candidates` | 查询 keyword | JSON | [candidates](../../backend/src/main/java/com/company/platform/VehiclePeople.java#L57) 仅车辆管理员按姓名工号查询有效车辆账号，每次返回前 30 个精简结果。 |
+| PUT | `/api/v1/office/vehicle-team` | JSON | JSON | [save](../../backend/src/main/java/com/company/platform/VehiclePeople.java#L69) 只允许车辆管理员提交版本和三类人员。并发变更拒绝覆盖。需先补任再撤掉未完节点最后一人。 |

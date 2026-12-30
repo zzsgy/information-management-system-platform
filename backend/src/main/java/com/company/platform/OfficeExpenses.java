@@ -36,7 +36,7 @@ public class OfficeExpenses {
     @GetMapping("/expenses/plates")
     public Object plates(HttpServletRequest request) {
         cars(OfficeWorkController.actor(request),"expenses",true);
-        return ApiController.envelope("OK","读取成功",db.rows("SELECT plate FROM portal.office_vehicle ORDER BY plate"),ApiController.requestId(request));
+        return ApiController.envelope("OK","读取成功",db.rows("SELECT plate FROM portal.office_vehicle WHERE removed_at IS NULL ORDER BY plate"),ApiController.requestId(request));
     }
 
     /** 业务日期不使用服务器所在时区转换。 */
@@ -86,7 +86,7 @@ public class OfficeExpenses {
                 FROM portal.office_expense e
                 LEFT JOIN portal.office_vehicle v ON v.id=e.vehicle_id
                 JOIN iam.user_account u ON u.id=e.editor_id
-                WHERE e.occurred_on BETWEEN coalesce(?::date,'-infinity'::date) AND coalesce(?::date,'infinity'::date)
+                WHERE e.removed_at IS NULL AND e.occurred_on BETWEEN coalesce(?::date,'-infinity'::date) AND coalesce(?::date,'infinity'::date)
                   AND strpos(lower(concat_ws(' ',e.occurred_on,e.category,e.item,e.department,v.plate,e.note,
                     u.name,e.amount,e.odometer,e.next_service,
                     CASE WHEN e.trip_id IS NULL THEN '单独登记' ELSE '随车费用' END)),lower(?))>0
@@ -127,14 +127,45 @@ public class OfficeExpenses {
         identity.lockActor(actor);
         if(section.equals("car-costs")) db.required("SELECT singleton FROM portal.vehicle_policy FOR SHARE");
         boolean car=cars(actor,section,true);
-        // 主管岗位只新增登记能力，更正原流水仍需原管理权限。
-        if(car && body.containsKey("version") && !OfficeArea.VEHICLE.access(actor)) throw ApiFault.denied();
+        // 主管岗位只新增登记能力，车辆管理员和行政经理可以更正原流水。
+        if(car && body.containsKey("version") && !OfficeArea.VEHICLE.access(actor) && !VehiclePeople.admin(db,actor.userId())) throw ApiFault.denied();
         UUID trace=ApiController.requestId(request);
         recordExpense(actor,car,id,body,trace);
         return ApiController.envelope("OK","登记成功",Sql.map("id",id),trace);
     }
 
-    /** 车辆管理员和主管按同车、同日、同部门提交 1 至 50 笔。单据及流水任一校验失败，整批回滚。
+    /** 行政经理按版本移除车辆费用和保养，不接受其他行政支出。行程复核和统计同步更新。 */
+    @PutMapping("/car-costs/{id}/remove")
+    @Transactional
+    public Object remove(@PathVariable UUID id,@RequestBody Map<String,Object> body,HttpServletRequest request) {
+        Actor actor=OfficeWorkController.actor(request);
+        identity.lockActor(actor);
+        OfficeArea.VEHICLE.access(actor);
+        db.required("SELECT singleton FROM portal.vehicle_policy FOR UPDATE");
+        if(!VehiclePeople.admin(db,actor.userId())) throw ApiFault.denied();
+        Inputs.only(body,"version");
+        var row=db.required("SELECT vehicle_id,trip_id,version FROM portal.office_expense WHERE id=? AND removed_at IS NULL AND vehicle_id IS NOT NULL FOR UPDATE",id);
+        OfficeService.checkVersion(row,body);
+        db.update("UPDATE portal.office_expense SET removed_at=now(),version=version+1 WHERE id=?",id);
+        db.update("UPDATE portal.office_trip SET version=version+1 WHERE id=?",row.get("trip_id"));
+        restoreService(db,row.get("vehicle_id"),id,null);
+        UUID trace=ApiController.requestId(request);
+        audit.event(actor.userId(),"PLATFORM","OFFICE_EXPENSE",id,"OFFICE_EXPENSE_REMOVE","SUCCEEDED",trace);
+        return ApiController.envelope("OK","移除成功",Sql.map("id",id),trace);
+    }
+
+    /** 仅回退由已移除保养单写入的下次日期，保留台账另行指定的日期。 */
+    static void restoreService(Sql db,Object vehicle,Object expense,Object trip) {
+        db.update("""
+            UPDATE portal.office_vehicle v SET version=version+1,next_service=(
+              SELECT next_service FROM portal.office_expense WHERE vehicle_id=v.id AND item='保养'
+              AND removed_at IS NULL AND next_service IS NOT NULL ORDER BY occurred_on DESC,updated_at DESC,id DESC LIMIT 1)
+            WHERE id=? AND EXISTS(SELECT 1 FROM portal.office_expense e WHERE e.vehicle_id=v.id AND e.item='保养'
+              AND e.next_service=v.next_service AND (e.id=? OR e.trip_id=?))
+            """,vehicle,expense,trip);
+    }
+
+    /** 车辆管理员、行政经理和主管按同车、同日、同部门提交 1 至 50 笔。单据及流水任一校验失败，整批回滚。
      * 批次号用作首笔主键，网络重试冲突时不再落账。每笔流水仍可沿用原入口更正。 */
     @PutMapping("/car-costs/batch/{id}")
     @Transactional
@@ -179,10 +210,19 @@ public class OfficeExpenses {
         var meter=body.get("odometer")==null?null:OfficeService.decimal(body.get("odometer"),1,"保养公里数");
         UUID trip=Inputs.nullableUuid(body.get("tripId"));
         if(!maintenance && (next!=null || meter!=null)) throw ApiFault.invalid("该项目不含保养资料");
-        Object vid=vehicle?db.required("SELECT id FROM portal.office_vehicle WHERE plate=?",Inputs.text(body,"plate",16)).get("id"):null;
+        Object vid=null;
         boolean edit=body.containsKey("version");
+        // 历史台账已移除时，允许按原车更正；不把旧费用挂到后来登记的同牌车辆。
+        var old=edit?db.required("""
+            SELECT e.vehicle_id,e.trip_id,e.version,e.next_service,v.plate FROM portal.office_expense e LEFT JOIN portal.office_vehicle v ON v.id=e.vehicle_id
+            WHERE e.id=? AND e.removed_at IS NULL AND (? OR e.vehicle_id IS NOT NULL) FOR UPDATE OF e
+            """,id,!car):null;
+        if(vehicle) {
+            String plate=Inputs.text(body,"plate",16);
+            vid=edit && plate.equals(old.get("plate")) ? old.get("vehicle_id") :
+                db.required("SELECT id FROM portal.office_vehicle WHERE plate=? AND removed_at IS NULL FOR SHARE",plate).get("id");
+        }
         if(edit) {
-            var old=db.required("SELECT vehicle_id,trip_id,version FROM portal.office_expense WHERE id=? AND (? OR vehicle_id IS NOT NULL) FOR UPDATE",id,!car);
             if (!old.get("version").equals(Inputs.integer(body.get("version"),0,1,Integer.MAX_VALUE)))
                 throw ApiFault.conflict("流水已变化，请刷新重试");
             if (!Objects.equals(old.get("trip_id"),trip) || (old.get("vehicle_id")!=null)!=vehicle)
@@ -191,7 +231,7 @@ public class OfficeExpenses {
         if(trip!=null){
             if(!edit && !car) throw ApiFault.denied();
             // 复核期间更正费用会使旧的核对表失效，防止主管按过期明细收车。
-            db.required("SELECT id FROM portal.office_trip WHERE id=? AND vehicle_id=? AND departed_at IS NOT NULL FOR UPDATE",trip,vid);
+            db.required("SELECT id FROM portal.office_trip WHERE id=? AND removed_at IS NULL AND vehicle_id=? AND departed_at IS NOT NULL FOR UPDATE",trip,vid);
             db.update("UPDATE portal.office_trip SET version=version+1 WHERE id=? AND arrived_at IS NOT NULL AND state='DISPATCHED'",trip);
         }
         if(!edit) {
@@ -204,13 +244,23 @@ public class OfficeExpenses {
                 UPDATE portal.office_expense SET occurred_on=?,category=?,item=?,amount=?,department=?,note=?,vehicle_id=?,
                     odometer=?,next_service=?,editor_id=?,updated_at=now(),version=version+1 WHERE id=?
                 """,date,category,item,amount,dept,note,vid,meter,next,actor.userId(),id);
+        // 更正原保养计划或车辆时回退旧日期，避免改成普通费用后仍显示旧提醒。
+        if(edit && old.get("next_service")!=null && (!Objects.equals(vid,old.get("vehicle_id")) || next==null
+                || !old.get("next_service").toString().equals(next.toString()))) {
+            db.update("""
+                UPDATE portal.office_vehicle v SET version=version+1,next_service=(
+                  SELECT next_service FROM portal.office_expense WHERE vehicle_id=v.id AND item='保养'
+                  AND removed_at IS NULL AND next_service IS NOT NULL ORDER BY occurred_on DESC,updated_at DESC,id DESC LIMIT 1)
+                WHERE id=? AND next_service=?::date
+                """,old.get("vehicle_id"),old.get("next_service").toString());
+        }
         // 只有最新一次保养的计划才写入台账。补录历史费用不会覆盖新计划，未填日期保留原设定。
         if(maintenance && next!=null && VehiclePeople.supervisor(db,actor.userId())) {
             db.required("SELECT id FROM portal.office_vehicle WHERE id=? FOR UPDATE",vid);
             db.update("""
                 UPDATE portal.office_vehicle SET next_service=?,version=version+1
                 WHERE id=? AND next_service IS DISTINCT FROM ? AND NOT EXISTS (
-                    SELECT 1 FROM portal.office_expense WHERE vehicle_id=? AND item='保养' AND occurred_on>?)
+                    SELECT 1 FROM portal.office_expense WHERE removed_at IS NULL AND vehicle_id=? AND item='保养' AND occurred_on>?)
                 """,next,vid,next,vid,date);
         }
         audit.event(actor.userId(),"PLATFORM","OFFICE_EXPENSE",id,edit?"OFFICE_EXPENSE_EDIT":"OFFICE_EXPENSE_CREATE","SUCCEEDED",trace);

@@ -104,8 +104,8 @@ final class VehiclePdf implements AutoCloseable {
         rect(LEFT,28,WIDTH,3,TEAL);
         float size=19;
         text(TITLE,LEFT+(WIDTH-font.getStringWidth(TITLE)*size/1000)/2,44,size,INK,true);
-        String id="单号  "+lines(number,WIDTH-40,10).getFirst();
-        text(id,LEFT+(WIDTH-font.getStringWidth(id)*10/1000)/2,74,10,DIM,false);
+        String id=lines(number,WIDTH-40,10).getFirst();
+        text(id,LEFT+WIDTH-font.getStringWidth(id)*10/1000,74,10,DIM,false);
         rect(LEFT,END+9,WIDTH,.6f,LINE);
         text("行政管理   /   车辆管理",LEFT,END+17,9,DIM,false);
         text("第 "+doc.getNumberOfPages()+" 页",LEFT+WIDTH-36,END+17,9,DIM,false);
@@ -122,7 +122,7 @@ final class VehiclePdf implements AutoCloseable {
     /** 每行传入一至三组名称及内容，长文本用真实字宽折行，整行一起分页。 */
     private void row(Object... pairs) throws IOException {
         int count=pairs.length/2;
-        float width=WIDTH/count, label=71;
+        float width=WIDTH/count, label=64;
         var values=new ArrayList<List<String>>();
         int max=1;
         for(int i=0;i<count;i++) {
@@ -153,6 +153,12 @@ final class VehiclePdf implements AutoCloseable {
     private static String clock(Object instant) {
         return instant==null?"":CLOCK.format(time(instant));
     }
+    /** 预计和实际分别按完整分钟分解为天、小时、分钟，未完成的行程留空。 */
+    static String duration(Object start,Object end) {
+        if(start==null || end==null) return "";
+        long minutes=java.time.Duration.between(time(start),time(end)).toMinutes();
+        return minutes/1440+"天"+minutes/60%24+"时"+minutes%60+"分";
+    }
     private void optional(String label,Object value) throws IOException {
         if(!Objects.toString(value,"").isBlank()) row(label,value);
     }
@@ -171,10 +177,11 @@ final class VehiclePdf implements AutoCloseable {
         section("02    行驶与收车记录");
         row("出车公里数",t.get("outKm"),"出车前车况",t.get("carCheck"),"卫生检查",t.get("cleanCheck"));
         optional("检查说明",t.get("checkNote"));
-        row("预计出发时间",clock(t.get("startsAt")),"预计收车时间",clock(t.get("endsAt")));
-        row("实际出发时间",clock(t.get("departedAt")),"实际收车时间",clock(t.get("arrivedAt")==null?t.get("returnedAt"):t.get("arrivedAt")));
+        var arrival=t.get("arrivedAt")==null?t.get("returnedAt"):t.get("arrivedAt");
+        row("预计出发",clock(t.get("startsAt")),"预计收车",clock(t.get("endsAt")),"预计用时",duration(t.get("startsAt"),t.get("endsAt")));
+        row("实际出发",clock(t.get("departedAt")),"实际收车",clock(arrival),"实际用时",duration(t.get("departedAt"),arrival));
         row("收车公里数",t.get("inKm"),"行驶里程",t.get("distance")==null?"":t.get("distance")+" 公里","确认收车",clock(t.get("checkedAt")));
-        var fees=new ArrayList<String>();
+        var fees=new ArrayList<Fee>();
         if(t.containsKey("costs")) {
             var costs=details(t,"costs");
             row("停放位置",t.get("parking"),"收车车况",t.get("returnCheck"),"主管核对",review(t,costs));
@@ -183,12 +190,10 @@ final class VehiclePdf implements AutoCloseable {
             for(var cost:costs) {
                 var amount=(BigDecimal)cost.get("amount");
                 total=total.add(amount);
-                fees.add(cost.get("item")+"    "+money(amount));
-                String note=Objects.toString(cost.get("note"),"");
-                if(!note.isBlank()) fees.add("备注  "+note);
+                var notes=lines(Objects.toString(cost.get("note"),""),104,9);
+                for(int i=0;i<notes.size();i++) fees.add(new Fee(i==0?cost.get("item").toString():"",notes.get(i),i==0?money(amount):""));
             }
-            if(costs.isEmpty()) fees.add("暂无随车费用");
-            fees.add("费用合计    "+money(total));
+            fees.add(new Fee("合计",costs.isEmpty()?"暂无随车费用":"",money(total)));
         }
         var events=new ArrayList<String>();
         for(var e:details(t,"events"))
@@ -198,33 +203,44 @@ final class VehiclePdf implements AutoCloseable {
         columns(fees,events);
     }
     private static String money(BigDecimal amount) {
-        return String.format(Locale.ROOT,"%,.2f 元",amount);
+        return String.format(Locale.ROOT,"%,.2f",amount);
     }
-    /** 费用仅列项目、金额和备注。轨迹按时间、姓名、动作连续排在同一框内。两列独立续页。 */
-    private void columns(List<String> fees,List<String> events) throws IOException {
-        boolean detail=!fees.isEmpty();
-        float left=detail?201:0, right=WIDTH-left;
-        var a=new ArrayList<String>();
-        for(String fee:fees) a.addAll(lines(fee,left-32,10));
-        var b=new ArrayList<String>();
-        for(String event:events) b.addAll(lines(event,right-20,10));
+    /** 扁平化后的每行，长备注延续行不重复金额。 */
+    private record Fee(String item,String note,String amount) {}
+    /** 左侧费用表与右侧时间线独立续页。每页重印费用列名，金额统一靠右对齐。 */
+    private void columns(List<Fee> fees,List<String> events) throws IOException {
+        float left=fees.isEmpty()?0:WIDTH*.50f,right=WIDTH-left;
+        var log=new ArrayList<String>();
+        for(String event:events) log.addAll(lines(event,right-18,9.5f));
         int i=0,j=0;
-        while(i<a.size() || j<b.size()) {
-            if(y+82>END) page();
-            int available=(int)((END-y-43)/21);
-            int n=Math.min(available,Math.max(a.size()-i,b.size()-j));
-            float height=Math.max(n,Math.min(available,4))*21+15;
-            if(i<a.size()) {
-                box(LEFT,left-12,height,"03    费用明细");
-                for(int k=0;k<n && i<a.size();k++,i++) {
-                    boolean sum=i==a.size()-1;
-                    text(a.get(i),LEFT+10,y+35+k*21,10,sum?TEAL:INK,sum);
+        while(i<fees.size() || j<log.size()) {
+            if(y+90>END) page();
+            int capacity=(int)((END-y-27)/22);
+            int n=Math.min(capacity,Math.max(i<fees.size()?fees.size()-i+1:0,log.size()-j));
+            float height=n*22;
+            if(i<fees.size()) {
+                float w=left-10;
+                box(LEFT,w,height,"03    费用明细");
+                for(int k=0;k<n && i<fees.size();k++) {
+                    float top=y+26+k*22;
+                    boolean strong=k==0 || i==fees.size()-1;
+                    if(strong) rect(LEFT+.5f,top,w-1,21.5f,PALE);
+                    var line=k==0 ? new Fee("项目","备注","金额（元）"):fees.get(i++);
+                    Color color=strong?TEAL:INK;
+                    text(line.item(),LEFT+6,top+5,9,color,strong);
+                    text(line.note(),LEFT+54,top+5,9,color,strong);
+                    String price=line.amount();
+                    float size=Math.min(9,82000/Math.max(1,font.getStringWidth(price)));
+                    text(price,LEFT+w-6-font.getStringWidth(price)*size/1000,top+5,size,color,strong);
+                    rect(LEFT+48,top,.5f,22,LINE);
+                    rect(LEFT+164,top,.5f,22,LINE);
+                    rect(LEFT,top+21.5f,w,.5f,LINE);
                 }
             }
-            if(j<b.size()) {
-                float x=i>=a.size() && !detail?LEFT:LEFT+left;
-                box(x,right,height,(detail?"04":"03")+"    办理记录");
-                for(int k=0;k<n && j<b.size();k++,j++) text(b.get(j),x+10,y+35+k*21,10,INK,false);
+            if(j<log.size()) {
+                float x=LEFT+left;
+                box(x,right,height,(fees.isEmpty()?"03":"04")+"    办理记录");
+                for(int k=0;k<n && j<log.size();k++,j++) text(log.get(j),x+8,y+31+k*22,9.5f,INK,false);
             }
             y+=height+26;
         }

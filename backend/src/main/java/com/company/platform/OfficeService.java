@@ -31,13 +31,13 @@ public class OfficeService {
     @Transactional
     public void write(Actor actor, String section, UUID id, String action, Map<String,Object> body, UUID request) {
         boolean manage = OfficeArea.of(section).access(actor);
-        boolean personal = section.equals("trips") || section.equals("vehicles") && action.equals("care")
+        boolean personal = section.equals("trips") || section.equals("vehicles")
                 || section.equals("events") && action.equals("attend");
         if (!personal && !manage) throw ApiFault.denied();
         identity.lockActor(actor);
         UUID user = actor.userId();
         switch (section) {
-            case "vehicles" -> vehicle(id,action,body,user);
+            case "vehicles" -> vehicle(id,action,body,user,manage);
             case "trips" -> trips.handle(id,action,body,user);
             case "events" -> event(id,action,body,user);
             case "development" -> development(id,action,body,user,"{}");
@@ -91,19 +91,30 @@ public class OfficeService {
         return value;
     }
 
-    /** 基础车辆仍由车辆管理员登记。主管可独立维护保险和保养日期，不能通过档案入口变更基础信息。 */
-    private void vehicle(UUID id,String action,Map<String,Object> body,UUID user) {
+    /** 行政经理可维护与移除车辆。主管可独立维护保险和保养日期，不能通过档案入口变更基础信息。 */
+    private void vehicle(UUID id,String action,Map<String,Object> body,UUID user,boolean manage) {
+        db.required("SELECT singleton FROM portal.vehicle_policy FOR SHARE");
+        boolean admin=VehiclePeople.admin(db,user);
+        if(action.equals("remove")) {
+            if(!admin) throw ApiFault.denied();
+            Inputs.only(body,"version");
+            checkVersion(db.required("SELECT version FROM portal.office_vehicle WHERE id=? AND removed_at IS NULL FOR UPDATE",id),body);
+            if(db.count("SELECT count(*) FROM portal.office_trip WHERE vehicle_id=? AND removed_at IS NULL AND state='DISPATCHED'",id)>0)
+                throw ApiFault.conflict("请先处理该车未完成的行程");
+            db.update("UPDATE portal.office_vehicle SET removed_at=now(),version=version+1 WHERE id=?",id);
+            return;
+        }
         boolean careOnly=action.equals("care");
+        if(!careOnly && !manage && !admin) throw ApiFault.denied();
         if(!careOnly && !action.isEmpty()) throw ApiFault.hidden();
         if(careOnly) Inputs.only(body,"version","insuranceFrom","insuranceTo","nextService");
         else Inputs.only(body,"plate","model","seats","state","version","insuranceFrom","insuranceTo","nextService");
         boolean dates=careOnly || body.containsKey("insuranceFrom") || body.containsKey("insuranceTo") || body.containsKey("nextService");
         if(dates) {
-            db.required("SELECT singleton FROM portal.vehicle_policy FOR SHARE");
             if(!VehiclePeople.supervisor(db,user)) throw ApiFault.denied();
         }
-        if(!careOnly) saveVehicle(id,body);
-        else checkVersion(db.required("SELECT version FROM portal.office_vehicle WHERE id=? FOR UPDATE",id),body);
+        if(!careOnly) saveVehicle(id,body,admin);
+        else checkVersion(db.required("SELECT version FROM portal.office_vehicle WHERE id=? AND removed_at IS NULL FOR UPDATE",id),body);
         if(!dates) return;
         // 车型修改和档案维护共用一个版本，单独维护才需要再递增。日期组显式提交，空值表示清除。
         if(!body.keySet().containsAll(Set.of("insuranceFrom","insuranceTo","nextService")))
@@ -118,7 +129,7 @@ public class OfficeService {
     }
 
     /** 锁车后检查未归还用车单，避免与派车并发破坏座位和可用状态。 */
-    private void saveVehicle(UUID id, Map<String,Object> body) {
+    private void saveVehicle(UUID id, Map<String,Object> body,boolean admin) {
         String plate = plate(body), model = Inputs.text(body,"model",60);
         String state = Inputs.choice(body.get("state"),"ACTIVE","SERVICE","INACTIVE");
         int seats = number(body,"seats",2,100);
@@ -129,15 +140,21 @@ public class OfficeService {
                     """,id,plate,model,seats,state)==0) throw ApiFault.conflict("车辆已登记，请核对车牌");
             return;
         }
-        var car = db.required("SELECT version,plate FROM portal.office_vehicle WHERE id=? FOR UPDATE",id);
+        var car = db.required("SELECT version,plate FROM portal.office_vehicle WHERE id=? AND removed_at IS NULL FOR UPDATE",id);
         checkVersion(car,body);
-        if (!plate.equals(car.get("plate"))) throw ApiFault.invalid("已登记车辆不可修改车牌");
+        if (!admin && !plate.equals(car.get("plate"))) throw ApiFault.invalid("已登记车辆不可修改车牌");
         if (db.count("""
                 SELECT count(*) FROM portal.office_trip
-                WHERE vehicle_id=? AND state='DISPATCHED' AND (?<>'ACTIVE' OR passengers>=?)
+                WHERE vehicle_id=? AND removed_at IS NULL AND state='DISPATCHED' AND (?<>'ACTIVE' OR passengers>=?)
                 """,id,state,seats)>0) throw ApiFault.conflict("已有派车安排，不能停用或调减至不足的座位数");
-        db.update("UPDATE portal.office_vehicle SET model=?,seats=?,state=?,version=version+1 WHERE id=?",
-                model,seats,state,id);
+        if(!plate.equals(car.get("plate"))){
+            if(db.count("SELECT count(*) FROM portal.office_vehicle WHERE plate=? AND removed_at IS NULL",plate)>0)
+                throw ApiFault.conflict("车牌已登记");
+            db.update("UPDATE portal.trip_notice SET retired_at=now() WHERE is_task AND retired_at IS NULL AND trip_id IN (SELECT id FROM portal.office_trip WHERE vehicle_id=?)",id);
+        }
+        db.update("UPDATE portal.office_vehicle SET plate=?,model=?,seats=?,state=?,version=version+1 WHERE id=?",
+                plate,model,seats,state,id);
+        if(!plate.equals(car.get("plate"))) trips.refreshTasks();
     }
 
     /** 里程表最多一位小数，费用最多两位。拒绝负数及隐式舍入。 */
